@@ -1948,22 +1948,13 @@ class ApiService extends ChangeNotifier {
     return _cachedInstitutions.where((i) => i.isApprovedForProfiling).toList();
   }
 
-  /// List of institutions submitted by the currently logged-in user
+  /// List of institutions submitted strictly by the currently logged-in user
   List<Institution> get mySubmittedInstitutions {
     final email = (loggedInEmail ?? '').trim().toLowerCase();
-    return _cachedInstitutions.where((i) {
-      final o = (i.owner ?? '').trim().toLowerCase();
-      if (email.isNotEmpty && o.isNotEmpty && (o == email || o.contains(email) || email.contains(o))) {
-        return true;
-      }
-      // Any institution with an active review or rejection belongs in the user's tracking list
-      if (i.isRejected || i.isPendingApproval || i.workflowState == 'Pending DSM Approval') {
-        if (o.isEmpty || email.isEmpty || o == email || o == 'medrep' || o == 'administrator') {
-          return true;
-        }
-      }
-      return false;
-    }).toList();
+    if (email.isEmpty) return const [];
+    return _cachedInstitutions
+        .where((i) => NotificationService.isInstitutionOwnedByUser(i, email))
+        .toList();
   }
 
   String _defaultFallbackInstitutionId() {
@@ -3404,14 +3395,16 @@ class ApiService extends ChangeNotifier {
           }
         } catch (_) {}
 
-        // 6. Trigger Pop-up Lockscreen & Homescreen System Notification
+        // 6. Trigger local rejection notification strictly if the active user is the submitter
         final oldInst = (idx >= 0) ? _cachedInstitutions[idx] : null;
-        NotificationService.showInstitutionRejectedNotification(
-          institutionName: targetInstName,
-          reason: cleanReason,
-          submittedBy: oldInst?.owner,
-          institutionId: name,
-        ).catchError((e) => AppLogger.e('ApiService', 'Notification dispatch failed: $e'));
+        if (oldInst != null && NotificationService.isInstitutionOwnedByUser(oldInst, loggedInEmail)) {
+          NotificationService.showInstitutionRejectedNotification(
+            institutionName: targetInstName,
+            reason: cleanReason,
+            submittedBy: oldInst.owner,
+            institutionId: '${(loggedInEmail ?? '').trim().toLowerCase()}_${name}_$cleanReason',
+          ).catchError((e) => AppLogger.e('ApiService', 'Notification dispatch failed: $e'));
+        }
 
         notifyListeners();
         fetchInstitutions().catchError((_) => <Institution>[]);

@@ -198,9 +198,17 @@ class NotificationService {
     }
   }
 
+  /// Returns true strictly when [inst] was submitted by [userEmail] (exact case-insensitive match).
+  /// Never matches blank owners, generic 'medrep'/'administrator' labels, or other accounts.
+  static bool isInstitutionOwnedByUser(Institution inst, String? userEmail) {
+    final targetUser = (userEmail ?? '').trim().toLowerCase();
+    final owner = (inst.owner ?? '').trim().toLowerCase();
+    if (targetUser.isEmpty || owner.isEmpty) return false;
+    return owner == targetUser;
+  }
+
   /// Checks cached or newly fetched institutions for any rejected facilities
-  /// submitted by the current or last logged-in MedRep, and triggers lockscreen
-  /// notifications even when logged out.
+  /// submitted strictly by the logged-in (or last active) user account.
   static Future<void> checkAndNotifyPendingRejections(
     List<Institution> institutions, {
     String? userEmail,
@@ -208,37 +216,25 @@ class NotificationService {
     try {
       final targetUser = (userEmail != null && userEmail.trim().isNotEmpty)
           ? userEmail.trim().toLowerCase()
-          : (await getLastActiveUser())?.toLowerCase();
+          : (await getLastActiveUser())?.trim().toLowerCase();
+
+      if (targetUser == null || targetUser.isEmpty) return;
 
       final notifiedIds = await getNotifiedRejectionIds();
 
       final rejectedList = institutions.where((i) => i.isRejected).toList();
       for (final inst in rejectedList) {
-        final instKey = '${inst.name}_${inst.rejectionReason ?? ''}';
+        if (!isInstitutionOwnedByUser(inst, targetUser)) continue;
+
+        final instKey = '${targetUser}_${inst.name}_${inst.rejectionReason ?? ''}';
         if (notifiedIds.contains(instKey)) continue;
 
-        final owner = (inst.owner ?? '').trim().toLowerCase();
-        // If owner matches, or if no target user specified, notify
-        bool isMatch = false;
-        if (targetUser != null && targetUser.isNotEmpty) {
-          isMatch = owner.isEmpty ||
-                    owner == 'medrep' ||
-                    owner == 'administrator' ||
-                    owner == targetUser ||
-                    owner.contains(targetUser) ||
-                    targetUser.contains(owner);
-        } else {
-          isMatch = true;
-        }
-
-        if (isMatch) {
-          await showInstitutionRejectedNotification(
-            institutionName: inst.institutionName,
-            reason: inst.rejectionReason ?? 'Proposal rejected by SFE',
-            submittedBy: inst.owner,
-            institutionId: instKey,
-          );
-        }
+        await showInstitutionRejectedNotification(
+          institutionName: inst.institutionName,
+          reason: inst.rejectionReason ?? 'Proposal rejected by SFE',
+          submittedBy: inst.owner,
+          institutionId: instKey,
+        );
       }
     } catch (e, st) {
       AppLogger.e('NotificationService', 'Error checking pending rejections: $e', e, st);

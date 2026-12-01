@@ -1097,6 +1097,7 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
     final dsmPendingCount = requests.where((i) => i.workflowState == 'Pending DSM Approval').length;
     final approvedCount = requests.where((i) => i.isApproved).length;
     final rejectedCount = requests.where((i) => i.isRejected).length;
+    final bannerRejectedCount = isManager ? rejectedCount : apiService.myRejectedInstitutionCount;
     final filteredList = _getFilteredInstitutions(requests);
 
     return Scaffold(
@@ -1122,8 +1123,8 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
         color: const Color(0xFF0066FF),
         child: Column(
           children: [
-            // Notification Banner for Rejected or Newly Approved
-            if (rejectedCount > 0)
+            // Notification Banner for Rejected Submissions (MedRep sees strictly their own rejections)
+            if (bannerRejectedCount > 0)
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
                 padding: const EdgeInsets.all(12),
@@ -1139,8 +1140,8 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
                     Expanded(
                       child: Text(
                         (apiService.isSfe || apiService.isAdmin)
-                            ? '$rejectedCount facility request${rejectedCount > 1 ? 's were' : ' was'} rejected by SFE. Tap "Modify & Resubmit" to correct and resubmit for approval.'
-                            : '$rejectedCount facility request${rejectedCount > 1 ? 's were' : ' was'} rejected by SFE. Tap "Audit Log" to review feedback and history.',
+                            ? '$bannerRejectedCount facility request${bannerRejectedCount > 1 ? 's were' : ' was'} rejected by SFE. Tap "Modify & Resubmit" to correct and resubmit for approval.'
+                            : 'Your $bannerRejectedCount submitted facility request${bannerRejectedCount > 1 ? 's were' : ' was'} rejected by SFE. Tap "Audit Log" to review feedback and history.',
                         style: const TextStyle(color: Color(0xFF991B1B), fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                     ),

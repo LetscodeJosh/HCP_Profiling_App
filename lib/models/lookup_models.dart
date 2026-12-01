@@ -366,6 +366,15 @@ class Institution {
             ? 'Pending Approval'
             : rawWf;
 
+    final String rawSubmittedBy = (json['submitted_by'] ?? '').toString().trim();
+    final String rawOwner = (json['owner'] ?? '').toString().trim();
+    final String? resolvedOwner = (rawSubmittedBy.isNotEmpty &&
+            (rawOwner.isEmpty ||
+                rawOwner.toLowerCase() == 'administrator' ||
+                rawOwner.toLowerCase() == 'guest'))
+        ? rawSubmittedBy
+        : (rawOwner.isNotEmpty ? rawOwner : null);
+
     return Institution(
       name: json['name'] ?? '',
       institutionName: LocationResolver.resolveInstitutionName(rawInstName.toString()),
@@ -380,7 +389,7 @@ class Institution {
       workflowState: resolvedWf,
       rejectionReason: (json['rejection_reason'] ?? json['rejection_remarks'])?.toString(),
       isCustom: json['is_custom'] == true || json['is_custom'] == 1 || isPropFlag,
-      owner: json['owner']?.toString(),
+      owner: resolvedOwner,
       creation: json['creation']?.toString(),
       modified: json['modified']?.toString(),
       docstatus: parsedDocstatus,

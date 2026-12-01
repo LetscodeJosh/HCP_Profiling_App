@@ -9,6 +9,7 @@ import 'package:hcp_profiling/screens/components/app_drawer.dart';
 import 'package:hcp_profiling/screens/hcp_wizard_screen.dart';
 import 'package:hcp_profiling/services/api_service.dart';
 import 'package:hcp_profiling/services/data_sanitizer.dart';
+import 'package:hcp_profiling/services/notification_service.dart';
 
 void main() {
   group('UserInitialsAvatar & ApiService.computeInitials', () {
@@ -344,6 +345,65 @@ void main() {
       );
       expect(msg, startsWith('Cannot submit doctor profile:'));
       expect(msg, isNot(startsWith('Exception:')));
+    });
+  });
+
+  group('Owner-Only Institution Rejection Notification Isolation', () {
+    test('NotificationService.isInstitutionOwnedByUser matches strictly exact submitter email only', () {
+      final instMedRepA = Institution(
+        name: 'INST-PROP-101',
+        institutionName: 'Clinic Alpha',
+        workflowState: 'Rejected',
+        owner: 'medrep.a@pmii-marketing.com',
+      );
+      final instAdmin = Institution(
+        name: 'INST-PROP-102',
+        institutionName: 'Clinic Admin',
+        workflowState: 'Rejected',
+        owner: 'Administrator',
+      );
+      final instBlank = Institution(
+        name: 'INST-PROP-103',
+        institutionName: 'Clinic Blank',
+        workflowState: 'Rejected',
+        owner: '',
+      );
+
+      expect(NotificationService.isInstitutionOwnedByUser(instMedRepA, 'MEDREP.A@pmii-marketing.com'), isTrue);
+      expect(NotificationService.isInstitutionOwnedByUser(instMedRepA, 'medrep.b@pmii-marketing.com'), isFalse);
+      expect(NotificationService.isInstitutionOwnedByUser(instAdmin, 'medrep.a@pmii-marketing.com'), isFalse);
+      expect(NotificationService.isInstitutionOwnedByUser(instBlank, 'medrep.a@pmii-marketing.com'), isFalse);
+      expect(NotificationService.isInstitutionOwnedByUser(instMedRepA, ''), isFalse);
+      expect(NotificationService.isInstitutionOwnedByUser(instMedRepA, null), isFalse);
+    });
+
+    test('myRejectedInstitutionCount isolates rejections strictly to the responsible account', () {
+      SharedPreferences.setMockInitialValues({});
+      final apiService = ApiService.forTest();
+      addTearDown(apiService.dispose);
+      apiService.loggedInEmail = 'medrep.a@pmii-marketing.com';
+      apiService.setCachedInstitutionsForTesting([
+        Institution(name: 'INST-1', institutionName: 'My Rejected Clinic', workflowState: 'Rejected', owner: 'medrep.a@pmii-marketing.com'),
+        Institution(name: 'INST-2', institutionName: 'Other Rep Rejected Clinic', workflowState: 'Rejected', owner: 'medrep.b@pmii-marketing.com'),
+        Institution(name: 'INST-3', institutionName: 'Admin Rejected Clinic', workflowState: 'Rejected', owner: 'Administrator'),
+        Institution(name: 'INST-4', institutionName: 'Ownerless Rejected Clinic', workflowState: 'Rejected', owner: ''),
+      ]);
+
+      expect(apiService.myRejectedInstitutionCount, 1);
+      expect(apiService.mySubmittedInstitutions.map((e) => e.name).toList(), ['INST-1']);
+    });
+
+    test('Institution.fromJson resolves submitted_by when ERPNext owner is Administrator', () {
+      final inst = Institution.fromJson({
+        'name': 'INST-PROP-200',
+        'institution_name': 'MedRep Proposed Hospital',
+        'owner': 'Administrator',
+        'submitted_by': 'medrep.c@pmii-marketing.com',
+        'workflow_state': 'Rejected',
+      });
+      expect(inst.owner, 'medrep.c@pmii-marketing.com');
+      expect(NotificationService.isInstitutionOwnedByUser(inst, 'medrep.c@pmii-marketing.com'), isTrue);
+      expect(NotificationService.isInstitutionOwnedByUser(inst, 'medrep.a@pmii-marketing.com'), isFalse);
     });
   });
 }
