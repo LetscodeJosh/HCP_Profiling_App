@@ -1052,12 +1052,12 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                         final isNoteApproved = approvalDisplay.isApproved;
                         final isNoteRejected = approvalDisplay.isRejected;
 
-                        final noteColor = isNoteApproved
-                            ? const Color(0xFF10B981)
-                            : const Color(0xFFEF4444);
-                        final noteTextColor = isNoteApproved
-                            ? const Color(0xFF34D399)
-                            : const Color(0xFFF87171);
+                        final noteColor = isNoteRejected
+                            ? const Color(0xFFEF4444)
+                            : (isNoteApproved ? const Color(0xFF10B981) : const Color(0xFFF97316));
+                        final noteTextColor = isNoteRejected
+                            ? const Color(0xFFF87171)
+                            : (isNoteApproved ? const Color(0xFF34D399) : const Color(0xFFFB923C));
 
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1177,7 +1177,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                     Icon(
                                       isNoteRejected
                                           ? Icons.cancel_rounded
-                                          : (isNoteApproved ? Icons.check_circle_rounded : Icons.error_outline_rounded),
+                                          : (isNoteApproved ? Icons.check_circle_rounded : Icons.hourglass_top_rounded),
                                       size: 14,
                                       color: noteTextColor,
                                     ),

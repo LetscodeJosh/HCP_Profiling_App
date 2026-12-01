@@ -12,4 +12,4 @@
    - Added an AppBar **Exit** pill (all steps), Step 1 bottom-bar **Decline & Exit** button, upgraded Step 1 **Doctor Declined Profiling?** interactive card, and a UI-matched confirmation dialog that cleanly returns to the previous screen without saving or tampering with existing flows.
 3. **Live-Synced Institution Approval Status in Doctor Detail (`HCP` & `HCP Account`)**:
    - Fixed the green-color bug on `'this institution is not yet approved'` caused by `.contains('approved')`.
-   - Synchronized both `HCP` and `HCP Account` Doctor Detail modals actively with live `Institution` approval states (`Approved` → green `'this institution is approved'`; `Pending Approval` / `Draft` / `Rejected` → red `'this institution is not yet approved'` or `'[REJECTED INSTITUTION: ...]'`), overriding stale cached notes.
+   - Synchronized both `HCP` and `HCP Account` Doctor Detail modals actively with live `Institution` approval states (`Approved` → green `'this institution is approved'`; `Pending Approval` / `Draft` → orange `'this institution is not yet approved'`; `Rejected` → red `'[REJECTED INSTITUTION: ...]'`), overriding stale cached notes.

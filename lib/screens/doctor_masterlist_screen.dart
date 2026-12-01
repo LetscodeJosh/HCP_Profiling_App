@@ -646,8 +646,12 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                                   final wpDisplay = LocationResolver.resolveInstitutionApprovalDisplay(w.workplace, liveInsts);
                                   final isItemRejected = wpDisplay.isRejected;
                                   final isItemApproved = wpDisplay.isApproved;
-                                  final wpStatusColor = isItemApproved ? const Color(0xFF10B981) : const Color(0xFFEF4444);
-                                  final wpStatusTextColor = isItemApproved ? const Color(0xFF34D399) : const Color(0xFFF87171);
+                                  final wpStatusColor = isItemRejected
+                                      ? const Color(0xFFEF4444)
+                                      : (isItemApproved ? const Color(0xFF10B981) : const Color(0xFFF97316));
+                                  final wpStatusTextColor = isItemRejected
+                                      ? const Color(0xFFF87171)
+                                      : (isItemApproved ? const Color(0xFF34D399) : const Color(0xFFFB923C));
                                   final wpName = LocationResolver.resolveInstitutionName(w.workplace, liveInsts);
                                   final locParts = LocationResolver.formatLocation(
                                     streetAddress: (w.address != null && w.address!.isNotEmpty && w.address != w.workplace && w.address != w.cityMunicipality && w.address != w.provinceName) ? w.address : null,
@@ -721,7 +725,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                                               Icon(
                                                 isItemRejected
                                                     ? Icons.cancel_rounded
-                                                    : (isItemApproved ? Icons.check_circle_rounded : Icons.error_outline_rounded),
+                                                    : (isItemApproved ? Icons.check_circle_rounded : Icons.hourglass_top_rounded),
                                                 size: 12,
                                                 color: wpStatusTextColor,
                                               ),
