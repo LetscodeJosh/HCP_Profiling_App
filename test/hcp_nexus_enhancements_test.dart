@@ -267,7 +267,7 @@ void main() {
       expect(apiService.institutionsLoadedFromServer, isFalse);
     });
 
-    testWidgets('AppDrawer shows BOTH assigned branch and Program Selector dropdown for SFE+Admin, static branch only for pure Admin', (tester) async {
+    testWidgets('AppDrawer shows static assigned branch only (no Program Selector dropdown) for both SFE+Admin and pure Admin', (tester) async {
       SharedPreferences.setMockInitialValues({});
       final apiService = ApiService.forTest();
       addTearDown(apiService.dispose);
@@ -294,8 +294,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('SFE - PIMS'), findsOneWidget);
-      expect(find.text('Abbott Diabetes Care'), findsOneWidget);
-      expect(find.byIcon(Icons.arrow_drop_down), findsOneWidget);
+      expect(find.byIcon(Icons.arrow_drop_down), findsNothing);
 
       // Now switch to pure non-SFE Admin: shows static branch only, no dropdown
       apiService.applyPositionForTesting(
