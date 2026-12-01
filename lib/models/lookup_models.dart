@@ -34,6 +34,22 @@ class InstitutionClassification {
   }
 }
 
+enum InstitutionApprovalStatus { approved, unapproved, rejected }
+
+class InstitutionApprovalDisplay {
+  final InstitutionApprovalStatus status;
+  final String message;
+
+  const InstitutionApprovalDisplay({
+    required this.status,
+    required this.message,
+  });
+
+  bool get isApproved => status == InstitutionApprovalStatus.approved;
+  bool get isRejected => status == InstitutionApprovalStatus.rejected;
+  bool get isUnapproved => status == InstitutionApprovalStatus.unapproved;
+}
+
 class InstitutionAuditLogEntry {
   final DateTime timestamp;
   final String user;
@@ -2285,12 +2301,17 @@ class LocationResolver {
     final trimmed = raw.trim();
 
     if (dynamicInsts != null && dynamicInsts.isNotEmpty) {
-      final found = dynamicInsts.firstWhere(
-        (i) => i.name.toLowerCase() == trimmed.toLowerCase() || i.institutionName.toLowerCase() == trimmed.toLowerCase(),
-        orElse: () => Institution(name: '', institutionName: ''),
-      );
-      if (found.name.isNotEmpty) {
-        return found.isApproved && !found.isRejected;
+      final found = _findMatchingInstitution(trimmed, dynamicInsts);
+      if (found != null) {
+        if (found.isRejected) return false;
+        if (found.isApproved) return true;
+        // Only treat as unapproved when the record actually carries workflow/docstatus metadata;
+        // status-less fallback rows (e.g. search_link / bundled baseline asset) fall through to baseline check.
+        final hasStatusMeta = (found.workflowState != null && found.workflowState!.trim().isNotEmpty) ||
+            found.docstatus != null;
+        if (hasStatusMeta) {
+          return false;
+        }
       }
     }
 
@@ -2310,6 +2331,95 @@ class LocationResolver {
     }
 
     return false;
+  }
+
+  static Institution? _findMatchingInstitution(String raw, List<Institution> dynamicInsts) {
+    final trimmedLower = raw.trim().toLowerCase();
+    if (trimmedLower.isEmpty) return null;
+    for (final i in dynamicInsts) {
+      if (i.name.trim().toLowerCase() == trimmedLower ||
+          i.institutionName.trim().toLowerCase() == trimmedLower) {
+        return i;
+      }
+    }
+    final resolvedId = resolveInstitutionId(raw, dynamicInsts).trim().toLowerCase();
+    if (resolvedId.isNotEmpty && resolvedId != trimmedLower) {
+      for (final i in dynamicInsts) {
+        if (i.name.trim().toLowerCase() == resolvedId) {
+          return i;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Structured live institution approval display state for Doctor Detail views (`HCP` & `HCP Account`).
+  /// Always derives state structurally (never via `.contains('approved')`) so approved facilities show
+  /// green `"this institution is approved"` and pending/draft/rejected facilities show red status text.
+  static InstitutionApprovalDisplay resolveInstitutionApprovalDisplay(
+    String? raw,
+    List<Institution>? dynamicInsts, {
+    String? fallbackNote,
+    String? fallbackRejectionReason,
+  }) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isNotEmpty && trimmed != '-' && dynamicInsts != null && dynamicInsts.isNotEmpty) {
+      final matched = _findMatchingInstitution(trimmed, dynamicInsts);
+      if (matched != null) {
+        if (matched.isRejected) {
+          return InstitutionApprovalDisplay(
+            status: InstitutionApprovalStatus.rejected,
+            message: matched.rejectionDisplayLabel,
+          );
+        }
+        if (matched.isApproved) {
+          return const InstitutionApprovalDisplay(
+            status: InstitutionApprovalStatus.approved,
+            message: 'this institution is approved',
+          );
+        }
+        final hasStatusMeta = (matched.workflowState != null && matched.workflowState!.trim().isNotEmpty) ||
+            matched.docstatus != null;
+        if (hasStatusMeta) {
+          return const InstitutionApprovalDisplay(
+            status: InstitutionApprovalStatus.unapproved,
+            message: 'this institution is not yet approved',
+          );
+        }
+      }
+    }
+
+    if (trimmed.isNotEmpty && trimmed != '-') {
+      if (isRejectedInstitution(trimmed, dynamicInsts)) {
+        final reason = (fallbackRejectionReason ?? '').trim();
+        return InstitutionApprovalDisplay(
+          status: InstitutionApprovalStatus.rejected,
+          message: reason.isNotEmpty ? '[REJECTED INSTITUTION: $reason]' : '[REJECTED INSTITUTION]',
+        );
+      }
+      if (isApprovedInstitution(trimmed, dynamicInsts)) {
+        return const InstitutionApprovalDisplay(
+          status: InstitutionApprovalStatus.approved,
+          message: 'this institution is approved',
+        );
+      }
+    }
+
+    final cleanReason = (fallbackRejectionReason ?? '').trim();
+    final cleanNote = (fallbackNote ?? '').trim();
+    if (cleanReason.isNotEmpty || cleanNote.toUpperCase().contains('REJECTED')) {
+      return InstitutionApprovalDisplay(
+        status: InstitutionApprovalStatus.rejected,
+        message: cleanNote.toUpperCase().contains('REJECTED')
+            ? cleanNote
+            : '[REJECTED INSTITUTION: $cleanReason]',
+      );
+    }
+
+    return const InstitutionApprovalDisplay(
+      status: InstitutionApprovalStatus.unapproved,
+      message: 'this institution is not yet approved',
+    );
   }
 
   /// Exact note required for HCP Account:

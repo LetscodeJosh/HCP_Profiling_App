@@ -832,37 +832,147 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   }
 
   void _onDoctorRejectsProfiling() {
-    showDialog(
+    final doctorLabel = _selectedDoctor != null
+        ? 'Dr. ${_selectedDoctor!.firstName} ${_selectedDoctor!.lastName}'.trim()
+        : '';
+
+    showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: Colors.white,
+        surfaceTintColor: Colors.white,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: const Row(
+        titlePadding: const EdgeInsets.fromLTRB(20, 20, 20, 10),
+        contentPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+        actionsPadding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+        title: Row(
           children: [
-            Icon(Icons.cancel_outlined, color: Color(0xFFDC2626)),
-            SizedBox(width: 8),
-            Text('Doctor Rejects Profiling', style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 16)),
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEF2F2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFFECACA)),
+              ),
+              child: const Icon(Icons.person_off_rounded, color: Color(0xFFDC2626), size: 22),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Exit Doctor Profiling?',
+                    style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 16),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    'Doctor declined to undergo profiling',
+                    style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w500),
+                  ),
+                ],
+              ),
+            ),
           ],
         ),
-        content: const Text(
-          'Are you sure the doctor rejects undergoing profiling? The profiling form will exit and redirect you to the Homepage.',
-          style: TextStyle(color: Color(0xFF475569), fontSize: 13),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (doctorLabel.isNotEmpty) ...[
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                margin: const EdgeInsets.only(bottom: 12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: const Color(0xFFE2E8F0)),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.medical_information_outlined, size: 16, color: Color(0xFF475569)),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        doctorLabel,
+                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            const Text(
+              'Confirming will safely close this profiling form without saving or submitting any data, and return you to the previous screen.',
+              style: TextStyle(color: Color(0xFF475569), fontSize: 13, height: 1.45),
+            ),
+          ],
         ),
         actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B))),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
-            onPressed: () {
-              Navigator.pop(ctx);
-              Navigator.of(context).pushAndRemoveUntil(
-                MaterialPageRoute(builder: (_) => const DoctorAccountScreen()),
-                (route) => false,
-              );
-            },
-            child: const Text('Confirm & Exit to Homepage', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+          Row(
+            children: [
+              Expanded(
+                child: OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: const Color(0xFF475569),
+                    side: const BorderSide(color: Color(0xFFCBD5E1)),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Continue', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFFDC2626),
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  ),
+                  icon: const Icon(Icons.exit_to_app_rounded, size: 17),
+                  label: const Text('Confirm & Exit', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    final messenger = ScaffoldMessenger.maybeOf(context);
+                    if (Navigator.of(context).canPop()) {
+                      Navigator.of(context).pop(false);
+                    } else {
+                      Navigator.of(context).pushAndRemoveUntil(
+                        MaterialPageRoute(builder: (_) => const DoctorAccountScreen()),
+                        (route) => false,
+                      );
+                    }
+                    messenger?.hideCurrentSnackBar();
+                    messenger?.showSnackBar(
+                      const SnackBar(
+                        backgroundColor: Color(0xFF0B192C),
+                        behavior: SnackBarBehavior.floating,
+                        content: Row(
+                          children: [
+                            Icon(Icons.info_outline_rounded, color: Colors.white, size: 18),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Profiling exited — doctor declined to undergo profiling.',
+                                style: TextStyle(color: Colors.white, fontSize: 12.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                        duration: Duration(seconds: 3),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
         ],
       ),
@@ -3194,7 +3304,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   Widget _buildStepHeader() {
     final titles = _getTabTitles();
     return Container(
-      color: Colors.white,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -3321,6 +3430,45 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         backgroundColor: const Color(0xFF0B192C),
         foregroundColor: Colors.white,
         elevation: 0,
+        actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12, top: 8, bottom: 8),
+            child: Tooltip(
+              message: 'Doctor declined profiling — Exit form',
+              child: Material(
+                color: const Color(0xFFEF4444).withOpacity(0.18),
+                borderRadius: BorderRadius.circular(8),
+                child: InkWell(
+                  key: const Key('wizard_appbar_exit_btn'),
+                  onTap: _onDoctorRejectsProfiling,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFCA5A5).withOpacity(0.5)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.exit_to_app_rounded, size: 15, color: Color(0xFFFECACA)),
+                        SizedBox(width: 5),
+                        Text(
+                          'Exit',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
       body: _isLoading
           ? const Center(
@@ -3676,17 +3824,59 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             ),
           ],
           const SizedBox(height: 24),
-          SizedBox(
+          Container(
             width: double.infinity,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                side: const BorderSide(color: Color(0xFFDC2626)),
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              ),
-              icon: const Icon(Icons.cancel_outlined, color: Color(0xFFDC2626)),
-              label: const Text('Doctor Rejects Profiling (Exit to Homepage)', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.bold)),
-              onPressed: _onDoctorRejectsProfiling,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFFFEF2F2),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFFECACA)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Row(
+                  children: [
+                    Icon(Icons.person_off_outlined, color: Color(0xFFDC2626), size: 18),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Doctor Declined Profiling?',
+                        style: TextStyle(
+                          color: Color(0xFF991B1B),
+                          fontWeight: FontWeight.bold,
+                          fontSize: 13.5,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'If the doctor does not wish to undergo profiling, press below to exit safely without saving.',
+                  style: TextStyle(color: Color(0xFF7F1D1D), fontSize: 12, height: 1.4),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    key: const Key('wizard_step1_decline_exit_btn'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFDC2626),
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                    ),
+                    icon: const Icon(Icons.exit_to_app_rounded, size: 18),
+                    label: const Text(
+                      'Doctor Declines — Exit Profiling',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    onPressed: _onDoctorRejectsProfiling,
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -6478,7 +6668,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final isLast = _currentStep == titles.length - 1;
 
     return Container(
-      color: Colors.white,
       padding: const EdgeInsets.all(16),
       decoration: const BoxDecoration(
         color: Colors.white,
@@ -6501,7 +6690,22 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               child: const Text('Previous', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600)),
             )
           else
-            const SizedBox(),
+            OutlinedButton.icon(
+              key: const Key('wizard_bottom_decline_exit_btn'),
+              style: OutlinedButton.styleFrom(
+                backgroundColor: const Color(0xFFFEF2F2),
+                foregroundColor: const Color(0xFFDC2626),
+                side: const BorderSide(color: Color(0xFFFCA5A5)),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              icon: const Icon(Icons.exit_to_app_rounded, size: 16),
+              label: const Text(
+                'Decline & Exit',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+              ),
+              onPressed: _onDoctorRejectsProfiling,
+            ),
           if (isLast) ...[
             Builder(
               builder: (ctx) {

@@ -327,7 +327,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       if (mounted) {
         setState(() {
           _isSaving = false;
-          _validationErr = 'Failed to submit: $err';
+          _validationErr = ApiService.formatUserFriendlyError(err, actionLabel: 'submit institution');
         });
       }
     }

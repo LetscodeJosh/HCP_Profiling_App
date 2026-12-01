@@ -1,0 +1,15 @@
+{
+  "version": "v.1.0.3",
+  "versionName": "1.0.3",
+  "buildNumber": 4,
+  "releaseDate": "2026-12-01",
+  "environment": "staging",
+  "branch": "staging",
+  "apk": "HCP_Profiling_V.1.0.3.apk",
+  "aab": "../PlayStore_Release_v.1.0.3/pims-hcpnexus-rel-1.0.3.aab",
+  "highlights": [
+    "Single-cause accurate Frappe error formatting with no ambiguous two-phrase 'or' messages",
+    "Interactive Doctor Profiling Exit button across AppBar, Step 1 bottom bar, and Step 1 consent decline card",
+    "Live-synced Institution Approval status badge in both HCP and HCP Account Doctor Detail views (green approved vs red not yet approved/rejected)"
+  ]
+}

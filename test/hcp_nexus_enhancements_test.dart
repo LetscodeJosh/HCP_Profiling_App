@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:hcp_profiling/models/hcp_account.dart';
 import 'package:hcp_profiling/models/lookup_models.dart';
 import 'package:hcp_profiling/models/submission.dart';
 import 'package:hcp_profiling/screens/components/app_drawer.dart';
@@ -338,6 +339,40 @@ void main() {
       expect(errNet, isNot(contains('SocketException')));
     });
 
+    test('separates 401 session expiry, 403 permission denial, WorkflowPermissionError, 400 CSRF, 409 mismatch without ambiguous "or" wording', () {
+      final err401 = ApiService.formatUserFriendlyError('Exception: HTTP 401 Unauthorized - AuthenticationError');
+      expect(err401.toLowerCase(), contains('session has expired'));
+      expect(err401.toLowerCase(), isNot(contains(' or ')));
+      expect(err401, contains('(Exception Error: 401)'));
+
+      final err403 = ApiService.formatUserFriendlyError(
+        'Exception: Failed to create submission: 403 - {"exc_type":"PermissionError","exception":"frappe.exceptions.PermissionError: No permission for HCP Profile Submission"}',
+      );
+      expect(err403, contains('does not have permission for HCP Profile Submission'));
+      expect(err403.toLowerCase(), isNot(contains('session expired')));
+      expect(err403.toLowerCase(), isNot(contains(' or ')));
+      expect(err403, contains('(Exception Error: 403)'));
+
+      final errWf = ApiService.formatUserFriendlyError(
+        'Exception: HTTP 403 - {"exc_type":"WorkflowPermissionError","exception":"frappe.model.workflow.WorkflowPermissionError: Transition not allowed"}',
+      );
+      expect(errWf.toLowerCase(), contains('workflow transition is not allowed'));
+      expect(errWf.toLowerCase(), isNot(contains(' or ')));
+      expect(errWf, contains('(Exception Error: 403)'));
+
+      final errCsrf = ApiService.formatUserFriendlyError(
+        'Exception: HTTP 400 - {"exc_type":"CSRFTokenError"}',
+      );
+      expect(errCsrf.toLowerCase(), contains('security token expired'));
+      expect(errCsrf, contains('(Exception Error: 400)'));
+
+      final err409 = ApiService.formatUserFriendlyError(
+        'Exception: HTTP 409 - {"exc_type":"TimestampMismatchError"}',
+      );
+      expect(err409.toLowerCase(), contains('updated by another user'));
+      expect(err409, contains('(Exception Error: 409)'));
+    });
+
     test('preserves clean domain validation notices without Exception prefix', () {
       final msg = ApiService.formatUserFriendlyError(
         'Exception: Cannot submit doctor profile: Workplace "Test Clinic" was rejected by SFE Specialist.',
@@ -403,6 +438,92 @@ void main() {
       expect(inst.owner, 'medrep.c@pmii-marketing.com');
       expect(NotificationService.isInstitutionOwnedByUser(inst, 'medrep.c@pmii-marketing.com'), isTrue);
       expect(NotificationService.isInstitutionOwnedByUser(inst, 'medrep.a@pmii-marketing.com'), isFalse);
+    });
+  });
+
+  group('Task T3: Live Institution Approval Status Sync in Doctor Detail', () {
+    test('resolveInstitutionApprovalDisplay maps Approved -> green text, Pending/Draft -> red unapproved text, Rejected -> red rejected tag', () {
+      final approvedInst = Institution(
+        name: 'INST-08100',
+        institutionName: 'St. Luke Medical Center BGC',
+        workflowState: 'Approved',
+        docstatus: 1,
+      );
+      final pendingInst = Institution(
+        name: 'INST-08101',
+        institutionName: 'New Community Clinic',
+        workflowState: 'Pending Approval',
+        docstatus: 0,
+      );
+      final rejectedInst = Institution(
+        name: 'INST-08102',
+        institutionName: 'Duplicate Test Clinic',
+        workflowState: 'Rejected',
+        rejectionReason: 'Duplicate facility',
+        docstatus: 0,
+      );
+      final liveList = [approvedInst, pendingInst, rejectedInst];
+
+      final approvedDisplay = LocationResolver.resolveInstitutionApprovalDisplay(
+        'INST-08100',
+        liveList,
+        fallbackNote: 'this institution is not yet approved',
+      );
+      expect(approvedDisplay.isApproved, isTrue);
+      expect(approvedDisplay.isUnapproved, isFalse);
+      expect(approvedDisplay.isRejected, isFalse);
+      expect(approvedDisplay.message, 'this institution is approved');
+
+      final pendingDisplay = LocationResolver.resolveInstitutionApprovalDisplay(
+        'INST-08101',
+        liveList,
+      );
+      expect(pendingDisplay.isUnapproved, isTrue);
+      expect(pendingDisplay.isApproved, isFalse);
+      expect(pendingDisplay.message, 'this institution is not yet approved');
+
+      final rejectedDisplay = LocationResolver.resolveInstitutionApprovalDisplay(
+        'INST-08102',
+        liveList,
+      );
+      expect(rejectedDisplay.isRejected, isTrue);
+      expect(rejectedDisplay.isApproved, isFalse);
+      expect(rejectedDisplay.message, '[REJECTED INSTITUTION: Duplicate facility]');
+    });
+
+    test('HcpAccount.getEffectiveWorkplaceApprovalNote prioritizes live Institution over stale workplaceApprovalNote', () {
+      final staleAccount = HcpAccount(
+        name: 'ACC-0001',
+        hcp: 'HCP-0001',
+        accountName: 'BCH',
+        workplaceId: 'INST-08100',
+        workplaceApprovalNote: 'this institution is not yet approved',
+      );
+      final liveApproved = Institution(
+        name: 'INST-08100',
+        institutionName: 'Approved Hospital',
+        workflowState: 'Approved',
+        docstatus: 1,
+      );
+
+      expect(
+        staleAccount.getEffectiveWorkplaceApprovalNote([liveApproved]),
+        'this institution is now approved',
+      );
+      expect(staleAccount.isWorkplaceRejected([liveApproved]), isFalse);
+    });
+
+    test('status-less fallback Institution rows do not falsely mark baseline institutions unapproved', () {
+      final statuslessRow = Institution(
+        name: 'INST-00015',
+        institutionName: 'Manila Doctors Hospital',
+      );
+      final display = LocationResolver.resolveInstitutionApprovalDisplay(
+        'INST-00015',
+        [statuslessRow],
+      );
+      expect(display.isApproved, isTrue);
+      expect(display.message, 'this institution is approved');
     });
   });
 }

@@ -226,7 +226,7 @@ class _RemapInstitutionDialogState extends State<RemapInstitutionDialog> {
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Failed to remap institution. Please check permissions or network.'),
+            content: Text('Unable to complete the institution remap on the server. Please try again.'),
             backgroundColor: Color(0xFFDC2626),
           ),
         );

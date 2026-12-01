@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.0.3] - 2026-12-01
+### Staging UAT Track (`versionName: 1.0.3`, `versionCode: 4`) — Accurate Error Messages, Interactive Profiling Exit & Live Institution Approval Sync
+- **Single-Cause Accurate Error Formatting (`ApiService.formatUserFriendlyError`)**:
+  - Parsed embedded Frappe v15 JSON (`exc_type`, `exception`, `_server_messages`) so `401` session expiry, `403` role/DocType permission denial, `WorkflowPermissionError`, `400` CSRF token expiry, `409` timestamp mismatch, `413` upload size, `417`/`422` field validation, `429` rate limits, and `500`/`502-504` server errors each display one accurate, unambiguous message with zero two-phrase `"or"` guesses.
+  - Preserved exact HTTP status codes and Frappe error payloads across `createInstitutionRequest`, `createDoctor`, `updateDoctor`, `updateSubmission`, and `rejectSubmission`; routed `ProposeInstitutionDialog` and `RemapInstitutionDialog` errors through clean formatting.
+- **Interactive Doctor Profiling Exit Flow (`HcpWizardScreen`)**:
+  - Upgraded the declined-profiling workflow with an always-accessible AppBar **Exit** pill, a Step 1 bottom-bar **Decline & Exit** button, an interactive Step 1 **Doctor Declined Profiling?** card/CTA, and a UI-matched confirmation dialog that safely closes without wiping navigation state or submitting data.
+- **Live-Synced Institution Approval Status in Doctor Detail (`HCP` & `HCP Account`)**:
+  - Fixed the substring bug where `'this institution is not yet approved'` matched `.contains('approved')` and rendered green.
+  - Added structured live resolution (`LocationResolver.resolveInstitutionApprovalDisplay`) and active `Consumer<ApiService>` + `fetchInstitutions()` sync in both `DoctorMasterlistScreen` (`HCP`) and `DoctorAccountScreen` (`HCP Account`) so approved facilities render green **`this institution is approved`** and pending/draft/rejected facilities render red **`this institution is not yet approved`** / **`[REJECTED INSTITUTION: ...]`**, always reflecting live Institution Approval state over stale cached notes.
+  - Added synchronous cache reconciliation in `approveInstitution()` and `dsmApproveInstitution()` and `docstatus` field preservation in `fetchInstitutions()` fallback tiers.
+
+---
+
 ## [v.1.0.2-alpha] - 2026-11-27
 ### Staging UAT Track (`versionName: 1.0.2`, `versionCode: 3`) — MedRep Live Institution Fix, SFE Dual-Role Dropdown, Review Tab & Human-Readable Errors
 - **MedRep Full Institution Count & `INST-00001` (`417 LinkValidationError`) Resolution**:

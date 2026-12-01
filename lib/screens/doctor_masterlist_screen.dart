@@ -297,6 +297,10 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
       }
     }
 
+    // Actively sync live Institution approval states when opening Doctor Detail
+    apiService.fetchInstitutions().catchError((_) => <Institution>[]);
+
+    if (!mounted) return;
     final doctorFullName = '${fullDoctor.firstName} ${fullDoctor.middleName != null && fullDoctor.middleName != '-' && fullDoctor.middleName!.isNotEmpty ? fullDoctor.middleName! + ' ' : ''}${fullDoctor.lastName}'.trim();
 
     showModalBottomSheet(
@@ -557,16 +561,19 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                     // WORKPLACES / CONTACT INFO Section (Responsive Layout)
                     const Text('WORKPLACES / CONTACT INFO', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
                     const SizedBox(height: 12),
-                    LayoutBuilder(
+                    Consumer<ApiService>(
+                      builder: (context, liveApi, _) => LayoutBuilder(
                       builder: (context, constraints) {
-                        final apiService = Provider.of<ApiService>(context, listen: false);
-                        final isMedRep = apiService.isMedRep;
+                        final isMedRep = liveApi.isMedRep;
+                        final liveInsts = liveApi.cachedInstitutions.isNotEmpty
+                            ? liveApi.cachedInstitutions
+                            : _institutions;
 
                         final List<HcpWorkplace> prefWorkplaces;
                         final acc = progAccount;
                         if (acc != null) {
                           prefWorkplaces = fullDoctor.workplaces.where((w) {
-                            final wId = LocationResolver.resolveInstitutionId(w.workplace, _institutions);
+                            final wId = LocationResolver.resolveInstitutionId(w.workplace, liveInsts);
                             return (acc.workplaceId == w.workplace || acc.workplaceId == wId ||
                                 acc.workplaces.any((aw) => (aw.preferred || aw.isPrimary) &&
                                     (aw.hcpWorkplace == w.workplace || aw.hcpWorkplace == wId || aw.workplace == w.workplace)));
@@ -588,8 +595,21 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                         }
                         final displayContacts = (isMedRep && prefContacts.isNotEmpty) ? prefContacts : fullDoctor.contacts;
 
-                        final hasRejectedWp = fullDoctor.isWorkplaceRejected(_institutions);
-                        final rejReason = fullDoctor.getRejectedInstitutionReason(_institutions);
+                        final primaryWpKey = displayWorkplaces.isNotEmpty
+                            ? displayWorkplaces.first.workplace
+                            : (fullDoctor.institution ?? '');
+                        final primaryApprovalDisplay = primaryWpKey.trim().isNotEmpty
+                            ? LocationResolver.resolveInstitutionApprovalDisplay(
+                                primaryWpKey,
+                                liveInsts,
+                                fallbackNote: fullDoctor.workplaceApprovalNote,
+                                fallbackRejectionReason: fullDoctor.getRejectedInstitutionReason(liveInsts),
+                              )
+                            : null;
+                        final hasRejectedWp = displayWorkplaces.any(
+                              (w) => LocationResolver.resolveInstitutionApprovalDisplay(w.workplace, liveInsts).isRejected,
+                            ) ||
+                            (primaryApprovalDisplay?.isRejected ?? false);
 
                         final workplacesWidget = Container(
                           decoration: BoxDecoration(
@@ -623,8 +643,12 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                               if (displayWorkplaces.isNotEmpty)
                                 ...displayWorkplaces.map((w) {
                                   final isPref = prefWorkplaces.contains(w);
-                                  final isItemRejected = LocationResolver.isRejectedInstitution(w.workplace, _institutions);
-                                  final wpName = LocationResolver.resolveInstitutionName(w.workplace, _institutions);
+                                  final wpDisplay = LocationResolver.resolveInstitutionApprovalDisplay(w.workplace, liveInsts);
+                                  final isItemRejected = wpDisplay.isRejected;
+                                  final isItemApproved = wpDisplay.isApproved;
+                                  final wpStatusColor = isItemApproved ? const Color(0xFF10B981) : const Color(0xFFEF4444);
+                                  final wpStatusTextColor = isItemApproved ? const Color(0xFF34D399) : const Color(0xFFF87171);
+                                  final wpName = LocationResolver.resolveInstitutionName(w.workplace, liveInsts);
                                   final locParts = LocationResolver.formatLocation(
                                     streetAddress: (w.address != null && w.address!.isNotEmpty && w.address != w.workplace && w.address != w.cityMunicipality && w.address != w.provinceName) ? w.address : null,
                                     cityMunicipality: w.cityMunicipality,
@@ -632,52 +656,90 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                                   );
                                   return Padding(
                                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                    child: Row(
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        if (isPref) ...[
-                                          const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 14),
-                                          const SizedBox(width: 4),
-                                        ],
-                                        Expanded(
-                                          flex: 2,
-                                          child: Text(
-                                            wpName.isNotEmpty ? wpName : w.workplace,
-                                            style: TextStyle(
-                                              color: isItemRejected
-                                                  ? const Color(0xFFEF4444)
-                                                  : (isPref ? const Color(0xFFFCD34D) : Colors.white),
-                                              fontWeight: (isItemRejected || isPref) ? FontWeight.bold : FontWeight.normal,
-                                              fontSize: 11,
+                                        Row(
+                                          children: [
+                                            if (isPref) ...[
+                                              const Icon(Icons.star_rounded, color: Color(0xFFF59E0B), size: 14),
+                                              const SizedBox(width: 4),
+                                            ],
+                                            Expanded(
+                                              flex: 2,
+                                              child: Text(
+                                                wpName.isNotEmpty ? wpName : w.workplace,
+                                                style: TextStyle(
+                                                  color: isItemRejected
+                                                      ? const Color(0xFFEF4444)
+                                                      : (isPref ? const Color(0xFFFCD34D) : Colors.white),
+                                                  fontWeight: (isItemRejected || isPref) ? FontWeight.bold : FontWeight.normal,
+                                                  fontSize: 11,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
                                             ),
-                                            overflow: TextOverflow.ellipsis,
+                                            if (isItemRejected) ...[
+                                              const SizedBox(width: 4),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFEF4444).withOpacity(0.2),
+                                                  borderRadius: BorderRadius.circular(4),
+                                                  border: Border.all(color: const Color(0xFFEF4444), width: 0.8),
+                                                ),
+                                                child: const Text('REJECTED', style: TextStyle(color: Color(0xFFF87171), fontSize: 8.5, fontWeight: FontWeight.bold)),
+                                              ),
+                                              const SizedBox(width: 4),
+                                            ],
+                                            Expanded(child: Text(locParts.isNotEmpty ? locParts : (w.address ?? ''), style: TextStyle(color: isItemRejected ? const Color(0xFFF87171) : Colors.white70, fontSize: 11), overflow: TextOverflow.ellipsis)),
+                                            if (isPref && !isMedRep) ...[
+                                              const SizedBox(width: 4),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                                decoration: BoxDecoration(
+                                                  color: const Color(0xFFF59E0B).withOpacity(0.2),
+                                                  borderRadius: BorderRadius.circular(4),
+                                                  border: Border.all(color: const Color(0xFFF59E0B), width: 0.5),
+                                                ),
+                                                child: const Text('Preferred', style: TextStyle(color: Color(0xFFF59E0B), fontSize: 8.5, fontWeight: FontWeight.bold)),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                        const SizedBox(height: 5),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                          decoration: BoxDecoration(
+                                            color: wpStatusColor.withOpacity(0.12),
+                                            borderRadius: BorderRadius.circular(5),
+                                            border: Border.all(color: wpStatusColor.withOpacity(0.5), width: 0.7),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                isItemRejected
+                                                    ? Icons.cancel_rounded
+                                                    : (isItemApproved ? Icons.check_circle_rounded : Icons.error_outline_rounded),
+                                                size: 12,
+                                                color: wpStatusTextColor,
+                                              ),
+                                              const SizedBox(width: 5),
+                                              Flexible(
+                                                child: Text(
+                                                  wpDisplay.message,
+                                                  style: TextStyle(
+                                                    color: wpStatusTextColor,
+                                                    fontSize: 10.5,
+                                                    fontWeight: FontWeight.w600,
+                                                    fontStyle: FontStyle.italic,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
                                           ),
                                         ),
-                                        if (isItemRejected) ...[
-                                          const SizedBox(width: 4),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFFEF4444).withOpacity(0.2),
-                                              borderRadius: BorderRadius.circular(4),
-                                              border: Border.all(color: const Color(0xFFEF4444), width: 0.8),
-                                            ),
-                                            child: const Text('REJECTED', style: TextStyle(color: Color(0xFFF87171), fontSize: 8.5, fontWeight: FontWeight.bold)),
-                                          ),
-                                          const SizedBox(width: 4),
-                                        ],
-                                        Expanded(child: Text(locParts.isNotEmpty ? locParts : (w.address ?? ''), style: TextStyle(color: isItemRejected ? const Color(0xFFF87171) : Colors.white70, fontSize: 11), overflow: TextOverflow.ellipsis)),
-                                        if (isPref && !isMedRep) ...[
-                                          const SizedBox(width: 4),
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                                            decoration: BoxDecoration(
-                                              color: const Color(0xFFF59E0B).withOpacity(0.2),
-                                              borderRadius: BorderRadius.circular(4),
-                                              border: Border.all(color: const Color(0xFFF59E0B), width: 0.5),
-                                            ),
-                                            child: const Text('Preferred', style: TextStyle(color: Color(0xFFF59E0B), fontSize: 8.5, fontWeight: FontWeight.bold)),
-                                          ),
-                                        ],
                                       ],
                                     ),
                                   );
@@ -692,28 +754,6 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                                     ],
                                   ),
                                 ),
-                              if (hasRejectedWp) ...[
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFEF4444).withOpacity(0.12),
-                                    borderRadius: const BorderRadius.vertical(bottom: Radius.circular(7)),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      const Icon(Icons.cancel_rounded, size: 12, color: Color(0xFFF87171)),
-                                      const SizedBox(width: 5),
-                                      Expanded(
-                                        child: Text(
-                                          rejReason != null ? '[REJECTED INSTITUTION: $rejReason]' : '[REJECTED INSTITUTION]',
-                                          style: const TextStyle(color: Color(0xFFF87171), fontSize: 10, fontStyle: FontStyle.italic, fontWeight: FontWeight.bold),
-                                          overflow: TextOverflow.ellipsis,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
                             ],
                           ),
                         );
@@ -816,6 +856,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                           ],
                         );
                       },
+                    ),
                     ),
                     const SizedBox(height: 24),
                     SizedBox(

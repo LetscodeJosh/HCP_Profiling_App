@@ -719,6 +719,9 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
 
     if (!mounted) return;
 
+    // Actively refresh live Institution approval states so submitted/rejected/approved status stays synced
+    apiService.fetchInstitutions().catchError((_) => <Institution>[]);
+
     final doctorFullName = _getDoctorFullName(fullAccount);
     final hcpUniqueId = fullAccount.hcp ?? 'HCP-0000012';
     final matchedDoctor = _getMatchedDoctor(fullAccount);
@@ -1025,26 +1028,36 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Builder(
-                      builder: (context) {
+                    Consumer<ApiService>(
+                      builder: (context, liveApi, _) {
+                        final liveInsts = liveApi.cachedInstitutions.isNotEmpty
+                            ? liveApi.cachedInstitutions
+                            : _institutions;
                         final allWps = _getEffectiveWorkplaces(fullAccount);
                         final prefWorkplaces = allWps.where((w) => w.preferred || w.isPrimary).toList();
                         final displayWorkplaces = prefWorkplaces.isNotEmpty
                             ? [prefWorkplaces.first]
                             : (allWps.isNotEmpty ? [allWps.first] : <HcpAccountWorkplace>[]);
 
-                        final isWorkplaceRejected = fullAccount.isWorkplaceRejected(apiService.cachedInstitutions);
-                        final rejectionReason = fullAccount.getRejectedInstitutionReason(apiService.cachedInstitutions);
-                        final effectiveNote = fullAccount.effectiveWorkplaceApprovalNote;
-                        final isNoteRejected = isWorkplaceRejected || effectiveNote.toUpperCase().contains('REJECTED');
-                        final isNoteApproved = !isNoteRejected && effectiveNote.toLowerCase().contains('approved') && !effectiveNote.toLowerCase().contains('pending');
+                        final primaryWpKey = displayWorkplaces.isNotEmpty
+                            ? displayWorkplaces.first.workplace
+                            : (fullAccount.workplaceId ?? '');
+                        final approvalDisplay = LocationResolver.resolveInstitutionApprovalDisplay(
+                          primaryWpKey,
+                          liveInsts,
+                          fallbackNote: fullAccount.workplaceApprovalNote,
+                          fallbackRejectionReason: fullAccount.getRejectedInstitutionReason(liveInsts),
+                        );
+                        final isWorkplaceRejected = approvalDisplay.isRejected;
+                        final isNoteApproved = approvalDisplay.isApproved;
+                        final isNoteRejected = approvalDisplay.isRejected;
 
-                        final noteColor = isNoteRejected
-                            ? const Color(0xFFEF4444)
-                            : (isNoteApproved ? const Color(0xFF10B981) : const Color(0xFFF59E0B));
-                        final noteTextColor = isNoteRejected
-                            ? const Color(0xFFF87171)
-                            : (isNoteApproved ? const Color(0xFF34D399) : const Color(0xFFFBBF24));
+                        final noteColor = isNoteApproved
+                            ? const Color(0xFF10B981)
+                            : const Color(0xFFEF4444);
+                        final noteTextColor = isNoteApproved
+                            ? const Color(0xFF34D399)
+                            : const Color(0xFFF87171);
 
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1082,7 +1095,8 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                   else
                                     ...displayWorkplaces.map((w) {
                                       final isPref = w.preferred || w.isPrimary;
-                                      final isWpRejected = LocationResolver.isRejectedInstitution(w.workplace, apiService.cachedInstitutions);
+                                      final wpDisplay = LocationResolver.resolveInstitutionApprovalDisplay(w.workplace, liveInsts);
+                                      final isWpRejected = wpDisplay.isRejected;
                                       final locStr = LocationResolver.formatLocation(
                                         cityMunicipality: w.city,
                                         provinceName: w.province,
@@ -1100,7 +1114,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                                   ],
                                                   Expanded(
                                                     child: Text(
-                                                      LocationResolver.resolveInstitutionName(w.workplace, _institutions.isNotEmpty ? _institutions : apiService.cachedInstitutions),
+                                                      LocationResolver.resolveInstitutionName(w.workplace, liveInsts),
                                                       style: TextStyle(
                                                         color: isWpRejected
                                                             ? const Color(0xFFEF4444)
@@ -1122,7 +1136,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                                       ),
                                                       child: const Text('REJECTED', style: TextStyle(color: Color(0xFFF87171), fontSize: 9, fontWeight: FontWeight.bold)),
                                                     ),
-                                                  ] else if (isPref && !apiService.isMedRep) ...[
+                                                  ] else if (isPref && !liveApi.isMedRep) ...[
                                                     const SizedBox(width: 4),
                                                     Container(
                                                       padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
@@ -1145,7 +1159,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                 ],
                               ),
                             ),
-                            if (effectiveNote.isNotEmpty || isNoteRejected) ...[
+                            if (primaryWpKey.trim().isNotEmpty || isNoteRejected) ...[
                               const SizedBox(height: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -1163,20 +1177,20 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                     Icon(
                                       isNoteRejected
                                           ? Icons.cancel_rounded
-                                          : (isNoteApproved ? Icons.check_circle_rounded : Icons.hourglass_top_rounded),
+                                          : (isNoteApproved ? Icons.check_circle_rounded : Icons.error_outline_rounded),
                                       size: 14,
                                       color: noteTextColor,
                                     ),
                                     const SizedBox(width: 6),
-                                    Text(
-                                      isNoteRejected && rejectionReason != null && !effectiveNote.contains(rejectionReason)
-                                          ? '[REJECTED INSTITUTION: $rejectionReason]'
-                                          : effectiveNote,
-                                      style: TextStyle(
-                                        color: noteTextColor,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        fontStyle: FontStyle.italic,
+                                    Flexible(
+                                      child: Text(
+                                        approvalDisplay.message,
+                                        style: TextStyle(
+                                          color: noteTextColor,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w600,
+                                          fontStyle: FontStyle.italic,
+                                        ),
                                       ),
                                     ),
                                   ],

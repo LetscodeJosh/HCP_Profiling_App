@@ -149,40 +149,97 @@ class ApiService extends ChangeNotifier {
     return des;
   }
 
-  /// Converts raw exceptions / Frappe HTTP tracebacks into a concise, plain-English
-  /// message for non-technical users, appended only with a clean `(Exception Error: <code>)` tag.
+  /// Converts raw exceptions / Frappe HTTP tracebacks into a single, accurate plain-English
+  /// message matching the exact underlying error, appended with a clean `(Exception Error: <code>)` tag.
   static String formatUserFriendlyError(Object error, {String? actionLabel}) {
     final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
     final lower = raw.toLowerCase();
 
-    // Preserve clear, intentional in-app validation messages that contain no raw JSON/tracebacks
-    if (!raw.contains('{') &&
-        !lower.contains('traceback') &&
-        !lower.contains('http ') &&
-        !lower.contains('rpc ') &&
-        !lower.contains('socketexception') &&
-        !lower.contains('clientexception') &&
-        !lower.contains('timeoutexception') &&
+    // Preserve clear, intentional in-app domain/validation/concurrency messages
+    final hasRawTransportNoise = raw.contains('{') ||
+        lower.contains('traceback') ||
+        lower.contains('socketexception') ||
+        lower.contains('clientexception') ||
+        lower.contains('timeoutexception') ||
+        RegExp(r'\b(http|rpc)\s+\d{3}\b', caseSensitive: false).hasMatch(raw);
+    if (!hasRawTransportNoise &&
         (lower.startsWith('cannot submit') ||
+            lower.startsWith('cannot update') ||
+            lower.startsWith('cannot approve') ||
+            lower.startsWith('cannot apply') ||
             lower.startsWith('please ') ||
-            lower.startsWith('offline '))) {
+            lower.startsWith('offline ') ||
+            lower.startsWith('a workflow transaction') ||
+            lower.startsWith('aborting approval') ||
+            lower.startsWith('concurrency lock') ||
+            lower.startsWith('maximum resubmissions') ||
+            (lower.startsWith('doctor ') && lower.contains('locked')))) {
       return raw;
     }
 
-    // Extract clean 3-digit HTTP status code if present
+    // Extract clean 3-digit HTTP status code if present (prioritize explicit HTTP/RPC/status markers)
     String? statusCode;
-    final preferredCodeMatch = RegExp(
-      r'(?:http|rpc|status|submission|account|doctor|error)\s*[:=]?\s*(400|401|403|404|408|409|413|417|422|429|500|502|503|504)\b',
+    final explicitHttpMatch = RegExp(
+      r'(?:http|rpc|status|response|submission|institution|account|doctor|server)\s*(?:returned|code)?\s*[:=]?\s*(400|401|403|404|408|409|413|417|422|429|500|502|503|504)\b',
       caseSensitive: false,
     ).firstMatch(raw);
-    if (preferredCodeMatch != null) {
-      statusCode = preferredCodeMatch.group(1);
+    if (explicitHttpMatch != null) {
+      statusCode = explicitHttpMatch.group(1);
     } else {
-      final anyCodeMatch = RegExp(r'\b(400|401|403|404|408|409|413|417|422|429|500|502|503|504)\b').firstMatch(raw);
+      final anyCodeMatch = RegExp(
+        r'\b(400|401|403|404|408|409|413|417|422|429|500|502|503|504)\b',
+      ).firstMatch(raw);
       statusCode = anyCodeMatch?.group(1);
     }
     final codeSuffix = statusCode != null ? ' (Exception Error: $statusCode)' : '';
 
+    // Parse embedded Frappe v15 JSON payload when available to isolate exact exc_type and message
+    String excType = '';
+    String excHeadline = '';
+    String serverMessage = '';
+    final jsonStart = raw.indexOf('{');
+    if (jsonStart >= 0) {
+      try {
+        final decoded = jsonDecode(raw.substring(jsonStart));
+        if (decoded is Map) {
+          excType = (decoded['exc_type'] ?? '').toString().trim();
+          final excRaw = (decoded['exception'] ?? '').toString().trim();
+          if (excRaw.isNotEmpty) {
+            excHeadline = excRaw.split('\n').first.trim();
+          }
+          final smRaw = decoded['_server_messages'];
+          if (smRaw is String && smRaw.isNotEmpty) {
+            final smList = jsonDecode(smRaw);
+            if (smList is List && smList.isNotEmpty) {
+              final firstEntry = smList.first is String ? jsonDecode(smList.first) : smList.first;
+              if (firstEntry is Map && firstEntry['message'] != null) {
+                serverMessage = firstEntry['message']
+                    .toString()
+                    .replaceAll(RegExp(r'<[^>]*>'), ' ')
+                    .replaceAll(RegExp(r'\s+'), ' ')
+                    .trim();
+              }
+            }
+          } else if (decoded['message'] is String && decoded['message'].toString().trim().isNotEmpty) {
+            serverMessage = decoded['message']
+                .toString()
+                .replaceAll(RegExp(r'<[^>]*>'), ' ')
+                .replaceAll(RegExp(r'\s+'), ' ')
+                .trim();
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Scoped detail text (avoids matching words in tracebacks or URL paths)
+    final detailSource = [serverMessage, excHeadline]
+        .where((s) => s.isNotEmpty)
+        .join(' ')
+        .trim();
+    final detailLower = (detailSource.isNotEmpty ? detailSource : raw).toLowerCase();
+    final excTypeLower = excType.toLowerCase();
+
+    // 1. Network & timeout errors
     if (lower.contains('socketexception') ||
         lower.contains('failed host lookup') ||
         lower.contains('network is unreachable') ||
@@ -192,37 +249,120 @@ class ApiService extends ChangeNotifier {
       return 'Unable to reach the server. Please check your internet connection and try again.$codeSuffix';
     }
     if (lower.contains('timeoutexception') || lower.contains('timed out') || statusCode == '408') {
-      return 'The request took too long to respond. Please check your connection and try again.${statusCode != null ? codeSuffix : ' (Exception Error: 408)'}';
+      return 'The server request timed out. Please try again. (Exception Error: ${statusCode ?? '408'})';
     }
-    if (lower.contains('csrftokenerror') || lower.contains('csrf')) {
-      return 'Your security session needs a quick refresh. Please try again.${statusCode != null ? codeSuffix : ' (Exception Error: 400)'}';
+
+    // 2. CSRF token errors (distinct from general 400 and auth errors)
+    if (excTypeLower == 'csrftokenerror' || detailLower.contains('csrftokenerror')) {
+      return 'Your security token expired. Please try again. (Exception Error: ${statusCode ?? '400'})';
     }
-    if (statusCode == '401' || statusCode == '403' || lower.contains('permissionerror') || lower.contains('not permitted')) {
-      return 'Your session expired or your account does not have permission for this action. Please sign in again.$codeSuffix';
+
+    // 3. Workflow transition permission errors (distinct from general role 403 and session expiry)
+    if (excTypeLower == 'workflowpermissionerror' || detailLower.contains('workflowpermissionerror')) {
+      return 'This workflow transition is not allowed for the current document state and your assigned role. (Exception Error: ${statusCode ?? '403'})';
     }
-    if (statusCode == '404' || lower.contains('doesnotexisterror')) {
-      return 'The selected record could not be found on the server. Please refresh and try again.$codeSuffix';
+
+    // 4. True session expiration (401 / AuthenticationError / Guest fallback)
+    if (statusCode == '401' ||
+        excTypeLower == 'authenticationerror' ||
+        detailLower.contains('authenticationerror') ||
+        detailLower.contains('session expired') ||
+        detailLower.contains('logged in as guest') ||
+        detailLower.contains('user guest')) {
+      return 'Your login session has expired. Please sign in again. (Exception Error: ${statusCode ?? '401'})';
     }
-    if (statusCode == '417' || lower.contains('linkvalidationerror') || lower.contains('validationerror')) {
+
+    // 5. Role / DocType permission denial (403 / PermissionError — never mislabeled as session expiry)
+    if (statusCode == '403' ||
+        excTypeLower == 'permissionerror' ||
+        detailLower.contains('permissionerror') ||
+        detailLower.contains('not permitted') ||
+        detailLower.contains('no permission for') ||
+        detailLower.contains('insufficient permission')) {
+      final docMatch = RegExp(
+        r'(?:no permission for|insufficient permission for|not permitted to \w+)\s+([A-Za-z0-9 _-]+)',
+        caseSensitive: false,
+      ).firstMatch(detailSource.isNotEmpty ? detailSource : raw);
+      final targetDoc = docMatch?.group(1)?.trim().replaceAll(RegExp(r'[.:]+$'), '');
+      if (targetDoc != null && targetDoc.isNotEmpty && targetDoc.length <= 45) {
+        return 'Your account does not have permission for $targetDoc. Please contact your system administrator. (Exception Error: ${statusCode ?? '403'})';
+      }
+      return 'Your account does not have permission to perform this action. Please contact your system administrator. (Exception Error: ${statusCode ?? '403'})';
+    }
+
+    // 6. Concurrent modification conflict (TimestampMismatchError / 409)
+    if (excTypeLower == 'timestampmismatcherror' ||
+        detailLower.contains('timestampmismatcherror') ||
+        detailLower.contains('document has been modified')) {
+      return 'This record was updated by another user. Please refresh the page and try again. (Exception Error: ${statusCode ?? '409'})';
+    }
+
+    // 7. Duplicate entry errors
+    if (excTypeLower == 'duplicateentryerror' ||
+        excTypeLower == 'uniquevalidationerror' ||
+        detailLower.contains('duplicateentryerror') ||
+        detailLower.contains('already exists') ||
+        detailLower.contains('duplicate entry')) {
+      return 'This record already exists on the server. Please refresh the list to check existing entries. (Exception Error: ${statusCode ?? '409'})';
+    }
+
+    // 8. Not found (404 / DoesNotExistError)
+    if (statusCode == '404' || excTypeLower == 'doesnotexisterror' || detailLower.contains('doesnotexisterror')) {
+      return 'The selected record could not be found on the server. Please refresh and try again. (Exception Error: ${statusCode ?? '404'})';
+    }
+
+    // 9. Payload too large (413) & rate limit (429)
+    if (statusCode == '413') {
+      return 'The attached image is too large to upload. Please choose a smaller photo and try again. (Exception Error: 413)';
+    }
+    if (statusCode == '429') {
+      return 'Too many requests were sent in a short period. Please wait a moment and try again. (Exception Error: 429)';
+    }
+
+    // 10. Frappe validation / link / mandatory errors (417 / 422 / ValidationError)
+    if (statusCode == '417' ||
+        statusCode == '422' ||
+        excTypeLower == 'linkvalidationerror' ||
+        excTypeLower == 'validationerror' ||
+        excTypeLower == 'mandatoryerror' ||
+        excTypeLower == 'characterlengthexceedederror' ||
+        detailLower.contains('linkvalidationerror') ||
+        detailLower.contains('mandatoryerror') ||
+        detailLower.contains('validationerror')) {
       final errCode = statusCode ?? '417';
-      if (lower.contains('workplace') || lower.contains('institution')) {
+      if (detailLower.contains('workplace') || detailLower.contains('institution')) {
         return 'The selected workplace could not be verified on the server. Please re-select the institution and try again. (Exception Error: $errCode)';
       }
-      if (lower.contains('specialty') || lower.contains('sub_specialty') || lower.contains('sub specialty')) {
+      if (detailLower.contains('specialty') || detailLower.contains('sub_specialty') || detailLower.contains('sub specialty')) {
         return 'The selected specialization could not be verified on the server. Please re-select it and try again. (Exception Error: $errCode)';
       }
-      if (lower.contains('duplicate') || lower.contains('already exists') || lower.contains('unique')) {
-        return 'This record already exists on the server. Please refresh the list to check existing entries. (Exception Error: $errCode)';
-      }
-      if (lower.contains('email')) {
+      if (detailLower.contains('email')) {
         return 'Please enter a valid email address before submitting. (Exception Error: $errCode)';
       }
-      if (lower.contains('mandatory') || lower.contains('missing')) {
+      if (excTypeLower == 'mandatoryerror' || detailLower.contains('mandatory') || detailLower.contains('missing')) {
         return 'Some required details are missing. Please review the form and try again. (Exception Error: $errCode)';
       }
-      return 'The server could not save this entry because one of the details is invalid. Please review the form and try again. (Exception Error: $errCode)';
+      if (excTypeLower == 'characterlengthexceedederror' || detailLower.contains('exceeded') || detailLower.contains('too long')) {
+        return 'One of the entered fields exceeds the maximum allowed length. Please shorten it and try again. (Exception Error: $errCode)';
+      }
+      return 'The server rejected this entry because one of the submitted details is invalid. Please review the form and try again. (Exception Error: $errCode)';
     }
-    if (statusCode == '500' || statusCode == '502' || statusCode == '503' || statusCode == '504') {
+
+    // 11. Bad request (400 non-CSRF)
+    if (statusCode == '400') {
+      return 'The server could not process this request because the submitted data is invalid. Please review the form and try again. (Exception Error: 400)';
+    }
+
+    // 12. Conflict fallback (409)
+    if (statusCode == '409') {
+      return 'A conflict occurred while saving this record. Please refresh and try again. (Exception Error: 409)';
+    }
+
+    // 13. Server errors (500 vs 502/503/504)
+    if (statusCode == '500') {
+      return 'The server encountered an internal error while processing your request. Please try again shortly. (Exception Error: 500)';
+    }
+    if (statusCode == '502' || statusCode == '503' || statusCode == '504') {
       return 'The server is temporarily unavailable. Please wait a moment and try again.$codeSuffix';
     }
 
@@ -800,7 +940,7 @@ class ApiService extends ChangeNotifier {
       return false;
     } catch (e) {
       AppLogger.d('ApiService', 'Login error: $e');
-      loginErrorMessage = 'Network or connection error. Please check your internet connection.';
+      loginErrorMessage = 'Unable to reach the server. Please check your internet connection.';
       return false;
     }
   }
@@ -1450,7 +1590,7 @@ class ApiService extends ChangeNotifier {
             '$baseUrl/api/resource/Institution?fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
-            '$baseUrl/api/resource/Institution?fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","owner"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            '$baseUrl/api/resource/Institution?fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","docstatus","owner"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["name","institution_name"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -1459,10 +1599,10 @@ class ApiService extends ChangeNotifier {
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
-            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
-            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -1550,6 +1690,7 @@ class ApiService extends ChangeNotifier {
                 '`tabInstitution`.`province_name`',
                 '`tabInstitution`.`city_municipality`',
                 '`tabInstitution`.`workflow_state`',
+                '`tabInstitution`.`docstatus`',
                 '`tabInstitution`.`owner`',
                 '`tabInstitution`.`creation`',
                 '`tabInstitution`.`modified`',
@@ -1674,9 +1815,15 @@ class ApiService extends ChangeNotifier {
                   final parsedName = desc.isNotEmpty
                       ? desc.split(',').first.trim()
                       : id;
+                  final existingCached = _cachedInstitutions
+                      .where((c) => c.name.toLowerCase() == id.toLowerCase())
+                      .firstOrNull;
                   uniqueByName[id] = {
                     'name': id,
                     'institution_name': parsedName.isNotEmpty ? parsedName : id,
+                    if (existingCached?.workflowState != null) 'workflow_state': existingCached!.workflowState,
+                    if (existingCached?.docstatus != null) 'docstatus': existingCached!.docstatus,
+                    if (existingCached?.rejectionReason != null) 'rejection_reason': existingCached!.rejectionReason,
                   };
                 }
               }
@@ -1856,7 +2003,14 @@ class ApiService extends ChangeNotifier {
 
     for (int i = 0; i < _cachedHcpAccounts.length; i++) {
       final acc = _cachedHcpAccounts[i];
-      final wpKey = (acc.workplaceId ?? '').trim().toLowerCase();
+      String wpKey = (acc.workplaceId ?? '').trim().toLowerCase();
+      if (wpKey.isEmpty && acc.workplaces.isNotEmpty) {
+        final prefWp = acc.workplaces.firstWhere(
+          (w) => w.preferred || w.isPrimary,
+          orElse: () => acc.workplaces.first,
+        );
+        wpKey = prefWp.hcpWorkplace.trim().toLowerCase();
+      }
       final matched = wpKey.isNotEmpty ? byIdOrName[wpKey] : null;
       if (matched != null) {
         if (matched.isApproved && !matched.isRejected) {
@@ -1873,13 +2027,26 @@ class ApiService extends ChangeNotifier {
             rejectedInstitutionTag: tag,
             rejectionReason: matched.rejectionReason,
           );
+        } else {
+          _cachedHcpAccounts[i] = acc.copyWith(
+            workplaceApprovalNote: matched.approvalStatusNote,
+            rejectedInstitutionTag: null,
+            rejectionReason: null,
+          );
         }
       }
     }
 
     for (int i = 0; i < _cachedDoctors.length; i++) {
       final doc = _cachedDoctors[i];
-      final wpKey = (doc.institution ?? '').trim().toLowerCase();
+      String wpKey = (doc.institution ?? '').trim().toLowerCase();
+      if (wpKey.isEmpty && doc.workplaces.isNotEmpty) {
+        final prefWp = doc.workplaces.firstWhere(
+          (w) => w.isPrimary,
+          orElse: () => doc.workplaces.first,
+        );
+        wpKey = prefWp.workplace.trim().toLowerCase();
+      }
       final matched = wpKey.isNotEmpty ? byIdOrName[wpKey] : null;
       if (matched != null) {
         if (matched.isApproved && !matched.isRejected) {
@@ -1895,6 +2062,12 @@ class ApiService extends ChangeNotifier {
             workplaceApprovalNote: tag,
             rejectedInstitutionTag: tag,
             rejectionReason: matched.rejectionReason,
+          );
+        } else {
+          _cachedDoctors[i] = doc.copyWith(
+            workplaceApprovalNote: matched.approvalStatusNote,
+            rejectedInstitutionTag: null,
+            rejectionReason: null,
           );
         }
       }
@@ -2317,20 +2490,7 @@ class ApiService extends ChangeNotifier {
 
       return newInst;
     } else {
-      String errMsg = 'Server returned HTTP ${res.statusCode}';
-      try {
-        final errJson = jsonDecode(res.body);
-        if (errJson['exception'] != null) {
-          errMsg = errJson['exception'].toString().split('\n').first;
-        } else if (errJson['_server_messages'] != null) {
-          final msgs = jsonDecode(errJson['_server_messages']);
-          if (msgs is List && msgs.isNotEmpty) {
-            final first = jsonDecode(msgs[0]);
-            errMsg = first['message'] ?? errMsg;
-          }
-        }
-      } catch (_) {}
-      throw Exception('Failed to create institution on server: $errMsg');
+      throw Exception('Failed to create institution: HTTP ${res.statusCode} - ${res.body}');
     }
   }
 
@@ -2947,10 +3107,18 @@ class ApiService extends ChangeNotifier {
           _cachedInstitutions[idx] = existing.copyWith(
             workflowState: targetWorkflowState,
             docstatus: targetDocstatus,
+            rejectionReason: '',
             auditTrail: updatedAudit,
             activeEditingLock: null,
             editingUser: null,
           );
+          _reconcileInstitutionStateAcrossCaches(_cachedInstitutions);
+          await _writeToCache(
+            'institutions_cache.json',
+            jsonEncode(_cachedInstitutions.map((e) => e.toJson()).toList()),
+          );
+        } else {
+          await fetchInstitutions().catchError((_) => <Institution>[]);
         }
         notifyListeners();
         fetchInstitutions().catchError((_) => <Institution>[]);
@@ -3065,10 +3233,18 @@ class ApiService extends ChangeNotifier {
           _cachedInstitutions[idx] = existing.copyWith(
             workflowState: targetWorkflowState,
             docstatus: targetDocstatus,
+            rejectionReason: '',
             auditTrail: updatedAudit,
             activeEditingLock: null,
             editingUser: null,
           );
+          _reconcileInstitutionStateAcrossCaches(_cachedInstitutions);
+          await _writeToCache(
+            'institutions_cache.json',
+            jsonEncode(_cachedInstitutions.map((e) => e.toJson()).toList()),
+          );
+        } else {
+          await fetchInstitutions().catchError((_) => <Institution>[]);
         }
         notifyListeners();
         fetchInstitutions().catchError((_) => <Institution>[]);
@@ -4482,7 +4658,7 @@ class ApiService extends ChangeNotifier {
           }
         }
 
-        throw Exception('Failed to create doctor. Server response: ${response.statusCode} - ${response.body.length > 200 ? response.body.substring(0, 200) : response.body}');
+        throw Exception('Failed to create doctor: HTTP ${response.statusCode} - ${response.body}');
       }
     } catch (e) {
       AppLogger.d('ApiService', '[createDoctor] Error: $e');
@@ -4686,7 +4862,7 @@ class ApiService extends ChangeNotifier {
             return Hcp.fromJson(docData);
           }
         }
-        throw Exception('Failed to update doctor: ${response.body}');
+        throw Exception('Failed to update doctor: HTTP ${response.statusCode} - ${response.body}');
       }
     } catch (e) {
       AppLogger.d('ApiService', 'Update doctor error: $e');
@@ -6383,7 +6559,7 @@ class ApiService extends ChangeNotifier {
             }
           } catch (_) {}
           if (!anySetValueOk) {
-            throw Exception('Failed to update submission $submissionName: HTTP ${response.statusCode}, RPC ${rpcResp.statusCode}');
+            throw Exception('Failed to update submission $submissionName: HTTP ${response.statusCode} - ${response.body}');
           }
           payload['name'] = submissionName;
           updatedResult = HcpProfileSubmission.fromJson(payload);
@@ -7681,6 +7857,7 @@ class ApiService extends ChangeNotifier {
   /// Reject a pending HCP Profile Submission (Admin / Manager)
   Future<HcpProfileSubmission> rejectSubmission(String submissionName, {String remarks = '', HcpProfileSubmission? submission}) async {
     bool workflowApplied = false;
+    String? lastFailure;
     final trimmedRemarks = remarks.trim();
 
     // 1. Direct atomic transition via frappe.client.set_value:
@@ -7707,9 +7884,11 @@ class ApiService extends ChangeNotifier {
         workflowApplied = true;
         AppLogger.d('ApiService', '[REJECT] Successfully rejected and saved rejection_reason via frappe.client.set_value for $submissionName');
       } else {
+        lastFailure = 'HTTP ${svResp.statusCode} - ${svResp.body}';
         AppLogger.d('ApiService', '[REJECT] set_value response: ${svResp.statusCode} - ${svResp.body}');
       }
     } catch (e) {
+      lastFailure = e.toString();
       AppLogger.d('ApiService', '[REJECT] set_value error: $e');
     }
 
@@ -7759,9 +7938,11 @@ class ApiService extends ChangeNotifier {
             );
           } catch (_) {}
         } else {
+          lastFailure = 'HTTP ${wfResp.statusCode} - ${wfResp.body}';
           AppLogger.d('ApiService', '[REJECT] apply_workflow fallback response: ${wfResp.statusCode} - ${wfResp.body}');
         }
       } catch (e) {
+        lastFailure = e.toString();
         AppLogger.d('ApiService', '[REJECT] apply_workflow fallback error: $e');
       }
     }
@@ -7779,7 +7960,7 @@ class ApiService extends ChangeNotifier {
     }
 
     if (!workflowApplied) {
-      throw Exception('Failed to reject submission on ERPNext server. Please verify network or managerial permissions.');
+      throw Exception('Failed to reject submission: ${lastFailure ?? 'Server rejected the workflow request.'}');
     }
 
     // 4. Re-fetch the final clean state from ERPNext to verify server state

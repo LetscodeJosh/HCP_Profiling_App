@@ -35,6 +35,20 @@ class HcpAccount {
 
   String get accountOrProgram => accountName;
 
+  String get _primaryWorkplaceKey {
+    if (workplaceId != null && workplaceId!.trim().isNotEmpty) {
+      return workplaceId!.trim();
+    }
+    if (workplaces.isNotEmpty) {
+      final pref = workplaces.firstWhere(
+        (w) => w.preferred || w.isPrimary,
+        orElse: () => workplaces.first,
+      );
+      return pref.hcpWorkplace.trim();
+    }
+    return '';
+  }
+
   String get effectiveWorkplaceApprovalNote {
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
       return rejectedInstitutionTag!.trim();
@@ -45,18 +59,29 @@ class HcpAccount {
     if (workplaceApprovalNote != null && workplaceApprovalNote!.trim().isNotEmpty) {
       return workplaceApprovalNote!.trim();
     }
-    final wp = workplaceId ?? (workplaces.isNotEmpty ? workplaces.first.hcpWorkplace : '');
-    return LocationResolver.getInstitutionApprovalStatusNote(wp);
+    return LocationResolver.getInstitutionApprovalStatusNote(_primaryWorkplaceKey);
   }
 
   String getEffectiveWorkplaceApprovalNote([List<Institution>? dynamicInsts]) {
+    final wp = _primaryWorkplaceKey;
+    // Live Institution state always overrides stale ERPNext workplace_approval_note/rejection tags
+    if (wp.isNotEmpty && dynamicInsts != null && dynamicInsts.isNotEmpty) {
+      final wpLower = wp.toLowerCase();
+      final resolvedIdLower = LocationResolver.resolveInstitutionId(wp, dynamicInsts).trim().toLowerCase();
+      for (final inst in dynamicInsts) {
+        if (inst.name.trim().toLowerCase() == wpLower ||
+            inst.institutionName.trim().toLowerCase() == wpLower ||
+            (resolvedIdLower.isNotEmpty && inst.name.trim().toLowerCase() == resolvedIdLower)) {
+          return inst.approvalStatusNote;
+        }
+      }
+    }
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
       return rejectedInstitutionTag!.trim();
     }
     if (rejectionReason != null && rejectionReason!.trim().isNotEmpty) {
       return rejectionReason!.trim();
     }
-    final wp = workplaceId ?? (workplaces.isNotEmpty ? workplaces.first.hcpWorkplace : '');
     if (LocationResolver.isRejectedInstitution(wp, dynamicInsts)) {
       final reason = getRejectedInstitutionReason(dynamicInsts);
       return (reason != null && reason.isNotEmpty)
@@ -70,13 +95,24 @@ class HcpAccount {
   }
 
   bool isWorkplaceRejected([List<Institution>? dynamicInsts]) {
+    final wp = _primaryWorkplaceKey;
+    if (wp.isNotEmpty && dynamicInsts != null && dynamicInsts.isNotEmpty) {
+      final wpLower = wp.toLowerCase();
+      final resolvedIdLower = LocationResolver.resolveInstitutionId(wp, dynamicInsts).trim().toLowerCase();
+      for (final inst in dynamicInsts) {
+        if (inst.name.trim().toLowerCase() == wpLower ||
+            inst.institutionName.trim().toLowerCase() == wpLower ||
+            (resolvedIdLower.isNotEmpty && inst.name.trim().toLowerCase() == resolvedIdLower)) {
+          return inst.isRejected;
+        }
+      }
+    }
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
       return true;
     }
     if (rejectionReason != null && rejectionReason!.trim().isNotEmpty) {
       return true;
     }
-    final wp = workplaceId ?? (workplaces.isNotEmpty ? workplaces.first.hcpWorkplace : '');
     return LocationResolver.isRejectedInstitution(wp, dynamicInsts) ||
         (workplaceApprovalNote != null && workplaceApprovalNote!.toUpperCase().contains('REJECTED')) ||
         workplaces.any((w) => LocationResolver.isRejectedInstitution(w.hcpWorkplace, dynamicInsts));
