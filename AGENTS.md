@@ -53,6 +53,8 @@
      * Package and copy the output into `releases/HCP_Profiling_Release.apk` and `releases/legacy_versions/V.X.Y.Z/HCP_Profiling_V.X.Y.Z.apk`.
      * Update `metadata.json` and `RELEASE_NOTES.md` in `releases/legacy_versions/V.X.Y.Z/`.
      * Provide direct clickable links to the generated APK in the response.
+5. **Mandatory Non-Technical Short-Phrase Release Summary on Every Version Increment**:
+   * Every time a bug fix or UI/UX enhancement increments the version, ALWAYS include a concise, plain-English, non-technical **What's New** summary (short bullet phrases + a 1-line summary phrase accurately aligned with the exact changes made) in both the response and `RELEASE_NOTES.md`, ready to share with UAT and business stakeholders.
 
 ## 🛡️ Mandatory 24/7 Production Resilience & Operational Continuity Guarantee
 

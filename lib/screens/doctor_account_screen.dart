@@ -118,6 +118,8 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         apiService.fetchDoctors().catchError((_) => <Hcp>[]),
         apiService.fetchHcpTypes().catchError((_) => <HcpType>[]),
         apiService.fetchInstitutions().catchError((_) => <Institution>[]),
+        apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
+        apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       final items = results[0] as List<HcpAccount>;
       final doctorsList = results[1] as List<Hcp>;
@@ -535,12 +537,9 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         if (userProg.isNotEmpty && userProg.toLowerCase() != 'all' && !_matchesProgram(acc, userProg)) {
           return false;
         }
-        if (apiService.isManager) {
-          final managedTerrs = apiService.getManagedTerritoryCodes();
-          final accTerr = (acc.territory ?? '').trim();
-          if (managedTerrs.isNotEmpty && accTerr.isNotEmpty && !managedTerrs.contains(accTerr)) {
-            return false;
-          }
+        // Strict territory / district isolation for both DSM (managed district) and MedRep (specific assigned territory)
+        if (!apiService.canCurrentUserAccessAccount(acc)) {
+          return false;
         }
       }
       return true;

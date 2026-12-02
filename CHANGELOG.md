@@ -5,8 +5,11 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
-## [v.1.0.3] - 2026-12-01
-### Staging UAT Track (`versionName: 1.0.3`, `versionCode: 4`) — Accurate Error Messages, Interactive Profiling Exit & Live Institution Approval Sync
+## [v.1.0.3] - 2026-12-02
+### Staging UAT Track (`versionName: 1.0.3`, `versionCode: 4`) — MedRep & DSM Territory Isolation, Accurate Error Messages, Interactive Profiling Exit & Live Institution Approval Sync
+- **Strict MedRep & DSM Territory / District Isolation (`ApiService`, `DoctorAccountScreen`, `HcpDashboardScreen`, `SubmissionHistoryScreen`)**:
+  - Upgraded `fetchTerritoryInfos()` and `fetchSalesPersons()` with `limit_page_length=2000`, progressive field-stripping, `frappe.client.get_list` & `frappe.desk.reportview.get` fallbacks, non-pinned offline fallbacks, and user/environment cache cleanup.
+  - Added recursive BFS traversal across `Territory` and `Sales Person` trees (`getManagedTerritoryCodes()`, `getAssignedTerritoryCodesForCurrentUser()`, `canCurrentUserAccessAccount()`, `canCurrentUserAccessSubmission()`) so MedReps see strictly their own assigned territory doctors and DSMs/Coordinators/NSMs/GMs see strictly their managed district subtree (fail-closed, case-insensitive, zero first-name collisions), while preserving Admin/SFE unrestricted access and the universal `HCP` Masterlist.
 - **Single-Cause Accurate Error Formatting (`ApiService.formatUserFriendlyError`)**:
   - Parsed embedded Frappe v15 JSON (`exc_type`, `exception`, `_server_messages`) so `401` session expiry, `403` role/DocType permission denial, `WorkflowPermissionError`, `400` CSRF token expiry, `409` timestamp mismatch, `413` upload size, `417`/`422` field validation, `429` rate limits, and `500`/`502-504` server errors each display one accurate, unambiguous message with zero two-phrase `"or"` guesses.
   - Preserved exact HTTP status codes and Frappe error payloads across `createInstitutionRequest`, `createDoctor`, `updateDoctor`, `updateSubmission`, and `rejectSubmission`; routed `ProposeInstitutionDialog` and `RemapInstitutionDialog` errors through clean formatting.

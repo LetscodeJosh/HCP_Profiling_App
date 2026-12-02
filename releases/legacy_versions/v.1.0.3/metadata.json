@@ -2,12 +2,13 @@
   "version": "v.1.0.3",
   "versionName": "1.0.3",
   "buildNumber": 4,
-  "releaseDate": "2026-12-01",
+  "releaseDate": "2026-12-02",
   "environment": "staging",
   "branch": "staging",
   "apk": "HCP_Profiling_V.1.0.3.apk",
   "aab": "../PlayStore_Release_v.1.0.3/pims-hcpnexus-rel-1.0.3.aab",
   "highlights": [
+    "Strict MedRep & DSM territory/district isolation across HCP Account, Dashboard, and Submission History with recursive live Territory & Sales Person tree sync",
     "Single-cause accurate Frappe error formatting with no ambiguous two-phrase 'or' messages",
     "Interactive Doctor Profiling Exit button across AppBar, Step 1 bottom bar, and Step 1 consent decline card",
     "Live-synced Institution Approval status badge in both HCP and HCP Account Doctor Detail views (green approved, orange not yet approved, red rejected)"

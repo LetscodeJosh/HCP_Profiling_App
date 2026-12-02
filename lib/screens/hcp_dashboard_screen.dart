@@ -135,6 +135,8 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> {
         apiService.fetchSpecializations().catchError((_) => <Specialization>[]),
         apiService.fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]),
         apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
+        apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
+        apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
       ]);
       final doctorsList = results[0] as List<Hcp>;
       final institutions = results[1] as List<Institution>;
@@ -179,50 +181,43 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> {
   Widget build(BuildContext context) {
     final apiService = Provider.of<ApiService>(context);
 
-    // 1. Strict Program-Scoped Submissions
+    // 1. Strict Program & Territory/District-Scoped Submissions
     List<HcpProfileSubmission> progSubmissions = List.from(_submissions);
     final userProg = apiService.selectedProgram.trim();
+    final bool isRestrictedRole = !apiService.isAdmin && !apiService.isSfe;
     if (userProg.isNotEmpty && userProg.toLowerCase() != 'all') {
       progSubmissions = progSubmissions.where((s) {
         return LocationResolver.isSameProgram(s.accountOrProgram, userProg);
       }).toList();
     }
 
-    // District / Territory Isolation for DSM
-    if (apiService.isManager && !apiService.isAdmin) {
-      final managedTerrs = apiService.getManagedTerritoryCodes();
-      if (managedTerrs.isNotEmpty) {
-        progSubmissions = progSubmissions.where((s) {
-          final terr = (s.territory ?? '').trim();
-          return terr.isNotEmpty && managedTerrs.contains(terr);
-        }).toList();
-      }
+    // Strict Territory / District Isolation for both DSM (district subtree) and MedRep (assigned territory)
+    if (isRestrictedRole) {
+      progSubmissions = progSubmissions.where((s) => apiService.canCurrentUserAccessSubmission(s)).toList();
     }
 
-    // 2. Strict Program-Scoped Doctors (via HCP Account and approved program submissions)
+    // 2. Strict Program & Territory/District-Scoped Doctors (via HCP Account and committed program submissions)
     List<Hcp> programDoctors = List.from(_doctors);
-    if (userProg.isNotEmpty && userProg.toLowerCase() != 'all') {
+    if ((userProg.isNotEmpty && userProg.toLowerCase() != 'all') || isRestrictedRole) {
       final Set<String> progDocIds = {};
       final Set<String> progDocNames = {};
 
       for (final acc in _hcpAccounts) {
-        if (LocationResolver.isSameProgram(acc.accountOrProgram, userProg)) {
-          if (apiService.isManager && !apiService.isAdmin) {
-            final managedTerrs = apiService.getManagedTerritoryCodes();
-            final accTerr = (acc.territory ?? '').trim();
-            if (managedTerrs.isNotEmpty && accTerr.isNotEmpty && !managedTerrs.contains(accTerr)) {
-              continue;
-            }
-          }
-          if (acc.hcp != null && acc.hcp!.isNotEmpty) {
-            progDocIds.add(acc.hcp!.toLowerCase().trim());
-          }
-          if (acc.name != null && acc.name!.isNotEmpty) {
-            progDocIds.add(acc.name!.toLowerCase().trim());
-          }
-          if (acc.hcpName != null && acc.hcpName!.isNotEmpty) {
-            progDocNames.add(acc.hcpName!.toLowerCase().trim());
-          }
+        if (userProg.isNotEmpty && userProg.toLowerCase() != 'all' &&
+            !LocationResolver.isSameProgram(acc.accountOrProgram, userProg)) {
+          continue;
+        }
+        if (isRestrictedRole && !apiService.canCurrentUserAccessAccount(acc)) {
+          continue;
+        }
+        if (acc.hcp != null && acc.hcp!.isNotEmpty) {
+          progDocIds.add(acc.hcp!.toLowerCase().trim());
+        }
+        if (acc.name != null && acc.name!.isNotEmpty) {
+          progDocIds.add(acc.name!.toLowerCase().trim());
+        }
+        if (acc.hcpName != null && acc.hcpName!.isNotEmpty) {
+          progDocNames.add(acc.hcpName!.toLowerCase().trim());
         }
       }
 
@@ -262,30 +257,14 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> {
 
     final effectiveSubmissions = progSubmissions;
 
-    final email = (apiService.loggedInEmail ?? '').toLowerCase().trim();
-    final fullName = (apiService.loggedInFullName ?? '').toLowerCase().trim();
-    final userTokens = fullName.split(RegExp(r'\s+')).where((t) => t.length > 1).toList();
-
     final mySubmissions = effectiveSubmissions.where((item) {
-      final sEmail = (item.medrepEmail ?? item.userId ?? item.owner ?? '').toLowerCase().trim();
-      final sSales = (item.salesPerson ?? '').toLowerCase().trim();
-
-      if (sEmail.isNotEmpty && email.isNotEmpty) {
-        if (sEmail == email || email.contains(sEmail) || sEmail.contains(email)) return true;
-        final emailPrefix = email.contains('@') ? email.split('@').first : email;
-        final sEmailPrefix = sEmail.contains('@') ? sEmail.split('@').first : sEmail;
-        if (emailPrefix.isNotEmpty && sEmailPrefix.isNotEmpty && (emailPrefix == sEmailPrefix || email.contains(sEmailPrefix) || sEmail.contains(emailPrefix))) return true;
+      if (apiService.isMedRep) {
+        return apiService.canCurrentUserAccessSubmission(item);
       }
-
-      if (sSales.isNotEmpty && fullName.isNotEmpty) {
-        if (sSales == fullName || sSales.contains(fullName) || fullName.contains(sSales)) return true;
-        final salesTokens = sSales.split(RegExp(r'\s+')).where((t) => t.length > 1).toList();
-        final matchingTokens = salesTokens.where((t) => userTokens.contains(t)).length;
-        if (matchingTokens >= 2 || (salesTokens.length == 1 && userTokens.contains(salesTokens.first))) {
-          return true;
-        }
-      }
-      return false;
+      return apiService.matchesCurrentUserIdentity(
+        email: ApiService.primarySubmissionEmail(item),
+        salesPerson: item.salesPerson,
+      );
     }).toList();
 
     final roleSubmissions = apiService.isMedRep ? mySubmissions : effectiveSubmissions;

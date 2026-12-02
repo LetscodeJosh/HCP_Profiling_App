@@ -57,7 +57,13 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
     try {
-      final items = await apiService.fetchSubmissions();
+      final results = await Future.wait([
+        apiService.fetchSubmissions(),
+        apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
+        apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
+      ]);
+      final items = results[0] as List<HcpProfileSubmission>;
+      if (!mounted) return;
       setState(() {
         _submissions = items;
         _isLoading = false;
@@ -66,6 +72,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
             !items.any((s) => s.name == id && (s.workflowState == 'Pending Approval' || s.status == 'Pending Approval')));
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
     }
   }
@@ -344,47 +351,17 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       }
     }
 
-    // District / Territory Isolation for DSM
-    if (apiService.isManager && !apiService.isAdmin) {
-      final managedTerrs = apiService.getManagedTerritoryCodes();
-      if (managedTerrs.isNotEmpty) {
-        list = list.where((item) {
-          final terr = (item.territory ?? '').trim();
-          return terr.isNotEmpty && managedTerrs.contains(terr);
-        }).toList();
-      }
+    // District / Territory Isolation for both DSM (managed district) and MedRep (assigned territory)
+    if (!apiService.isAdmin && !apiService.isSfe) {
+      list = list.where((item) => apiService.canCurrentUserAccessSubmission(item)).toList();
     }
 
-    // 2. Submissions Scope Filter (MedRep is strictly locked to My Submissions; Admin/SFE can toggle)
-    final bool enforceMySubmissions = apiService.isMedRep ? true : ((apiService.isAdmin || apiService.isSfe) ? _onlyMySubmissions : false);
-    if (enforceMySubmissions) {
-      final email = (apiService.loggedInEmail ?? '').toLowerCase().trim();
-      final fullName = (apiService.loggedInFullName ?? '').toLowerCase().trim();
-      final userTokens = fullName.split(RegExp(r'\s+')).where((t) => t.length > 1).toList();
-
-      list = list.where((item) {
-        final sEmail = (item.medrepEmail ?? item.userId ?? item.owner ?? '').toLowerCase().trim();
-        final sSales = (item.salesPerson ?? '').toLowerCase().trim();
-
-        // 1. Direct Email / Owner / User ID match (or prefix match before @)
-        if (sEmail.isNotEmpty && email.isNotEmpty) {
-          if (sEmail == email || email.contains(sEmail) || sEmail.contains(email)) return true;
-          final emailPrefix = email.contains('@') ? email.split('@').first : email;
-          final sEmailPrefix = sEmail.contains('@') ? sEmail.split('@').first : sEmail;
-          if (emailPrefix.isNotEmpty && sEmailPrefix.isNotEmpty && (emailPrefix == sEmailPrefix || email.contains(sEmailPrefix) || sEmail.contains(emailPrefix))) return true;
-        }
-
-        // 2. Sales Person Name Match (Exact, Substring, or Multi-Token e.g. "Jorge Naag Mengorio" matches "Jorge Mengorio")
-        if (sSales.isNotEmpty && fullName.isNotEmpty) {
-          if (sSales == fullName || sSales.contains(fullName) || fullName.contains(sSales)) return true;
-          final salesTokens = sSales.split(RegExp(r'\s+')).where((t) => t.length > 1).toList();
-          final matchingTokens = salesTokens.where((t) => userTokens.contains(t)).length;
-          if (matchingTokens >= 2 || (salesTokens.length == 1 && userTokens.contains(salesTokens.first))) {
-            return true;
-          }
-        }
-        return false;
-      }).toList();
+    // 2. Optional personal submissions filter for Admin / SFE
+    if ((apiService.isAdmin || apiService.isSfe) && _onlyMySubmissions) {
+      list = list.where((item) => apiService.matchesCurrentUserIdentity(
+        email: ApiService.primarySubmissionEmail(item),
+        salesPerson: item.salesPerson,
+      )).toList();
     }
 
     return list.length;
@@ -453,50 +430,17 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       }
     }
 
-    // District / Territory Isolation for DSM
-    if (apiService.isManager && !apiService.isAdmin) {
-      final managedTerrs = apiService.getManagedTerritoryCodes();
-      if (managedTerrs.isNotEmpty) {
-        list = list.where((item) {
-          final terr = (item.territory ?? '').trim();
-          return terr.isNotEmpty && managedTerrs.contains(terr);
-        }).toList();
-      }
+    // District / Territory Isolation for both DSM (managed district) and MedRep (assigned territory)
+    if (!apiService.isAdmin && !apiService.isSfe) {
+      list = list.where((item) => apiService.canCurrentUserAccessSubmission(item)).toList();
     }
 
-    // 2. Submissions Scope Filter:
-    // MedRep is strictly locked to their own submissions and cannot toggle.
-    // Managers view all submissions within their program/territory scope for review and approvals.
-    // ONLY Admin/SFE accounts/users can toggle _onlyMySubmissions.
-    final bool enforceMySubmissions = apiService.isMedRep ? true : ((apiService.isAdmin || apiService.isSfe) ? _onlyMySubmissions : false);
-    if (enforceMySubmissions) {
-      final email = (apiService.loggedInEmail ?? '').toLowerCase().trim();
-      final fullName = (apiService.loggedInFullName ?? '').toLowerCase().trim();
-      final userTokens = fullName.split(RegExp(r'\s+')).where((t) => t.length > 1).toList();
-
-      list = list.where((item) {
-        final sEmail = (item.medrepEmail ?? item.userId ?? item.owner ?? '').toLowerCase().trim();
-        final sSales = (item.salesPerson ?? '').toLowerCase().trim();
-
-        // 1. Direct Email / Owner / User ID match (or prefix match before @)
-        if (sEmail.isNotEmpty && email.isNotEmpty) {
-          if (sEmail == email || email.contains(sEmail) || sEmail.contains(email)) return true;
-          final emailPrefix = email.contains('@') ? email.split('@').first : email;
-          final sEmailPrefix = sEmail.contains('@') ? sEmail.split('@').first : sEmail;
-          if (emailPrefix.isNotEmpty && sEmailPrefix.isNotEmpty && (emailPrefix == sEmailPrefix || email.contains(sEmailPrefix) || sEmail.contains(emailPrefix))) return true;
-        }
-
-        // 2. Sales Person Name Match (Exact, Substring, or Multi-Token e.g. "Jorge Naag Mengorio" matches "Jorge Mengorio")
-        if (sSales.isNotEmpty && fullName.isNotEmpty) {
-          if (sSales == fullName || sSales.contains(fullName) || fullName.contains(sSales)) return true;
-          final salesTokens = sSales.split(RegExp(r'\s+')).where((t) => t.length > 1).toList();
-          final matchingTokens = salesTokens.where((t) => userTokens.contains(t)).length;
-          if (matchingTokens >= 2 || (salesTokens.length == 1 && userTokens.contains(salesTokens.first))) {
-            return true;
-          }
-        }
-        return false;
-      }).toList();
+    // 2. Optional personal submissions filter for Admin / SFE
+    if ((apiService.isAdmin || apiService.isSfe) && _onlyMySubmissions) {
+      list = list.where((item) => apiService.matchesCurrentUserIdentity(
+        email: ApiService.primarySubmissionEmail(item),
+        salesPerson: item.salesPerson,
+      )).toList();
     }
 
     if (_idFilterCtrl.text.trim().isNotEmpty) {

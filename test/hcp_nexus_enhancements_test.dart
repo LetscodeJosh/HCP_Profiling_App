@@ -526,4 +526,216 @@ void main() {
       expect(display.message, 'this institution is approved');
     });
   });
+
+  group('MedRep & DSM Territory / District Isolation', () {
+    List<TerritoryInfo> buildStagingTree() => [
+          // Bayer tree (GM -> DSM -> MedRep)
+          TerritoryInfo(name: 'Bayer', territoryName: 'Bayer', territoryManager: 'Laiza Villarosa', parentTerritory: 'All Territories', isGroup: true, customUserId: 'lvillarosa@profinsights.biz'),
+          TerritoryInfo(name: 'BA1', territoryName: 'BA1', territoryManager: 'Raymond Viray', parentTerritory: 'Bayer', isGroup: true, customUserId: 'rbviray@profinsights.biz'),
+          TerritoryInfo(name: 'BA1-01', territoryName: 'Makati', territoryManager: 'KC Casandra Enriquez (BA1-01)', parentTerritory: 'BA1', isGroup: false, customUserId: 'cdci.kccassandraenriquez@gmail.com'),
+          TerritoryInfo(name: 'BA1-02', territoryName: 'Makati / Taguig', territoryManager: 'Dimple Mozo (BA1-02)', parentTerritory: 'BA1', isGroup: false, customUserId: 'dmozo.pmii@gmail.com'),
+          TerritoryInfo(name: 'BA1-03', territoryName: 'Paranaque', territoryManager: 'Arlane Ferraren (BA1-03)', parentTerritory: 'BA1', isGroup: false, customUserId: 'arlaneferraren8@gmail.com'),
+          TerritoryInfo(name: 'BA2', territoryName: 'North East GMA', territoryManager: 'Mark Kevin Carisma', parentTerritory: 'Bayer', isGroup: true, customUserId: 'mscarisma@profinsights.biz'),
+          TerritoryInfo(name: 'BA2-01', territoryName: 'Quezon City 1', territoryManager: 'Rhoda Gem Franco (BA2-01)', parentTerritory: 'BA2', isGroup: false, customUserId: 'rvfranco@profinsights.biz'),
+          TerritoryInfo(name: 'BA2-02', territoryName: 'Quezon City 2', territoryManager: 'Carlo Pascual (BA2-02)', parentTerritory: 'BA2', isGroup: false, customUserId: 'carlopascual181995@gmail.com'),
+          TerritoryInfo(name: 'BA2-03', territoryName: 'Quezon City 3', territoryManager: 'Roberto Resoreccion (BA2-03)', parentTerritory: 'BA2', isGroup: false, customUserId: 'rresoreccion@profinsights.biz'),
+          TerritoryInfo(name: 'BA3', territoryName: 'South Luzon | CDO', territoryManager: 'Christopher Rinon', parentTerritory: 'Bayer', isGroup: true, customUserId: 'cmrinon@profinsights.biz'),
+          TerritoryInfo(name: 'BA3-01', territoryName: 'Upper Cavite', territoryManager: 'Arrianne Garcia (BA3-01)', parentTerritory: 'BA3', isGroup: false, customUserId: 'agarcia@profinsights.biz'),
+          TerritoryInfo(name: 'BA3-02', territoryName: 'Lower Cavite', territoryManager: 'Richellyn Dimaunahan (BA3-02)', parentTerritory: 'BA3', isGroup: false, customUserId: 'rdimaunahan@profinsights.biz'),
+          TerritoryInfo(name: 'BA3-03', territoryName: 'Upper Laguna', territoryManager: 'Nelson Rivera (BA3-03)', parentTerritory: 'BA3', isGroup: false, customUserId: 'nrivera@profinsights.biz'),
+          // ADC tree (NSM -> DSM -> Coordinator -> MedRep)
+          TerritoryInfo(name: 'ADC-NSM', territoryName: 'ADC-NSM', territoryManager: 'Jennifer Luna', parentTerritory: 'All Territories', isGroup: true, customUserId: 'jluna@profinsights.biz'),
+          TerritoryInfo(name: 'AD2', territoryName: 'AD2', territoryManager: 'Adrian Mendoza', parentTerritory: 'ADC-NSM', isGroup: true, customUserId: 'admendoza@profinsights.biz'),
+          TerritoryInfo(name: 'AD0104', territoryName: 'AD0104', territoryManager: 'Vina Tamayo (AD0104)', parentTerritory: 'AD2', isGroup: false, customUserId: 'vtamayo@profinsights.biz'),
+          TerritoryInfo(name: 'AD0111', territoryName: 'AD0111', territoryManager: 'RECELYN NAZARENO (AD0111)', parentTerritory: 'AD2', isGroup: false, customUserId: 'rnazareno@profinsights.biz'),
+          TerritoryInfo(name: 'AD0112', territoryName: 'AD0112', territoryManager: 'ANGEL DOCTOR (AD0112)', parentTerritory: 'AD2', isGroup: false, customUserId: 'adoctor@profinsights.biz'),
+          TerritoryInfo(name: 'AD0105', territoryName: 'AD0105', territoryManager: 'Sarah Yucaran (AD0105)', parentTerritory: 'AD2', isGroup: true, customUserId: 'syucaran@profinsights.biz'),
+          TerritoryInfo(name: 'AD0118', territoryName: 'AD0118', territoryManager: 'Angel Nasis (AD0118)', parentTerritory: 'AD0105', isGroup: false, customUserId: 'anasis@profinsights.biz'),
+          TerritoryInfo(name: 'AD0117', territoryName: 'AD0117', territoryManager: 'Richelle Berimoy (AD0117)', parentTerritory: 'AD0105', isGroup: false, customUserId: 'rberimoy@profinsights.biz'),
+          TerritoryInfo(name: 'AD0106', territoryName: 'AD0106', territoryManager: 'Jonel Apsay (AD0106)', parentTerritory: 'AD0105', isGroup: false, customUserId: 'japsay@profinsights.biz'),
+          TerritoryInfo(name: 'AD1', territoryName: 'AD1', territoryManager: 'Regalado Banasihan', parentTerritory: 'ADC-NSM', isGroup: true, customUserId: 'rlbanasihan@profinsights.biz'),
+          TerritoryInfo(name: 'AD0101', territoryName: 'AD0101', territoryManager: 'Graziel Rivo (AD0101)', parentTerritory: 'AD1', isGroup: false, customUserId: 'grivo@profinsights.biz'),
+          TerritoryInfo(name: 'AD0113', territoryName: 'AD0113', territoryManager: 'JP Gonzales (AD0113)', parentTerritory: 'AD1', isGroup: false, customUserId: 'jgonzales@profinsights.biz'),
+          TerritoryInfo(name: 'AD0102', territoryName: 'AD0102', territoryManager: 'Liza Roxas (AD0102)', parentTerritory: 'AD1', isGroup: false, customUserId: 'lroxas@profinsights.biz'),
+        ];
+
+    HcpAccount mkAccount(String id, String territory, {String program = 'Bayer', String? userId, String? salesPerson}) {
+      return HcpAccount.fromJson({
+        'name': id,
+        'account_or_program': program,
+        'territory': territory,
+        'user_id': userId,
+        'sales_person': salesPerson,
+        'hcp': 'HCP-$id',
+        'hcp_name': 'Dr. $id',
+      });
+    }
+
+    test('MedRep BA1-01 sees ONLY BA1-01 accounts (excludes siblings BA1-02 and other districts)', () {
+      final api = ApiService();
+      api.setTerritoryInfosForTesting(buildStagingTree());
+      api.applyPositionForTesting(
+        roleProfile: 'Sales User',
+        roleNames: const ['Sales User'],
+        email: 'cdci.kccassandraenriquez@gmail.com',
+        designation: 'Medical Representative',
+      );
+      api.setEmployeeContextForTesting(fullName: 'KC Casandra Enriquez');
+
+      expect(api.isMedRep, isTrue);
+      expect(api.getAssignedTerritoryCodesForCurrentUser(), equals({'BA1-01'}));
+
+      // Own territory (even if user_id belonged to previous rep before SFE reconfig)
+      expect(api.canCurrentUserAccessAccount(mkAccount('1', 'ba1-01', userId: 'old.rep@gmail.com')), isTrue);
+      // Reassigned away to BA1-02 (even if stale user_id still has her email) -> MUST be blocked
+      expect(api.canCurrentUserAccessAccount(mkAccount('2', 'BA1-02', userId: 'cdci.kccassandraenriquez@gmail.com')), isFalse);
+      // Sibling territory in same district -> blocked
+      expect(api.canCurrentUserAccessAccount(mkAccount('3', 'BA1-03')), isFalse);
+      // Other districts -> blocked
+      expect(api.canCurrentUserAccessAccount(mkAccount('4', 'BA2-01')), isFalse);
+      expect(api.canCurrentUserAccessAccount(mkAccount('5', 'BA3-01')), isFalse);
+      expect(api.canCurrentUserAccessAccount(mkAccount('6', 'AD0101', program: 'Abbott Diabetes Care')), isFalse);
+      // Empty territory: fail-closed unless owned by her (testing uppercase HcpAccount.userId!)
+      expect(api.canCurrentUserAccessAccount(mkAccount('7', '', userId: 'cdci.kccassandraenriquez@gmail.com')), isTrue);
+      expect(api.canCurrentUserAccessAccount(mkAccount('8', '', userId: 'dmozo.pmii@gmail.com')), isFalse);
+    });
+
+    test('MedRep name matcher prevents first-name collision between Angel Doctor (AD0112) and Angel Nasis (AD0118)', () {
+      final api = ApiService();
+      api.setTerritoryInfosForTesting(buildStagingTree());
+      api.applyPositionForTesting(
+        roleProfile: 'Sales User',
+        roleNames: const ['Sales User'],
+        email: 'adoctor@profinsights.biz',
+        designation: 'Medical Representative',
+      );
+      api.setEmployeeContextForTesting(fullName: 'Angel Doctor');
+
+      expect(api.getAssignedTerritoryCodesForCurrentUser(), equals({'AD0112'}));
+      expect(api.canCurrentUserAccessAccount(mkAccount('10', 'AD0112', program: 'Abbott Diabetes Care')), isTrue);
+      expect(api.canCurrentUserAccessAccount(mkAccount('11', 'AD0118', program: 'Abbott Diabetes Care')), isFalse);
+      expect(api.canCurrentUserAccessAccount(mkAccount('12', '', program: 'Abbott Diabetes Care', salesPerson: 'Angel Nasis (AD0118)')), isFalse);
+    });
+
+    test('DSM BA1, BA2, and BA3 (live Staging cmrinon -> BA3) are strictly isolated per district', () {
+      final tree = buildStagingTree();
+
+      // BA1 DSM - Raymond Viray
+      final ba1Dsm = ApiService();
+      ba1Dsm.setTerritoryInfosForTesting(tree);
+      ba1Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'rbviray@profinsights.biz', designation: 'District Sales Manager');
+      ba1Dsm.setEmployeeContextForTesting(fullName: 'Raymond Viray');
+      expect(ba1Dsm.canCurrentUserAccessAccount(mkAccount('1', 'BA1-01')), isTrue);
+      expect(ba1Dsm.canCurrentUserAccessAccount(mkAccount('2', 'BA1-02')), isTrue);
+      expect(ba1Dsm.canCurrentUserAccessAccount(mkAccount('3', 'BA1-03')), isTrue);
+      expect(ba1Dsm.canCurrentUserAccessAccount(mkAccount('4', 'BA2-01')), isFalse);
+      expect(ba1Dsm.canCurrentUserAccessAccount(mkAccount('5', 'BA3-01')), isFalse);
+
+      // BA2 DSM - Mark Kevin Carisma
+      final ba2Dsm = ApiService();
+      ba2Dsm.setTerritoryInfosForTesting(tree);
+      ba2Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'mscarisma@profinsights.biz', designation: 'District Sales Manager');
+      ba2Dsm.setEmployeeContextForTesting(fullName: 'Mark Kevin Carisma');
+      expect(ba2Dsm.canCurrentUserAccessAccount(mkAccount('1', 'BA2-01')), isTrue);
+      expect(ba2Dsm.canCurrentUserAccessAccount(mkAccount('2', 'BA2-02')), isTrue);
+      expect(ba2Dsm.canCurrentUserAccessAccount(mkAccount('3', 'BA2-03')), isTrue);
+      expect(ba2Dsm.canCurrentUserAccessAccount(mkAccount('4', 'BA1-01')), isFalse);
+      expect(ba2Dsm.canCurrentUserAccessAccount(mkAccount('5', 'BA3-01')), isFalse);
+
+      // BA3 DSM - Christopher Rinon (live Staging BA3, NOT legacy 2025 BA4)
+      final ba3Dsm = ApiService();
+      ba3Dsm.setTerritoryInfosForTesting(tree);
+      ba3Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'cmrinon@profinsights.biz', designation: 'District Sales Manager');
+      ba3Dsm.setEmployeeContextForTesting(fullName: 'Christopher Rinon');
+      expect(ba3Dsm.canCurrentUserAccessAccount(mkAccount('1', 'BA3-01')), isTrue);
+      expect(ba3Dsm.canCurrentUserAccessAccount(mkAccount('2', 'BA3-02')), isTrue);
+      expect(ba3Dsm.canCurrentUserAccessAccount(mkAccount('3', 'BA3-03')), isTrue);
+      expect(ba3Dsm.canCurrentUserAccessAccount(mkAccount('4', 'BA4-01')), isFalse);
+      expect(ba3Dsm.canCurrentUserAccessAccount(mkAccount('5', 'BA1-01')), isFalse);
+    });
+
+    test('Multi-hop recursive tree traversal works for GM (Bayer) and DSM -> Coordinator -> MedRep (ADC AD2 vs AD1)', () {
+      final tree = buildStagingTree();
+
+      // Bayer GM (Laiza Villarosa): Bayer -> BA1..BA3 -> BA1-01..BA3-03 (2+ hops)
+      final bayerGm = ApiService();
+      bayerGm.setTerritoryInfosForTesting(tree);
+      bayerGm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'lvillarosa@profinsights.biz', designation: 'General Manager');
+      bayerGm.setEmployeeContextForTesting(fullName: 'Laiza Villarosa');
+      expect(bayerGm.canCurrentUserAccessAccount(mkAccount('1', 'BA1-01')), isTrue);
+      expect(bayerGm.canCurrentUserAccessAccount(mkAccount('2', 'BA2-02')), isTrue);
+      expect(bayerGm.canCurrentUserAccessAccount(mkAccount('3', 'BA3-03')), isTrue);
+      expect(bayerGm.canCurrentUserAccessAccount(mkAccount('4', 'AD0101', program: 'Abbott Diabetes Care')), isFalse);
+
+      // ADC AD2 DSM (Adrian Mendoza): AD2 -> direct leaves + Coordinator AD0105 -> AD0118/AD0117/AD0106
+      final ad2Dsm = ApiService();
+      ad2Dsm.setTerritoryInfosForTesting(tree);
+      ad2Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'admendoza@profinsights.biz', designation: 'District Sales Manager');
+      ad2Dsm.setEmployeeContextForTesting(fullName: 'Adrian Mendoza');
+      expect(ad2Dsm.canCurrentUserAccessAccount(mkAccount('1', 'AD0104', program: 'Abbott Diabetes Care')), isTrue);
+      expect(ad2Dsm.canCurrentUserAccessAccount(mkAccount('2', 'AD0112', program: 'Abbott Diabetes Care')), isTrue);
+      expect(ad2Dsm.canCurrentUserAccessAccount(mkAccount('3', 'AD0118', program: 'Abbott Diabetes Care')), isTrue);
+      expect(ad2Dsm.canCurrentUserAccessAccount(mkAccount('4', 'AD0106', program: 'Abbott Diabetes Care')), isTrue);
+      // Strictly excludes AD1
+      expect(ad2Dsm.canCurrentUserAccessAccount(mkAccount('5', 'AD0101', program: 'Abbott Diabetes Care')), isFalse);
+      expect(ad2Dsm.canCurrentUserAccessAccount(mkAccount('6', 'AD0113', program: 'Abbott Diabetes Care')), isFalse);
+
+      // ADC AD1 DSM (Regalado Banasihan): strictly AD1 leaves only
+      final ad1Dsm = ApiService();
+      ad1Dsm.setTerritoryInfosForTesting(tree);
+      ad1Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'rlbanasihan@profinsights.biz', designation: 'District Sales Manager');
+      ad1Dsm.setEmployeeContextForTesting(fullName: 'Regalado Banasihan');
+      expect(ad1Dsm.canCurrentUserAccessAccount(mkAccount('1', 'AD0101', program: 'Abbott Diabetes Care')), isTrue);
+      expect(ad1Dsm.canCurrentUserAccessAccount(mkAccount('2', 'AD0113', program: 'Abbott Diabetes Care')), isTrue);
+      expect(ad1Dsm.canCurrentUserAccessAccount(mkAccount('3', 'AD0102', program: 'Abbott Diabetes Care')), isTrue);
+      expect(ad1Dsm.canCurrentUserAccessAccount(mkAccount('4', 'AD0104', program: 'Abbott Diabetes Care')), isFalse);
+      expect(ad1Dsm.canCurrentUserAccessAccount(mkAccount('5', 'AD0118', program: 'Abbott Diabetes Care')), isFalse);
+    });
+
+    test('Sales Person hierarchy resolves MedRep and DSM territories when Territory lacks custom_user_id', () {
+      final api = ApiService();
+      api.setTerritoryInfosForTesting([
+        TerritoryInfo(name: 'BA2-01', territoryName: 'BA2-01', territoryManager: '', parentTerritory: 'All Territories'),
+        TerritoryInfo(name: 'BA2-02', territoryName: 'BA2-02', territoryManager: '', parentTerritory: 'All Territories'),
+        TerritoryInfo(name: 'BA1-01', territoryName: 'BA1-01', territoryManager: '', parentTerritory: 'All Territories'),
+      ]);
+      api.setSalesPersonsForTesting([
+        {'name': 'Mark Kevin Carisma (BA2)', 'sales_person_name': 'Mark Kevin Carisma (BA2)', 'parent_sales_person': 'Sales Team', 'employee': 'HR-EMP-0010', 'is_group': 1},
+        {'name': 'Rhoda Gem Franco (BA2-01)', 'sales_person_name': 'Rhoda Gem Franco (BA2-01)', 'parent_sales_person': 'Mark Kevin Carisma (BA2)', 'employee': 'HR-EMP-0011', 'is_group': 0},
+        {'name': 'Carlo Pascual (BA2-02)', 'sales_person_name': 'Carlo Pascual (BA2-02)', 'parent_sales_person': 'Mark Kevin Carisma (BA2)', 'employee': 'HR-EMP-0012', 'is_group': 0},
+      ]);
+
+      // MedRep via employeeId -> only BA2-01
+      api.applyPositionForTesting(roleProfile: 'Sales User', roleNames: const ['Sales User'], email: 'rvfranco@profinsights.biz', designation: 'Medical Representative');
+      api.setEmployeeContextForTesting(fullName: 'Rhoda Gem Franco', empId: 'HR-EMP-0011');
+      expect(api.getAssignedTerritoryCodesForCurrentUser(), equals({'BA2-01'}));
+      expect(api.canCurrentUserAccessAccount(mkAccount('1', 'BA2-01')), isTrue);
+      expect(api.canCurrentUserAccessAccount(mkAccount('2', 'BA2-02')), isFalse);
+
+      // DSM via employeeId -> BA2 + BA2-01 + BA2-02 (excludes BA1-01)
+      api.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'mscarisma@profinsights.biz', designation: 'District Sales Manager');
+      api.setEmployeeContextForTesting(fullName: 'Mark Kevin Carisma', empId: 'HR-EMP-0010');
+      expect(api.canCurrentUserAccessAccount(mkAccount('1', 'BA2-01')), isTrue);
+      expect(api.canCurrentUserAccessAccount(mkAccount('2', 'BA2-02')), isTrue);
+      expect(api.canCurrentUserAccessAccount(mkAccount('3', 'BA1-01')), isFalse);
+    });
+
+    test('Admin and SFE retain unrestricted visibility across all programs and districts', () {
+      final tree = buildStagingTree();
+
+      final admin = ApiService();
+      admin.setTerritoryInfosForTesting(tree);
+      admin.applyPositionForTesting(roleProfile: 'System Manager', roleNames: const ['System Manager'], email: 'jptan@profinsights.biz', designation: 'System Manager');
+      expect(admin.canCurrentUserAccessAccount(mkAccount('1', 'BA1-01')), isTrue);
+      expect(admin.canCurrentUserAccessAccount(mkAccount('2', 'BA3-03')), isTrue);
+      expect(admin.canCurrentUserAccessAccount(mkAccount('3', 'AD0118', program: 'Abbott Diabetes Care')), isTrue);
+
+      final sfe = ApiService();
+      sfe.setTerritoryInfosForTesting(tree);
+      sfe.applyPositionForTesting(roleProfile: 'SFE', roleNames: const ['SFE', 'Sales User'], email: 'sfe.lead@profinsights.biz', designation: 'SFE Lead');
+      expect(sfe.isSfe, isTrue);
+      expect(sfe.canCurrentUserAccessAccount(mkAccount('1', 'BA1-01')), isTrue);
+      expect(sfe.canCurrentUserAccessAccount(mkAccount('2', 'AD0118', program: 'Abbott Diabetes Care')), isTrue);
+    });
+  });
 }
