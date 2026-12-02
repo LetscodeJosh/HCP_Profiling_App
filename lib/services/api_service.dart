@@ -550,8 +550,11 @@ class ApiService extends ChangeNotifier {
           'employee_profile_cache.json',
           'hcp_accounts_cache.json',
           'submissions_cache.json',
+          'territory_infos_cache.json',
+          'sales_persons_cache.json',
           'frappe_HCP_Account_list.json',
           'frappe_HCP_Profile_Submission_list.json',
+          'frappe_Territory_list.json',
         ];
         for (final filename in userScopedCaches) {
           try {
@@ -563,6 +566,10 @@ class ApiService extends ChangeNotifier {
         }
         _cachedHcpAccounts = [];
         _cachedSubmissions = [];
+        _territoryInfos = [];
+        _salesPersons = [];
+        _territoryInfosLoadedFromServer = false;
+        _salesPersonsLoadedFromServer = false;
         AppLogger.i('ApiService', 'Purged user-scoped cache files due to user switch.');
       }
       await prefs.setString(_keyLastCachedUser, normalized);
@@ -613,6 +620,8 @@ class ApiService extends ChangeNotifier {
       'specializations_cache.json',
       'psgc_cache.json',
       'employee_profile_cache.json',
+      'territory_infos_cache.json',
+      'sales_persons_cache.json',
       'frappe_HCP_list.json',
       'frappe_HCP_Account_list.json',
       'frappe_HCP_Profile_Submission_list.json',
@@ -633,6 +642,10 @@ class ApiService extends ChangeNotifier {
     _cachedDoctors = [];
     _cachedHcpAccounts = [];
     _cachedSubmissions = [];
+    _territoryInfos = [];
+    _salesPersons = [];
+    _territoryInfosLoadedFromServer = false;
+    _salesPersonsLoadedFromServer = false;
     LocationResolver.clearDynamicInstitutions();
   }
 
@@ -1215,9 +1228,11 @@ class ApiService extends ChangeNotifier {
           // Auto-detect selectedProgram from employee department/branch
           _autoDetectProgram();
 
-          // Pre-warm Territory and Sales Person caches
-          fetchTerritoryInfos();
-          fetchSalesPersons();
+          // Pre-warm live Territory and Sales Person trees (non-fatal if offline)
+          await Future.wait([
+            fetchTerritoryInfos(forceRefresh: true).catchError((_) => <TerritoryInfo>[]),
+            fetchSalesPersons(forceRefresh: true).catchError((_) => <Map<String, dynamic>>[]),
+          ]);
 
           notifyListeners();
         }
@@ -1444,6 +1459,27 @@ class ApiService extends ChangeNotifier {
     notifyListeners();
   }
 
+  @visibleForTesting
+  void setTerritoryInfosForTesting(List<TerritoryInfo> territories, {bool loadedFromServer = true}) {
+    _territoryInfos = List<TerritoryInfo>.from(territories);
+    _territoryInfosLoadedFromServer = loadedFromServer;
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setSalesPersonsForTesting(List<Map<String, dynamic>> salesPersons, {bool loadedFromServer = true}) {
+    _salesPersons = salesPersons.map((e) => Map<String, dynamic>.from(e)).toList();
+    _salesPersonsLoadedFromServer = loadedFromServer;
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setEmployeeContextForTesting({String? fullName, String? empId}) {
+    if (fullName != null) loggedInFullName = fullName;
+    if (empId != null) employeeId = empId;
+    notifyListeners();
+  }
+
   /// Log out and revoke server-side & local sessions
   void logout() {
     final activeCookie = _sessionCookie;
@@ -1467,6 +1503,10 @@ class ApiService extends ChangeNotifier {
     _cachedSubmissions = [];
     _cachedInstitutions = [];
     _institutionsLoadedFromServer = false;
+    _territoryInfos = [];
+    _salesPersons = [];
+    _territoryInfosLoadedFromServer = false;
+    _salesPersonsLoadedFromServer = false;
     LocationResolver.clearDynamicInstitutions();
     AppLogger.clear();
     unawaited(TerritoryWebServer.stop());
@@ -7395,11 +7435,11 @@ class ApiService extends ChangeNotifier {
       }
 
       // District / Territory Enforcement: Manager cannot approve submission from another district
-      if (isManager && !isAdmin) {
+      if (isManager && !isAdmin && !isSfe) {
         final managedTerrs = getManagedTerritoryCodes();
-        final subTerr = (fullSub.territory ?? '').trim();
+        final subTerr = (fullSub.territory ?? '').trim().toUpperCase();
         if (managedTerrs.isNotEmpty && subTerr.isNotEmpty && !managedTerrs.contains(subTerr)) {
-          throw Exception('Cannot approve submission: Doctor belongs to territory "$subTerr", which is outside your assigned district.');
+          throw Exception('Cannot approve submission: Doctor belongs to territory "${fullSub.territory ?? subTerr}", which is outside your assigned district.');
         }
       }
 
@@ -8478,102 +8518,261 @@ class ApiService extends ChangeNotifier {
 
   List<TerritoryInfo> _territoryInfos = [];
   List<TerritoryInfo> get territoryInfos => _territoryInfos;
+  bool _territoryInfosLoadedFromServer = false;
 
   List<Map<String, dynamic>> _salesPersons = [];
   List<Map<String, dynamic>> get salesPersons => _salesPersons;
+  bool _salesPersonsLoadedFromServer = false;
 
-  /// Retrieve list of Sales Persons from ERPNext with local caching
+  /// Helper to parse Frappe reportview.get response ({keys: [...], values: [[...]]})
+  List<Map<String, dynamic>> _parseReportviewRows(dynamic decoded) {
+    final msg = decoded is Map ? decoded['message'] : null;
+    if (msg is! Map || msg['keys'] is! List || msg['values'] is! List) {
+      return [];
+    }
+    final keys = (msg['keys'] as List).map((k) => k.toString()).toList();
+    final values = msg['values'] as List;
+    final List<Map<String, dynamic>> rows = [];
+    for (final row in values) {
+      if (row is List) {
+        final map = <String, dynamic>{};
+        for (var i = 0; i < keys.length && i < row.length; i++) {
+          map[keys[i]] = row[i];
+        }
+        rows.add(map);
+      }
+    }
+    return rows;
+  }
+
+  /// Retrieve list of Sales Persons from ERPNext with progressive fallbacks & local caching
   Future<List<Map<String, dynamic>>> fetchSalesPersons({bool forceRefresh = false}) async {
-    if (!forceRefresh && _salesPersons.isNotEmpty) {
+    if (!forceRefresh && _salesPersonsLoadedFromServer && _salesPersons.isNotEmpty) {
       return _salesPersons;
     }
 
     if (!_isOffline && _sessionCookie != null) {
+      const fieldsParam = '["name","sales_person_name","parent_sales_person","employee","is_group"]';
+      List<Map<String, dynamic>> fetched = [];
+
+      // Tier 1: REST /api/resource/Sales Person
       try {
         final url = Uri.parse(
-          '$baseUrl/api/resource/Sales%20Person?fields=["name","sales_person_name","parent_sales_person","employee","is_group"]&limit=1000',
+          '$baseUrl/api/resource/Sales%20Person?fields=$fieldsParam&limit_page_length=2000',
         );
-        final response = await http.get(url, headers: _headers);
+        final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
         if (response.statusCode == 200) {
           final body = jsonDecode(response.body);
           final List<dynamic> dataList = body['data'] ?? [];
-          final List<Map<String, dynamic>> list = [];
-          for (var item in dataList) {
-            if (item is Map<String, dynamic>) {
-              list.add(item);
+          for (final item in dataList) {
+            if (item is Map) {
+              fetched.add(Map<String, dynamic>.from(item));
             }
-          }
-          if (list.isNotEmpty) {
-            _salesPersons = list;
-            await _writeToCache('sales_persons_cache.json', jsonEncode(list));
-            return list;
           }
         }
       } catch (e) {
-        AppLogger.d('ApiService', 'Fetch sales persons error: $e');
+        AppLogger.d('ApiService', 'Fetch sales persons (resource) error: $e');
+      }
+
+      // Tier 2: RPC frappe.client.get_list
+      if (fetched.isEmpty) {
+        try {
+          final rpcUrl = Uri.parse(
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Sales%20Person&fields=$fieldsParam&limit_page_length=2000',
+          );
+          final response = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+          if (response.statusCode == 200) {
+            final body = jsonDecode(response.body);
+            final List<dynamic> dataList = (body['message'] is List) ? body['message'] : (body['data'] ?? []);
+            for (final item in dataList) {
+              if (item is Map) {
+                fetched.add(Map<String, dynamic>.from(item));
+              }
+            }
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Fetch sales persons (get_list) error: $e');
+        }
+      }
+
+      // Tier 3: Desk reportview.get (works for Sales User / Sales Manager when REST is restricted)
+      if (fetched.isEmpty) {
+        try {
+          final rvPayload = jsonEncode({
+            'doctype': 'Sales Person',
+            'fields': [
+              '`tabSales Person`.`name`',
+              '`tabSales Person`.`sales_person_name`',
+              '`tabSales Person`.`parent_sales_person`',
+              '`tabSales Person`.`employee`',
+              '`tabSales Person`.`is_group`',
+            ],
+            'start': 0,
+            'page_length': 2000,
+          });
+          var rvRes = await http
+              .post(Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'), headers: _headers, body: rvPayload)
+              .timeout(const Duration(seconds: 15));
+          if (rvRes.statusCode == 400 && rvRes.body.contains('CSRFTokenError')) {
+            _csrfToken = null;
+            await ensureCsrfToken();
+            rvRes = await http
+                .post(Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'), headers: _headers, body: rvPayload)
+                .timeout(const Duration(seconds: 15));
+          }
+          if (rvRes.statusCode == 200) {
+            fetched = _parseReportviewRows(jsonDecode(rvRes.body));
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Fetch sales persons (reportview) error: $e');
+        }
+      }
+
+      if (fetched.isNotEmpty) {
+        _salesPersons = fetched;
+        _salesPersonsLoadedFromServer = true;
+        await _writeToCache('sales_persons_cache.json', jsonEncode(fetched));
+        return fetched;
       }
     }
 
-    // Cache fallback
+    // Cache fallback (leaves _salesPersonsLoadedFromServer = false so next online fetch refreshes)
     final cached = await _readFromCache('sales_persons_cache.json');
     if (cached != null) {
       try {
         final List<dynamic> decoded = jsonDecode(cached);
-        _salesPersons = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-        return _salesPersons;
+        final list = decoded.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        if (list.isNotEmpty) {
+          _salesPersons = list;
+          return _salesPersons;
+        }
       } catch (_) {}
     }
 
     return _salesPersons;
   }
 
-  /// Retrieve list of rich Territory Info with Territory Managers from ERPNext
+  /// Retrieve list of rich Territory Info with progressive field-stripping & RPC fallbacks
   Future<List<TerritoryInfo>> fetchTerritoryInfos({bool forceRefresh = false}) async {
-    if (!forceRefresh && _territoryInfos.isNotEmpty) {
+    if (!forceRefresh && _territoryInfosLoadedFromServer && _territoryInfos.isNotEmpty) {
       return _territoryInfos;
     }
 
     if (!_isOffline && _sessionCookie != null) {
-      final url = Uri.parse(
-        '$baseUrl/api/resource/Territory?fields=["name","territory_name","territory_manager","parent_territory","is_group","custom_user_id","custom_account_or_program"]&limit=1000',
-      );
-      try {
-        final response = await http.get(url, headers: _headers);
-        if (response.statusCode == 200) {
-          final body = jsonDecode(response.body);
-          final List<dynamic> dataList = body['data'] ?? [];
-          final List<TerritoryInfo> list = [];
-          for (var item in dataList) {
-            final tInfo = TerritoryInfo.fromJson(item);
-            if (tInfo.name.isNotEmpty && !list.any((t) => t.name == tInfo.name)) {
+      const fieldTiers = <List<String>>[
+        ['name', 'territory_name', 'territory_manager', 'parent_territory', 'is_group', 'custom_user_id', 'custom_account_or_program'],
+        ['name', 'territory_name', 'territory_manager', 'parent_territory', 'is_group'],
+      ];
+
+      List<TerritoryInfo> fetched = [];
+
+      List<TerritoryInfo> parseList(List<dynamic> dataList) {
+        final List<TerritoryInfo> list = [];
+        final Set<String> seen = {};
+        for (final item in dataList) {
+          if (item is Map) {
+            final tInfo = TerritoryInfo.fromJson(Map<String, dynamic>.from(item));
+            final key = tInfo.name.trim().toUpperCase();
+            if (key.isNotEmpty && seen.add(key)) {
               list.add(tInfo);
             }
           }
-          if (list.isNotEmpty) {
-            _territoryInfos = list;
-            await _writeToCache('territory_infos_cache.json', jsonEncode(list.map((t) => t.toJson()).toList()));
-            return list;
+        }
+        return list;
+      }
+
+      for (final tier in fieldTiers) {
+        if (fetched.isNotEmpty) break;
+        final fieldsJson = jsonEncode(tier);
+
+        // Tier A: REST /api/resource/Territory
+        try {
+          final url = Uri.parse(
+            '$baseUrl/api/resource/Territory?fields=${Uri.encodeComponent(fieldsJson)}&limit_page_length=2000',
+          );
+          final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+          if (response.statusCode == 200) {
+            final body = jsonDecode(response.body);
+            final List<dynamic> dataList = body['data'] ?? [];
+            fetched = parseList(dataList);
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Fetch territory infos (resource) error: $e');
+        }
+
+        // Tier B: RPC frappe.client.get_list
+        if (fetched.isEmpty) {
+          try {
+            final rpcUrl = Uri.parse(
+              '$baseUrl/api/method/frappe.client.get_list?doctype=Territory&fields=${Uri.encodeComponent(fieldsJson)}&limit_page_length=2000',
+            );
+            final response = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+            if (response.statusCode == 200) {
+              final body = jsonDecode(response.body);
+              final List<dynamic> dataList = (body['message'] is List) ? body['message'] : (body['data'] ?? []);
+              fetched = parseList(dataList);
+            }
+          } catch (e) {
+            AppLogger.d('ApiService', 'Fetch territory infos (get_list) error: $e');
           }
         }
-      } catch (e) {
-        AppLogger.d('ApiService', 'Fetch territory infos error: $e');
+
+        // Tier C: Desk reportview.get
+        if (fetched.isEmpty) {
+          try {
+            final rvPayload = jsonEncode({
+              'doctype': 'Territory',
+              'fields': tier.map((f) => '`tabTerritory`.`$f`').toList(),
+              'start': 0,
+              'page_length': 2000,
+            });
+            var rvRes = await http
+                .post(Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'), headers: _headers, body: rvPayload)
+                .timeout(const Duration(seconds: 15));
+            if (rvRes.statusCode == 400 && rvRes.body.contains('CSRFTokenError')) {
+              _csrfToken = null;
+              await ensureCsrfToken();
+              rvRes = await http
+                  .post(Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'), headers: _headers, body: rvPayload)
+                  .timeout(const Duration(seconds: 15));
+            }
+            if (rvRes.statusCode == 200) {
+              fetched = parseList(_parseReportviewRows(jsonDecode(rvRes.body)));
+            }
+          } catch (e) {
+            AppLogger.d('ApiService', 'Fetch territory infos (reportview) error: $e');
+          }
+        }
+      }
+
+      if (fetched.isNotEmpty) {
+        _territoryInfos = fetched;
+        _territoryInfosLoadedFromServer = true;
+        await _writeToCache('territory_infos_cache.json', jsonEncode(fetched.map((t) => t.toJson()).toList()));
+        return fetched;
       }
     }
 
-    // Cache fallback
+    // Cache fallback (leaves _territoryInfosLoadedFromServer = false so next online fetch refreshes)
     final cached = await _readFromCache('territory_infos_cache.json');
     if (cached != null) {
       try {
         final List<dynamic> decoded = jsonDecode(cached);
-        _territoryInfos = decoded.map((e) => TerritoryInfo.fromJson(e as Map<String, dynamic>)).toList();
-        if (_territoryInfos.isNotEmpty) {
+        final list = decoded.map((e) => TerritoryInfo.fromJson(Map<String, dynamic>.from(e as Map))).toList();
+        if (list.isNotEmpty) {
+          _territoryInfos = list;
           return _territoryInfos;
         }
       } catch (_) {}
     }
 
+    if (_territoryInfos.isNotEmpty) {
+      return _territoryInfos;
+    }
+
+    // Offline cold-start fallback ONLY (never sets _territoryInfosLoadedFromServer = true)
     final fallback = [
-      TerritoryInfo(name: 'BA1-01', territoryName: 'BA1-01', territoryManager: 'KC Cassandra Enriquez (BA1-01)', parentTerritory: 'BA1 - SOUTH GMA/BACOLOD/ILOILO'),
+      TerritoryInfo(name: 'BA1-01', territoryName: 'BA1-01', territoryManager: 'KC Casandra Enriquez (BA1-01)', parentTerritory: 'BA1 - SOUTH GMA/BACOLOD/ILOILO'),
       TerritoryInfo(name: 'BA2-05', territoryName: 'BA2-05', territoryManager: 'Ivy Marie Mateo (BA2-05)', parentTerritory: 'BA2 - WEST GMA'),
       TerritoryInfo(name: 'AD0101', territoryName: 'AD0101', territoryManager: 'GRAZIEL RIVO (AD0101)', parentTerritory: 'AD1 - GMA/NORTH LUZON/CENTRAL LUZON'),
       TerritoryInfo(name: 'AD0107', territoryName: 'AD0107', territoryManager: 'LOUIE GLENN MINABES (AD0107)', parentTerritory: 'AD0105 (COOR)'),
@@ -8710,66 +8909,432 @@ class ApiService extends ChangeNotifier {
     return match.territoryManager;
   }
 
-  /// Get all territory codes managed by the logged in user (for DSM / District Manager)
-  /// Returns empty set if Admin (unrestricted global access)
-  Set<String> getManagedTerritoryCodes() {
-    if (isAdmin) return {}; // Admin has unrestricted access to all districts
-    final email = (loggedInEmail ?? '').trim().toLowerCase();
-    final fullName = (loggedInFullName ?? '').trim().toLowerCase();
-    final nameTokens = fullName.split(RegExp(r'[\s\-]+')).where((t) => t.length >= 3).toList();
+  static const Set<String> _nonCodeParenTags = {
+    'COOR', 'COORDINATOR', 'DSM', 'NSM', 'GM', 'BUM', 'SFE', 'ADMIN', 'MANAGER', 'MEDREP', 'MR',
+  };
 
-    // 1. Find root group territories directly assigned to this manager
-    final Set<String> roots = {};
-    for (final t in _territoryInfos) {
-      final uid = (t.customUserId ?? '').trim().toLowerCase();
-      final tm = t.territoryManager.trim().toLowerCase();
-      final tName = t.name.trim();
+  static String _stripParenthetical(String raw) {
+    return raw.replaceAll(RegExp(r'\([^)]*\)'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim().toLowerCase();
+  }
 
-      bool isMatch = false;
-      if (email.isNotEmpty && uid.isNotEmpty && uid == email) {
-        isMatch = true;
-      } else if (fullName.isNotEmpty && tm.isNotEmpty && (fullName.contains(tm) || tm.contains(fullName))) {
-        isMatch = true;
-      } else if (nameTokens.isNotEmpty && tm.isNotEmpty && nameTokens.where((tok) => tm.contains(tok)).length >= 2) {
-        isMatch = true;
-      }
+  static List<String> _tokenizePersonName(String raw) {
+    const ignoreTokens = {'dr', 'mr', 'ms', 'mrs', 'jr', 'sr', 'ii', 'iii'};
+    return _stripParenthetical(raw)
+        .split(RegExp(r'[^a-z0-9]+'))
+        .where((t) => t.length >= 2 && !ignoreTokens.contains(t))
+        .toList();
+  }
 
-      if (isMatch) {
-        roots.add(tName);
+  static bool _matchesPersonName(String candidateRaw, String fullNameLower, List<String> nameTokens) {
+    if (fullNameLower.isEmpty || candidateRaw.trim().isEmpty) return false;
+    final cleanCand = _stripParenthetical(candidateRaw);
+    if (cleanCand.isEmpty) return false;
+    if (cleanCand == fullNameLower) return true;
+    if (cleanCand.length >= 6 && fullNameLower.length >= 6) {
+      if (cleanCand.contains(fullNameLower) || fullNameLower.contains(cleanCand)) {
+        return true;
       }
     }
+    if (nameTokens.length >= 2) {
+      final candTokenSet = _tokenizePersonName(cleanCand).toSet();
+      final exactHits = nameTokens.where((tok) => candTokenSet.contains(tok)).length;
+      if (exactHits >= 2) return true;
+    }
+    return false;
+  }
 
-    // Fallback for specific DSM district root territories if custom_user_id wasn't set in ERPNext
-    if (roots.isEmpty) {
-      if (email == 'rbviray@profinsights.biz') roots.add('BA1 - SOUTH GMA/BACOLOD/ILOILO');
-      if (email == 'ginlorcullo@profinsights.biz') roots.add('BA2 - WEST GMA');
-      if (email == 'cmrinon@profinsights.biz') roots.add('BA4 - SOUTH LUZON');
-      if (email == 'rlbanasihan@profinsights.biz') roots.add('AD1 - GMA/NORTH LUZON/CENTRAL LUZON');
-      if (email == 'admendoza@profinsights.biz') roots.add('AD2 - GMA/SOUTH LUZON');
-      if (email == 'syucaran@profinsights.biz') roots.add('AD0105 (COOR)');
-      if (email == 'dbdelossantos@profinsights.biz') roots.add('NGMA/NLZ/VIZ');
+  static String? _extractCodeFromSalesPersonName(String spName) {
+    final trimmed = spName.trim();
+    if (trimmed.isEmpty) return null;
+    final match = RegExp(r'\(([^)]+)\)').firstMatch(trimmed);
+    if (match != null) {
+      var inner = match.group(1)!.trim();
+      if (inner.contains(' - ')) {
+        inner = inner.split(' - ').last.trim();
+      }
+      final upper = inner.toUpperCase();
+      if (upper.isNotEmpty && !_nonCodeParenTags.contains(upper)) {
+        return upper;
+      }
+      // Handle patterns like "AD0105 (COOR)" where the code precedes the parenthetical tag
+      final prefix = trimmed.substring(0, match.start).trim().toUpperCase();
+      if (prefix.isNotEmpty && RegExp(r'^[A-Z0-9][A-Z0-9\-]*$').hasMatch(prefix)) {
+        return prefix;
+      }
+    }
+    return null;
+  }
+
+  ({Set<String> territoryCodes, Set<String> salesPersonNamesLower}) _resolveSalesPersonScope({
+    required bool includeDescendants,
+  }) {
+    final Set<String> codes = {};
+    final Set<String> spNamesLower = {};
+    if (_salesPersons.isEmpty) {
+      return (territoryCodes: codes, salesPersonNamesLower: spNamesLower);
     }
 
-    // 2. Add all child territories belonging to the DSM's root district
-    final Set<String> allManaged = Set.from(roots);
-    for (final root in roots) {
-      for (final t in _territoryInfos) {
-        final parent = (t.parentTerritory ?? '').trim().toLowerCase();
-        if (parent.isNotEmpty && parent == root.toLowerCase()) {
-          allManaged.add(t.name);
+    final empIdLower = (employeeId ?? '').trim().toLowerCase();
+    final fullNameLower = _stripParenthetical(loggedInFullName ?? '');
+    final nameTokens = _tokenizePersonName(fullNameLower);
+
+    final List<String> queue = [];
+    final Set<String> visitedSp = {};
+
+    for (final sp in _salesPersons) {
+      final spName = (sp['name'] ?? sp['sales_person_name'] ?? '').toString().trim();
+      final spDisplay = (sp['sales_person_name'] ?? sp['name'] ?? '').toString().trim();
+      final spEmp = (sp['employee'] ?? '').toString().trim().toLowerCase();
+      if (spName.isEmpty) continue;
+
+      bool matched = false;
+      if (empIdLower.isNotEmpty && spEmp.isNotEmpty && spEmp == empIdLower) {
+        matched = true;
+      } else if (_matchesPersonName(spDisplay, fullNameLower, nameTokens) ||
+          _matchesPersonName(spName, fullNameLower, nameTokens)) {
+        matched = true;
+      }
+
+      if (matched) {
+        final key = spName.toLowerCase();
+        if (visitedSp.add(key)) {
+          queue.add(spName);
         }
       }
-      final codePrefix = root.split(RegExp(r'[\s\-]+')).first.toUpperCase();
-      if (codePrefix.length >= 2 && codePrefix != 'ALL' && codePrefix != 'REST') {
-        for (final t in _territoryInfos) {
-          final tName = t.name.toUpperCase();
-          if (tName.startsWith('$codePrefix-') || tName == codePrefix) {
-            allManaged.add(t.name);
+    }
+
+    if (includeDescendants && queue.isNotEmpty) {
+      final Map<String, List<String>> childrenByParent = {};
+      for (final sp in _salesPersons) {
+        final spName = (sp['name'] ?? sp['sales_person_name'] ?? '').toString().trim();
+        final parent = (sp['parent_sales_person'] ?? '').toString().trim().toLowerCase();
+        if (spName.isNotEmpty && parent.isNotEmpty) {
+          childrenByParent.putIfAbsent(parent, () => []).add(spName);
+        }
+      }
+
+      var idx = 0;
+      while (idx < queue.length) {
+        final curr = queue[idx++];
+        final children = childrenByParent[curr.toLowerCase()] ?? const [];
+        for (final child in children) {
+          if (visitedSp.add(child.toLowerCase())) {
+            queue.add(child);
           }
         }
       }
     }
+
+    for (final spName in queue) {
+      spNamesLower.add(spName.toLowerCase());
+      final cleanSp = _stripParenthetical(spName);
+      if (cleanSp.isNotEmpty) spNamesLower.add(cleanSp);
+
+      final code = _extractCodeFromSalesPersonName(spName);
+      if (code != null && code.isNotEmpty) {
+        codes.add(code);
+      }
+
+      final spTokens = _tokenizePersonName(spName);
+      for (final t in _territoryInfos) {
+        final tm = t.territoryManager.trim();
+        if (tm.isEmpty) continue;
+        if (tm.toLowerCase() == spName.toLowerCase() ||
+            (cleanSp.isNotEmpty && _matchesPersonName(tm, cleanSp, spTokens))) {
+          final tKey = t.name.trim().toUpperCase();
+          if (tKey.isNotEmpty) codes.add(tKey);
+        }
+      }
+    }
+
+    return (territoryCodes: codes, salesPersonNamesLower: spNamesLower);
+  }
+
+  /// Get all territory codes managed by the logged-in user (DSM / Coordinator / NSM / GM)
+  /// Returns UPPERCASE normalized territory codes. Returns empty set if Admin/SFE (unrestricted).
+  Set<String> getManagedTerritoryCodes() {
+    if (isAdmin || isSfe) return {}; // Admin and SFE have unrestricted global access
+    final email = (loggedInEmail ?? '').trim().toLowerCase();
+    final fullNameLower = _stripParenthetical(loggedInFullName ?? '');
+    final nameTokens = _tokenizePersonName(fullNameLower);
+
+    // 1. Find root territories directly assigned to this manager in live Territory tree
+    final Set<String> roots = {};
+    for (final t in _territoryInfos) {
+      final uid = (t.customUserId ?? '').trim().toLowerCase();
+      final tm = t.territoryManager.trim();
+      final tNameUpper = t.name.trim().toUpperCase();
+      if (tNameUpper.isEmpty) continue;
+
+      bool isMatch = false;
+      if (email.isNotEmpty && uid.isNotEmpty && uid == email) {
+        isMatch = true;
+      } else if (_matchesPersonName(tm, fullNameLower, nameTokens)) {
+        isMatch = true;
+      }
+
+      if (isMatch) {
+        roots.add(tNameUpper);
+      }
+    }
+
+    // 2. Also incorporate Sales Person hierarchy (handles territories without custom_user_id)
+    final spScope = _resolveSalesPersonScope(includeDescendants: true);
+    roots.addAll(spScope.territoryCodes);
+
+    // 3. Offline cold-start fallback ONLY when live Territory & Sales Person trees yielded zero roots
+    if (roots.isEmpty) {
+      if (email == 'rbviray@profinsights.biz') {
+        roots.addAll(['BA1', 'BA1 - SOUTH GMA/BACOLOD/ILOILO']);
+      } else if (email == 'mscarisma@profinsights.biz') {
+        roots.addAll(['BA2', 'BA2 - NORTH EAST GMA']);
+      } else if (email == 'ginlorcullo@profinsights.biz') {
+        roots.addAll(['BA2', 'BA2 - WEST GMA']);
+      } else if (email == 'cmrinon@profinsights.biz') {
+        roots.addAll(['BA3', 'BA3 - SOUTH LUZON | CDO']);
+      } else if (email == 'rlbanasihan@profinsights.biz') {
+        roots.addAll(['AD1', 'AD1 - GMA/NORTH LUZON/CENTRAL LUZON']);
+      } else if (email == 'admendoza@profinsights.biz') {
+        roots.addAll(['AD2', 'AD2 - GMA/SOUTH LUZON']);
+      } else if (email == 'syucaran@profinsights.biz') {
+        roots.addAll(['AD0105', 'AD0105 (COOR)']);
+      } else if (email == 'dbdelossantos@profinsights.biz') {
+        roots.add('NGMA/NLZ/VIZ');
+      }
+    }
+
+    if (roots.isEmpty) return {};
+
+    // 4. Recursive BFS across _territoryInfos (handles arbitrary depth: GM -> DSM -> COOR -> MedRep)
+    final Map<String, List<TerritoryInfo>> childrenByParent = {};
+    final Map<String, TerritoryInfo> byKey = {};
+    for (final t in _territoryInfos) {
+      final nameKey = t.name.trim().toUpperCase();
+      final labelKey = t.territoryName.trim().toUpperCase();
+      if (nameKey.isNotEmpty) byKey[nameKey] = t;
+      if (labelKey.isNotEmpty) byKey.putIfAbsent(labelKey, () => t);
+      final parentKey = (t.parentTerritory ?? '').trim().toUpperCase();
+      if (parentKey.isNotEmpty) {
+        childrenByParent.putIfAbsent(parentKey, () => []).add(t);
+      }
+    }
+
+    final Set<String> allManaged = {};
+    final List<String> bfsQueue = [];
+
+    void enqueueKey(String key) {
+      final k = key.trim().toUpperCase();
+      if (k.isNotEmpty && allManaged.add(k)) {
+        bfsQueue.add(k);
+      }
+    }
+
+    for (final root in roots) {
+      enqueueKey(root);
+      final matchedNode = byKey[root];
+      if (matchedNode != null) {
+        enqueueKey(matchedNode.name);
+        if (matchedNode.territoryName.trim().toUpperCase() != 'ALL TERRITORIES') {
+          enqueueKey(matchedNode.territoryName);
+        }
+      }
+    }
+
+    var idx = 0;
+    while (idx < bfsQueue.length) {
+      final current = bfsQueue[idx++];
+
+      // Direct parent_territory children
+      final children = childrenByParent[current] ?? const [];
+      for (final child in children) {
+        enqueueKey(child.name);
+        if (child.territoryName.trim().toUpperCase() != 'ALL TERRITORIES') {
+          enqueueKey(child.territoryName);
+        }
+      }
+
+      // District code prefix match with mandatory hyphen (e.g. BA1 -> BA1-01..03, never AD1 -> AD0101)
+      final codePrefix = current.split(RegExp(r'[\s\-]+')).first.toUpperCase();
+      if (RegExp(r'^[A-Z]{2,4}\d+$').hasMatch(codePrefix)) {
+        for (final t in _territoryInfos) {
+          final tUpper = t.name.trim().toUpperCase();
+          if (tUpper == codePrefix || tUpper.startsWith('$codePrefix-')) {
+            enqueueKey(tUpper);
+          }
+        }
+      }
+    }
+
     return allManaged;
+  }
+
+  /// Get exact territory code(s) assigned to the current user (UPPERCASE normalized).
+  /// - Admin / SFE: returns empty set (unrestricted).
+  /// - Manager (DSM/COOR/NSM/GM): returns full managed district subtree via getManagedTerritoryCodes().
+  /// - MedRep: returns ONLY her directly held territory code(s) (never sibling territories in the district).
+  Set<String> getAssignedTerritoryCodesForCurrentUser() {
+    if (isAdmin || isSfe) return {};
+    if (isManager) return getManagedTerritoryCodes();
+
+    final email = (loggedInEmail ?? '').trim().toLowerCase();
+    final fullNameLower = _stripParenthetical(loggedInFullName ?? '');
+    final nameTokens = _tokenizePersonName(fullNameLower);
+
+    final Set<String> exactUidMatches = {};
+    final Set<String> exactUidNonGroup = {};
+
+    // 1. Highest priority: custom_user_id on Territory (authoritative SFE Reconfiguration link)
+    if (email.isNotEmpty) {
+      for (final t in _territoryInfos) {
+        final uid = (t.customUserId ?? '').trim().toLowerCase();
+        final tUpper = t.name.trim().toUpperCase();
+        if (tUpper.isEmpty || uid.isEmpty) continue;
+        if (uid == email) {
+          exactUidMatches.add(tUpper);
+          if (!t.isGroup) exactUidNonGroup.add(tUpper);
+        }
+      }
+    }
+    if (exactUidNonGroup.isNotEmpty) return exactUidNonGroup;
+
+    final Set<String> repCodes = Set<String>.from(exactUidMatches);
+
+    // 2. Sales Person own record (NEVER includes descendants for a MedRep)
+    final spScope = _resolveSalesPersonScope(includeDescendants: false);
+    repCodes.addAll(spScope.territoryCodes);
+
+    // 3. Non-group Territory matching territory_manager name (only if no direct custom_user_id match)
+    if (repCodes.isEmpty && fullNameLower.isNotEmpty) {
+      for (final t in _territoryInfos) {
+        if (t.isGroup) continue;
+        if (_matchesPersonName(t.territoryManager, fullNameLower, nameTokens)) {
+          final tUpper = t.name.trim().toUpperCase();
+          if (tUpper.isNotEmpty) repCodes.add(tUpper);
+        }
+      }
+    }
+
+    return repCodes;
+  }
+
+  /// Strict identity check for ownership matching (handles uppercased HcpAccount.userId safely,
+  /// avoids loose substring collisions).
+  bool matchesCurrentUserIdentity({String? email, String? salesPerson}) {
+    final myEmail = (loggedInEmail ?? '').trim().toLowerCase();
+    final candEmail = (email ?? '').trim().toLowerCase();
+
+    if (myEmail.isNotEmpty && candEmail.isNotEmpty) {
+      if (candEmail == myEmail) return true;
+      // Allow bare-username match ONLY when one side has no '@' and exact local-part matches (len >= 3)
+      final myHasAt = myEmail.contains('@');
+      final candHasAt = candEmail.contains('@');
+      if (myHasAt != candHasAt) {
+        final myLocal = myHasAt ? myEmail.split('@').first : myEmail;
+        final candLocal = candHasAt ? candEmail.split('@').first : candEmail;
+        if (myLocal.length >= 3 && myLocal == candLocal) return true;
+      }
+    }
+
+    final fullNameLower = _stripParenthetical(loggedInFullName ?? '');
+    if (fullNameLower.isNotEmpty && (salesPerson ?? '').trim().isNotEmpty) {
+      final nameTokens = _tokenizePersonName(fullNameLower);
+      if (_matchesPersonName(salesPerson!, fullNameLower, nameTokens)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  bool _matchesManagedSubordinateSalesPerson(String? salesPerson, Set<String> managedTerrs) {
+    final spRaw = (salesPerson ?? '').trim();
+    if (spRaw.isEmpty) return false;
+
+    final spScope = _resolveSalesPersonScope(includeDescendants: true);
+    final spClean = _stripParenthetical(spRaw);
+    if (spScope.salesPersonNamesLower.contains(spRaw.toLowerCase()) ||
+        (spClean.isNotEmpty && spScope.salesPersonNamesLower.contains(spClean))) {
+      return true;
+    }
+
+    // Check if salesPerson matches any territoryManager inside managedTerrs
+    if (managedTerrs.isNotEmpty) {
+      final spTokens = _tokenizePersonName(spRaw);
+      for (final t in _territoryInfos) {
+        if (!managedTerrs.contains(t.name.trim().toUpperCase())) continue;
+        if (t.territoryManager.trim().isNotEmpty &&
+            _matchesPersonName(t.territoryManager, spClean, spTokens)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Canonical access check for HCP Account (Masterlist per Program) across all roles:
+  /// - Admin / SFE: unrestricted access.
+  /// - DSM / NSM / GM (isManager): strictly restricted to managed district subtree (fail-closed).
+  /// - MedRep (isMedRep): strictly restricted to her specific assigned territory/doctors (fail-closed).
+  bool canCurrentUserAccessAccount(HcpAccount acc) {
+    if (isAdmin || isSfe) return true;
+
+    final accTerr = (acc.territory ?? '').trim().toUpperCase();
+
+    if (isManager) {
+      final managedTerrs = getManagedTerritoryCodes();
+      if (accTerr.isNotEmpty && managedTerrs.isNotEmpty) {
+        return managedTerrs.contains(accTerr);
+      }
+      if (matchesCurrentUserIdentity(email: acc.userId, salesPerson: acc.salesPerson)) {
+        return true;
+      }
+      return _matchesManagedSubordinateSalesPerson(acc.salesPerson, managedTerrs);
+    }
+
+    // MedRep strict isolation
+    final repTerrs = getAssignedTerritoryCodesForCurrentUser();
+    if (accTerr.isNotEmpty && repTerrs.isNotEmpty) {
+      return repTerrs.contains(accTerr);
+    }
+    return matchesCurrentUserIdentity(email: acc.userId, salesPerson: acc.salesPerson);
+  }
+
+  /// Pick first non-empty email identifier from a submission
+  static String primarySubmissionEmail(HcpProfileSubmission sub) {
+    for (final candidate in [sub.medrepEmail, sub.userId, sub.owner]) {
+      final cleaned = (candidate ?? '').trim();
+      if (cleaned.isNotEmpty) return cleaned;
+    }
+    return '';
+  }
+
+  /// Canonical access check for HCP Profile Submission across all roles:
+  /// - Admin / SFE: unrestricted access (optional personal filter handled in UI).
+  /// - DSM / NSM / GM (isManager): strictly restricted to managed district subtree (fail-closed).
+  /// - MedRep (isMedRep): strictly restricted to her specific assigned territory/own submissions (fail-closed).
+  bool canCurrentUserAccessSubmission(HcpProfileSubmission sub) {
+    if (isAdmin || isSfe) return true;
+
+    final subTerr = (sub.territory ?? '').trim().toUpperCase();
+    final bestEmail = primarySubmissionEmail(sub);
+
+    if (isManager) {
+      final managedTerrs = getManagedTerritoryCodes();
+      if (subTerr.isNotEmpty && managedTerrs.isNotEmpty) {
+        return managedTerrs.contains(subTerr);
+      }
+      if (matchesCurrentUserIdentity(email: bestEmail, salesPerson: sub.salesPerson)) {
+        return true;
+      }
+      return _matchesManagedSubordinateSalesPerson(sub.salesPerson, managedTerrs);
+    }
+
+    // MedRep strict isolation
+    final repTerrs = getAssignedTerritoryCodesForCurrentUser();
+    if (subTerr.isNotEmpty && repTerrs.isNotEmpty) {
+      return repTerrs.contains(subTerr);
+    }
+    return matchesCurrentUserIdentity(email: bestEmail, salesPerson: sub.salesPerson);
   }
 
   /// Dynamically resolve the accurate Territory Code and Territory Manager for a user and program
