@@ -1,0 +1,14 @@
+{
+  "version": "v.1.0.5-alpha",
+  "versionName": "1.0.5",
+  "buildNumber": 6,
+  "releaseDate": "2026-12-04",
+  "environment": "staging",
+  "branch": "staging",
+  "binariesDeferred": true,
+  "highlights": [
+    "Scoped Institution Submission All card strictly to Step 2 / user-submitted institution proposals (removing the redundant ~1,328+ baseline masterlist, which remains in Institution Directory)",
+    "Aligned Pending Approval, Pending DSM Approval, Approved, and Rejected counts and lists consistently with scoped user/district submissions",
+    "Closed DSM cross-district fallback leak and preserved Step 2 submission markers across offline, online, resubmission, normalization, and search_link reload paths"
+  ]
+}

@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.0.5-alpha] - 2026-12-04
+### Staging Enhancement Build (`versionName: 1.0.5`, `versionCode: 6`) — Institution Submission `All` Card Scoped to Step 2 Submissions Only
+- **Institution Submission `All` Card Scoping (`InstitutionApprovalsScreen`, `ApiService`)**:
+  - Added `ApiService.getSubmittedInstitutionsForCurrentUser()` so the **`All`** card (along with `Pending Approval`, `Pending DSM Approval`, `Approved`, and `Rejected` tabs) displays strictly Step 2 / user-submitted institution proposals scoped per role (MedRep's own submissions, DSM's managed district subtree, Admin/SFE global submission queue) — never the ~1,328+ baseline masterlist imports, which remain exclusively in **Institution Directory**.
+  - Hardened DSM district scoping when `territory` is absent on an institution submission (added subordinate email check via `TerritoryInfo.customUserId` and removed unconditional program-wide fallback when `managedTerrs` is populated).
+  - Preserved Step 2 proposal metadata (`wasUserSubmitted`, `isCustom`, `submittedBy`, `submittedByEmail`, `program`, `territory`) across `createInstitutionRequest()`, `resubmitInstitutionRequest()`, `normalizeInstitution()`, and `fetchInstitutions()` `search_link` fallback.
+  - Note: `.apk` and `.aab` binary generation deferred for this alpha build per request.
+
+---
+
 ## [v.1.0.4] - 2026-12-04
 ### Final Pre-Production Staging Release (`versionName: 1.0.4`, `versionCode: 5`) — DSM District Routing Fix, Specialization Tree Fix, Email Field Fix, Clean Complete View & Scoped Institution Approved Card
 - **DSM / District Submission Routing & Isolation Fix (`ApiService`, `HcpWizardScreen`, `DoctorAccountScreen`)**:

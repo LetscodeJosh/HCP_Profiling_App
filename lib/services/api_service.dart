@@ -1864,6 +1864,16 @@ class ApiService extends ChangeNotifier {
                     if (existingCached?.workflowState != null) 'workflow_state': existingCached!.workflowState,
                     if (existingCached?.docstatus != null) 'docstatus': existingCached!.docstatus,
                     if (existingCached?.rejectionReason != null) 'rejection_reason': existingCached!.rejectionReason,
+                    if (existingCached?.owner != null) 'owner': existingCached!.owner,
+                    if (existingCached?.wasUserSubmitted == true) 'was_user_submitted': 1,
+                    if (existingCached?.isCustom == true) 'is_custom': 1,
+                    if (existingCached?.submittedBy != null) 'submitted_by': existingCached!.submittedBy,
+                    if (existingCached?.submittedByEmail != null) 'submitted_by_email': existingCached!.submittedByEmail,
+                    if (existingCached?.program != null) 'program': existingCached!.program,
+                    if (existingCached?.territory != null) 'territory': existingCached!.territory,
+                    if (existingCached?.isCertified == true) 'is_certified': 1,
+                    if (existingCached?.requiresDsmApproval == true) 'requires_dsm_approval': 1,
+                    if (existingCached?.linkedDoctorName != null) 'linked_doctor_name': existingCached!.linkedDoctorName,
                   };
                 }
               }
@@ -2332,6 +2342,13 @@ class ApiService extends ChangeNotifier {
         ? (certificationNote ?? 'Certified by MedRep: Institution is accurate and active for coverage')
         : null;
 
+    final submittedByLabel = loggedInFullName ?? loggedInEmail ?? 'MedRep';
+    final scopedProgram = (selectedProgram.trim().isNotEmpty && selectedProgram.trim().toLowerCase() != 'all')
+        ? selectedProgram.trim()
+        : null;
+    final assignedTerrs = getAssignedTerritoryCodesForCurrentUser();
+    final scopedTerritory = assignedTerrs.isNotEmpty ? assignedTerrs.first : null;
+
     if (_isOffline) {
       final localInst = Institution(
         name: cleanWp,
@@ -2344,6 +2361,7 @@ class ApiService extends ChangeNotifier {
         rawProvinceName: provId.isNotEmpty ? provId : province,
         rawCityMunicipality: cityId.isNotEmpty ? cityId : city,
         workflowState: 'Pending Approval',
+        isCustom: true,
         owner: loggedInEmail,
         docstatus: 0,
         ownership: ownership,
@@ -2355,6 +2373,11 @@ class ApiService extends ChangeNotifier {
         linkedDoctorName: linkedDoctorName,
         isCertified: isCertified,
         certificationNote: note,
+        submittedBy: submittedByLabel,
+        submittedByEmail: loggedInEmail,
+        program: scopedProgram,
+        territory: scopedTerritory,
+        wasUserSubmitted: true,
       );
       _cachedInstitutions.insert(0, localInst);
       notifyListeners();
@@ -2523,6 +2546,7 @@ class ApiService extends ChangeNotifier {
         rawProvinceName: validProvId ? provId : province,
         rawCityMunicipality: validCityId ? cityId : city,
         workflowState: 'Pending Approval',
+        isCustom: true,
         owner: loggedInEmail,
         docstatus: 0,
         ownership: ownership,
@@ -2535,6 +2559,11 @@ class ApiService extends ChangeNotifier {
         isCertified: isCertified,
         certificationNote: note,
         auditTrail: initialAudit,
+        submittedBy: submittedByLabel,
+        submittedByEmail: loggedInEmail,
+        program: scopedProgram,
+        territory: scopedTerritory,
+        wasUserSubmitted: true,
       );
       _cachedInstitutions.removeWhere((i) => i.name == newInst.name);
       _cachedInstitutions.insert(0, newInst);
@@ -2652,6 +2681,13 @@ class ApiService extends ChangeNotifier {
         );
       } catch (_) {}
       final submittedBy = loggedInFullName ?? loggedInEmail ?? 'MedRep';
+      final effectiveSubEmail = existing?.submittedByEmail ?? existing?.owner ?? loggedInEmail;
+      final effectiveProgram = existing?.program ??
+          ((selectedProgram.trim().isNotEmpty && selectedProgram.trim().toLowerCase() != 'all')
+              ? selectedProgram.trim()
+              : null);
+      final assignedTerrs = getAssignedTerritoryCodesForCurrentUser();
+      final effectiveTerritory = existing?.territory ?? (assignedTerrs.isNotEmpty ? assignedTerrs.first : null);
       await _postInstitutionMetaComment(
         institutionId: name,
         humanText: 'Modified and resubmitted by $submittedBy (Attempt $newCount/2): $cleanWp',
@@ -2667,10 +2703,14 @@ class ApiService extends ChangeNotifier {
           'docstatus': 0,
           'is_proposal': requiresDsmApproval ? 0 : 1,
           'is_medrep_submission': requiresDsmApproval ? 0 : 1,
+          'was_user_submitted': 1,
           'rejection_reason': '',
           'is_resubmission': 1,
           'resubmission_count': newCount,
-          'submitted_by': submittedBy,
+          'submitted_by': existing?.submittedBy ?? submittedBy,
+          if (effectiveSubEmail != null && effectiveSubEmail.trim().isNotEmpty) 'submitted_by_email': effectiveSubEmail.trim(),
+          if (effectiveProgram != null && effectiveProgram.trim().isNotEmpty) 'program': effectiveProgram.trim(),
+          if (effectiveTerritory != null && effectiveTerritory.trim().isNotEmpty) 'territory': effectiveTerritory.trim(),
           'submitted_at': now.toIso8601String(),
           'action': 'Resubmitted (Attempt $newCount/2)',
           'user': submittedBy,
@@ -2699,6 +2739,13 @@ class ApiService extends ChangeNotifier {
       ),
     );
 
+    final effectiveResubProgram = existing?.program ??
+        ((selectedProgram.trim().isNotEmpty && selectedProgram.trim().toLowerCase() != 'all')
+            ? selectedProgram.trim()
+            : null);
+    final resubAssignedTerrs = getAssignedTerritoryCodesForCurrentUser();
+    final effectiveResubTerritory = existing?.territory ?? (resubAssignedTerrs.isNotEmpty ? resubAssignedTerrs.first : null);
+
     final resubmitted = Institution(
       name: name,
       institutionName: cleanWp,
@@ -2709,6 +2756,7 @@ class ApiService extends ChangeNotifier {
       rawProvinceName: validProvId ? provId : province,
       rawCityMunicipality: validCityId ? cityId : city,
       workflowState: requiresDsmApproval ? 'Pending DSM Approval' : 'Pending Approval',
+      isCustom: existing?.isCustom ?? true,
       owner: existing?.owner ?? loggedInEmail,
       rejectionReason: '',
       docstatus: 0,
@@ -2721,9 +2769,17 @@ class ApiService extends ChangeNotifier {
       institutionType: institutionType ?? existing?.institutionType,
       serviceCapability: serviceCapability ?? existing?.serviceCapability,
       requiresDsmApproval: requiresDsmApproval || (existing?.requiresDsmApproval ?? false),
+      linkedDoctorName: existing?.linkedDoctorName,
+      isCertified: existing?.isCertified ?? false,
+      certificationNote: existing?.certificationNote,
       creation: existing?.creation,
       modified: now.toIso8601String(),
       auditTrail: updatedAudit,
+      submittedBy: existing?.submittedBy ?? loggedInFullName ?? loggedInEmail,
+      submittedByEmail: existing?.submittedByEmail ?? existing?.owner ?? loggedInEmail,
+      program: effectiveResubProgram,
+      territory: effectiveResubTerritory,
+      wasUserSubmitted: true,
     );
 
     if (existingIdx >= 0) {
@@ -2970,6 +3026,7 @@ class ApiService extends ChangeNotifier {
           ? ((existing?.requiresDsmApproval == true) ? 'Pending DSM Approval' : 'Approved')
           : (existing?.workflowState ?? 'Pending Approval'),
       docstatus: autoApprove ? ((existing?.requiresDsmApproval == true) ? 0 : 1) : 0,
+      isCustom: existing?.isCustom ?? true,
       ownership: ownership ?? existing?.ownership,
       institutionType: institutionType ?? existing?.institutionType,
       serviceCapability: serviceCapability ?? existing?.serviceCapability,
@@ -2977,12 +3034,19 @@ class ApiService extends ChangeNotifier {
       rejectionReason: autoApprove ? null : existing?.rejectionReason,
       requiresDsmApproval: existing?.requiresDsmApproval ?? false,
       linkedDoctorName: existing?.linkedDoctorName,
+      isCertified: existing?.isCertified ?? false,
+      certificationNote: existing?.certificationNote,
       activeEditingLock: null,
       editingUser: null,
       owner: existing?.owner,
       creation: existing?.creation,
       modified: DateTime.now().toIso8601String(),
       auditTrail: updatedAudit,
+      submittedBy: existing?.submittedBy,
+      submittedByEmail: existing?.submittedByEmail,
+      program: existing?.program,
+      territory: existing?.territory,
+      wasUserSubmitted: existing?.wasUserSubmitted ?? true,
     );
 
     if (existingIdx >= 0) {
@@ -9341,10 +9405,12 @@ class ApiService extends ChangeNotifier {
     return matchesCurrentUserIdentity(email: acc.userId, salesPerson: acc.salesPerson);
   }
 
-  /// Canonical Approved Institutions list for the Institution Submission `Approved` card:
-  /// - Excludes all ~1,328 baseline ERPNext masterlist imports (those belong ONLY in the `All` card).
-  /// - Returns ONLY approved user-submitted institutions belonging to the current user / account / program.
-  List<Institution> getApprovedSubmittedInstitutionsForCurrentUser(List<Institution> allInstitutions) {
+  /// Canonical Submitted Institutions list for the Institution Submission window (`All`, `Pending Approval`,
+  /// `Pending DSM Approval`, `Approved`, and `Rejected` cards):
+  /// - Strictly excludes all ~1,328 baseline ERPNext masterlist imports (those live in Institution Directory).
+  /// - Returns ONLY Step 2 / user-submitted institution proposals across all statuses, scoped to the current
+  ///   user (MedRep), managed district subtree (DSM/Manager), or global review queue (Admin/SFE).
+  List<Institution> getSubmittedInstitutionsForCurrentUser(List<Institution> allInstitutions) {
     final userProg = selectedProgram.trim();
     final bool hasScopedProg = userProg.isNotEmpty && userProg.toLowerCase() != 'all';
     final managedTerrs = isManager && !isAdmin && !isSfe ? getManagedTerritoryCodes() : const <String>{};
@@ -9369,6 +9435,23 @@ class ApiService extends ChangeNotifier {
           if (matchesCurrentUserIdentity(email: entry.user, salesPerson: entry.user)) {
             return true;
           }
+        }
+      }
+      return false;
+    }
+
+    bool matchesManagedSubordinateEmail(Institution inst) {
+      if (managedTerrs.isEmpty) return false;
+      final candidates = <String>{
+        if ((inst.submittedByEmail ?? '').trim().isNotEmpty) inst.submittedByEmail!.trim().toLowerCase(),
+        if ((inst.owner ?? '').trim().isNotEmpty) inst.owner!.trim().toLowerCase(),
+      };
+      if (candidates.isEmpty) return false;
+      for (final t in _territoryInfos) {
+        if (!managedTerrs.contains(t.name.trim().toUpperCase())) continue;
+        final tUid = (t.customUserId ?? '').trim().toLowerCase();
+        if (tUid.isNotEmpty && candidates.contains(tUid)) {
+          return true;
         }
       }
       return false;
@@ -9408,10 +9491,10 @@ class ApiService extends ChangeNotifier {
     }
 
     return allInstitutions.where((inst) {
-      // Strictly approved AND strictly user-submitted (never the 1,328 baseline masterlist)
-      if (!inst.isApproved || !inst.isUserSubmittedProposal) return false;
+      // Strictly user-submitted / Step 2 proposals (NEVER the ~1,328 baseline masterlist imports)
+      if (!inst.isUserSubmittedProposal) return false;
 
-      // Global Admin / SFE: see all approved user-submitted institutions (excluding baseline 1,328)
+      // Global Admin / SFE: see all user-submitted institutions across statuses (excluding baseline 1,328)
       // If Admin/SFE explicitly holds a field branch/program, or submitted directly, honor that scope cleanly
       if (isAdmin || isSfe) {
         final branchLower = (employeeBranch ?? '').trim().toLowerCase();
@@ -9435,25 +9518,42 @@ class ApiService extends ChangeNotifier {
       final instTerrUpper = (inst.territory ?? '').trim().toUpperCase();
 
       if (isManager) {
-        // DSM / Coordinator / NSM / GM: approved submissions within their managed district & program
+        // DSM / Coordinator / NSM / GM: strictly submissions within their managed district & program
         if (instTerrUpper.isNotEmpty && managedTerrs.isNotEmpty) {
           return managedTerrs.contains(instTerrUpper) && matchesProgramOrEmpty(inst.program);
         }
+        if (managedTerrs.isNotEmpty) {
+          if (matchesManagedSubordinateEmail(inst) && matchesProgramOrEmpty(inst.program)) {
+            return true;
+          }
+          if (_matchesManagedSubordinateSalesPerson(inst.submittedBy ?? inst.owner, managedTerrs) &&
+              matchesProgramOrEmpty(inst.program)) {
+            return true;
+          }
+          return linkedToAccessibleSubmissionOrAccount(inst);
+        }
+        // Cold-start fallback only when territory tree has not loaded any managed nodes
         if ((inst.program ?? '').trim().isNotEmpty && hasScopedProg) {
           return LocationResolver.isSameProgram(inst.program, userProg);
-        }
-        if (_matchesManagedSubordinateSalesPerson(inst.submittedBy ?? inst.owner, managedTerrs)) {
-          return true;
         }
         return linkedToAccessibleSubmissionOrAccount(inst);
       }
 
-      // MedRep: strictly own approved submitted institutions (by submitter, assigned territory, or linked doctor/submission)
+      // MedRep: strictly own submitted institutions (by submitter, assigned territory, or linked doctor/submission)
       if (instTerrUpper.isNotEmpty && repTerrs.isNotEmpty) {
         return repTerrs.contains(instTerrUpper) && matchesProgramOrEmpty(inst.program);
       }
       return linkedToAccessibleSubmissionOrAccount(inst);
     }).toList();
+  }
+
+  /// Canonical Approved Institutions list for the Institution Submission `Approved` card:
+  /// - Excludes all ~1,328 baseline ERPNext masterlist imports (those belong ONLY in Institution Directory).
+  /// - Returns ONLY approved user-submitted institutions belonging to the current user / account / program.
+  List<Institution> getApprovedSubmittedInstitutionsForCurrentUser(List<Institution> allInstitutions) {
+    return getSubmittedInstitutionsForCurrentUser(allInstitutions)
+        .where((inst) => inst.isApproved)
+        .toList();
   }
 
   /// Pick first non-empty email identifier from a submission

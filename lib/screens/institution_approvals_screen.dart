@@ -73,12 +73,15 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
     }
   }
 
-  List<Institution> _getFilteredInstitutions(List<Institution> source, List<Institution> scopedApproved) {
-    final Iterable<Institution> base = _selectedFilter == 'Approved' ? scopedApproved : source;
+  List<Institution> _getFilteredInstitutions(List<Institution> submittedSource, List<Institution> scopedApproved) {
+    final Iterable<Institution> base = _selectedFilter == 'Approved' ? scopedApproved : submittedSource;
     return base.where((inst) {
       // 1. Status Tab Filter
       if (_selectedFilter == 'Pending Approval') {
-        if (!inst.isPendingApproval && inst.workflowState != 'Pending Approval') return false;
+        if ((!inst.isPendingApproval && inst.workflowState != 'Pending Approval') ||
+            inst.workflowState == 'Pending DSM Approval') {
+          return false;
+        }
       } else if (_selectedFilter == 'Pending DSM Approval') {
         if (inst.workflowState != 'Pending DSM Approval') return false;
       } else if (_selectedFilter == 'Approved') {
@@ -1094,16 +1097,18 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
 
     // SFE Institution Approvals are centralized in the Territory Reconfiguration Web App (Desktop/Laptop)
 
-    // For MedRep / Sales User / Manager / SFE / Admin: show accurate total institution directory count
+    // Strictly display ONLY user-submitted / Step 2 institution submissions (never the ~1,328 baseline masterlist,
+    // which already lives in Institution Directory) across All, Pending, Pending DSM, Approved, and Rejected tabs.
     final isManager = apiService.isManager || apiService.isAdmin || apiService.isSfe;
-    final requests = apiService.cachedInstitutions;
-    final pendingCount = requests.where((i) => i.isPendingApproval && i.workflowState != 'Pending DSM Approval').length;
-    final dsmPendingCount = requests.where((i) => i.workflowState == 'Pending DSM Approval').length;
-    final scopedApprovedList = apiService.getApprovedSubmittedInstitutionsForCurrentUser(requests);
+    final allCached = apiService.cachedInstitutions;
+    final submittedRequests = apiService.getSubmittedInstitutionsForCurrentUser(allCached);
+    final pendingCount = submittedRequests.where((i) => i.isPendingApproval && i.workflowState != 'Pending DSM Approval').length;
+    final dsmPendingCount = submittedRequests.where((i) => i.workflowState == 'Pending DSM Approval').length;
+    final scopedApprovedList = submittedRequests.where((i) => i.isApproved).toList();
     final approvedCount = scopedApprovedList.length;
-    final rejectedCount = requests.where((i) => i.isRejected).length;
+    final rejectedCount = submittedRequests.where((i) => i.isRejected).length;
     final bannerRejectedCount = isManager ? rejectedCount : apiService.myRejectedInstitutionCount;
-    final filteredList = _getFilteredInstitutions(requests, scopedApprovedList);
+    final filteredList = _getFilteredInstitutions(submittedRequests, scopedApprovedList);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -1154,8 +1159,8 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
                 ),
               ),
 
-            // Search Bar & 5 Status Tabs
-            _buildSearchAndFilters(pendingCount, dsmPendingCount, approvedCount, rejectedCount, requests.length, isManager),
+            // Search Bar & 5 Status Tabs (All reflects strictly submitted institutions, never the masterlist)
+            _buildSearchAndFilters(pendingCount, dsmPendingCount, approvedCount, rejectedCount, submittedRequests.length, isManager),
 
             // Requests List
             Expanded(

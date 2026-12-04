@@ -8,6 +8,7 @@ import 'package:hcp_profiling/models/lookup_models.dart';
 import 'package:hcp_profiling/models/submission.dart';
 import 'package:hcp_profiling/screens/components/app_drawer.dart';
 import 'package:hcp_profiling/screens/hcp_wizard_screen.dart';
+import 'package:hcp_profiling/screens/institution_approvals_screen.dart';
 import 'package:hcp_profiling/services/api_service.dart';
 import 'package:hcp_profiling/services/data_sanitizer.dart';
 import 'package:hcp_profiling/services/notification_service.dart';
@@ -977,5 +978,216 @@ void main() {
       expect(rolled.any((a) => a.territory == 'BA1' && (a.validFrom ?? '').startsWith('2026-12-01')), isTrue);
       expect(rolled.any((a) => a.territory == 'BA2-01' && (a.validFrom ?? '').startsWith('2026-12-01')), isTrue);
     });
+
+    test('v.1.0.5-alpha: Institution Submission All card excludes baseline masterlist and scopes Step 2 submissions strictly per role/district', () {
+      final baselineApproved = Institution.fromJson({
+        'name': 'INST-00001',
+        'institution_name': 'Philippine General Hospital',
+        'workflow_state': 'Approved',
+        'docstatus': 1,
+        'owner': 'Administrator',
+      });
+      final baselineDraft = Institution.fromJson({
+        'name': 'INST-00002',
+        'institution_name': 'St. Luke Medical Center',
+        'workflow_state': 'Draft',
+        'docstatus': 0,
+        'owner': 'Administrator',
+      });
+      final ba1Pending = Institution.fromJson({
+        'name': 'INST-09001',
+        'institution_name': 'Makati Step 2 Pending Clinic',
+        'workflow_state': 'Pending Approval',
+        'docstatus': 0,
+        'is_proposal': 1,
+        'was_user_submitted': 1,
+        'owner': 'cdci.kccassandraenriquez@gmail.com',
+        'submitted_by': 'KC Casandra Enriquez',
+        'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+        'program': 'Bayer',
+        'territory': 'BA1-01',
+      });
+      final ba1DsmPending = Institution.fromJson({
+        'name': 'INST-09002',
+        'institution_name': 'Makati Step 2 DSM Clinic',
+        'workflow_state': 'Pending DSM Approval',
+        'docstatus': 0,
+        'was_user_submitted': 1,
+        'requires_dsm_approval': 1,
+        'owner': 'cdci.kccassandraenriquez@gmail.com',
+        'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+        'program': 'Bayer',
+      });
+      final ba1Approved = Institution.fromJson({
+        'name': 'INST-09003',
+        'institution_name': 'Makati Step 2 Approved Clinic',
+        'workflow_state': 'Approved',
+        'docstatus': 1,
+        'was_user_submitted': 1,
+        'owner': 'cdci.kccassandraenriquez@gmail.com',
+        'submitted_by': 'KC Casandra Enriquez',
+        'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+        'program': 'Bayer',
+        'territory': 'BA1-01',
+      });
+      final ba1Rejected = Institution.fromJson({
+        'name': 'INST-09004',
+        'institution_name': 'Makati Step 2 Rejected Clinic',
+        'workflow_state': 'Rejected',
+        'docstatus': 0,
+        'was_user_submitted': 1,
+        'rejection_reason': 'Duplicate facility',
+        'owner': 'cdci.kccassandraenriquez@gmail.com',
+        'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+        'program': 'Bayer',
+        'territory': 'BA1-01',
+      });
+      // BA2 submission with missing territory (regression guard against same-program cross-district leak!)
+      final ba2NoTerritory = Institution.fromJson({
+        'name': 'INST-09005',
+        'institution_name': 'QC Step 2 Pending Clinic',
+        'workflow_state': 'Pending Approval',
+        'docstatus': 0,
+        'was_user_submitted': 1,
+        'owner': 'rvfranco@profinsights.biz',
+        'submitted_by': 'Rhoda Gem Franco',
+        'submitted_by_email': 'rvfranco@profinsights.biz',
+        'program': 'Bayer',
+      });
+
+      final allInsts = [
+        baselineApproved,
+        baselineDraft,
+        ba1Pending,
+        ba1DsmPending,
+        ba1Approved,
+        ba1Rejected,
+        ba2NoTerritory,
+      ];
+
+      final tree = [
+        TerritoryInfo(name: 'BA1', territoryName: 'BA1', territoryManager: 'Raymond Viray', parentTerritory: 'Bayer', isGroup: true, customUserId: 'rbviray@profinsights.biz'),
+        TerritoryInfo(name: 'BA1-01', territoryName: 'Makati', territoryManager: 'KC Casandra Enriquez (BA1-01)', parentTerritory: 'BA1', isGroup: false, customUserId: 'cdci.kccassandraenriquez@gmail.com'),
+        TerritoryInfo(name: 'BA2', territoryName: 'BA2', territoryManager: 'Mark Kevin Carisma', parentTerritory: 'Bayer', isGroup: true, customUserId: 'mscarisma@profinsights.biz'),
+        TerritoryInfo(name: 'BA2-01', territoryName: 'Quezon City 1', territoryManager: 'Rhoda Gem Franco (BA2-01)', parentTerritory: 'BA2', isGroup: false, customUserId: 'rvfranco@profinsights.biz'),
+      ];
+
+      // 1. MedRep BA1-01 sees strictly her own 4 Step 2 submissions across all statuses (0 baseline, 0 BA2)
+      final repApi = ApiService.forTest();
+      repApi.setTerritoryInfosForTesting(tree);
+      repApi.applyPositionForTesting(roleProfile: 'Sales User', roleNames: const ['Sales User'], email: 'cdci.kccassandraenriquez@gmail.com', designation: 'Medical Representative', branch: 'Bayer');
+      repApi.setEmployeeContextForTesting(fullName: 'KC Casandra Enriquez');
+      repApi.setProgram('Bayer');
+      final repAll = repApi.getSubmittedInstitutionsForCurrentUser(allInsts);
+      expect(repAll.map((i) => i.name).toList(), equals(['INST-09001', 'INST-09002', 'INST-09003', 'INST-09004']));
+      expect(repApi.getApprovedSubmittedInstitutionsForCurrentUser(allInsts).map((i) => i.name).toList(), equals(['INST-09003']));
+
+      // 2. DSM BA1 sees BA1 district submissions (including INST-09002 via subordinate email even without territory)
+      //    and NEVER sees baseline imports or BA2's territory-less submission (INST-09005)
+      final dsmApi = ApiService.forTest();
+      dsmApi.setTerritoryInfosForTesting(tree);
+      dsmApi.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'rbviray@profinsights.biz', designation: 'District Sales Manager', branch: 'Bayer');
+      dsmApi.setEmployeeContextForTesting(fullName: 'Raymond Viray');
+      dsmApi.setProgram('Bayer');
+      final dsmAll = dsmApi.getSubmittedInstitutionsForCurrentUser(allInsts);
+      expect(dsmAll.map((i) => i.name).toList(), equals(['INST-09001', 'INST-09002', 'INST-09003', 'INST-09004']));
+
+      // 3. Global Admin/SFE sees all 5 user-submitted institutions across statuses, NEVER the baseline imports
+      final adminApi = ApiService.forTest();
+      adminApi.setTerritoryInfosForTesting(tree);
+      adminApi.applyPositionForTesting(roleProfile: 'System Manager', roleNames: const ['System Manager'], email: 'jptan@profinsights.biz', designation: 'System Manager', branch: 'Head Office');
+      final adminAll = adminApi.getSubmittedInstitutionsForCurrentUser(allInsts);
+      expect(adminAll.map((i) => i.name).toList(), equals(['INST-09001', 'INST-09002', 'INST-09003', 'INST-09004', 'INST-09005']));
+    });
+
+    testWidgets('v.1.0.5-alpha: InstitutionApprovalsScreen All card displays only MedRep submitted institutions (never masterlist)', (WidgetTester tester) async {
+      final api = _MockInstitutionApprovalsApiService();
+      api.setTerritoryInfosForTesting([
+        TerritoryInfo(name: 'BA1', territoryName: 'BA1', territoryManager: 'Raymond Viray', parentTerritory: 'Bayer', isGroup: true, customUserId: 'rbviray@profinsights.biz'),
+        TerritoryInfo(name: 'BA1-01', territoryName: 'Makati', territoryManager: 'KC Casandra Enriquez (BA1-01)', parentTerritory: 'BA1', isGroup: false, customUserId: 'cdci.kccassandraenriquez@gmail.com'),
+      ]);
+      api.applyPositionForTesting(
+        roleProfile: 'Sales User',
+        roleNames: const ['Sales User'],
+        email: 'cdci.kccassandraenriquez@gmail.com',
+        designation: 'Medical Representative',
+        branch: 'Bayer',
+      );
+      api.setEmployeeContextForTesting(fullName: 'KC Casandra Enriquez');
+      api.setProgram('Bayer');
+      api.setCachedInstitutionsForTesting([
+        Institution.fromJson({
+          'name': 'INST-00001',
+          'institution_name': 'Baseline Masterlist Hospital',
+          'workflow_state': 'Approved',
+          'docstatus': 1,
+          'owner': 'Administrator',
+        }),
+        Institution.fromJson({
+          'name': 'INST-09101',
+          'institution_name': 'MedRep Pending Step 2 Clinic',
+          'workflow_state': 'Pending Approval',
+          'docstatus': 0,
+          'is_proposal': 1,
+          'was_user_submitted': 1,
+          'owner': 'cdci.kccassandraenriquez@gmail.com',
+          'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+          'program': 'Bayer',
+          'territory': 'BA1-01',
+        }),
+        Institution.fromJson({
+          'name': 'INST-09102',
+          'institution_name': 'MedRep Approved Step 2 Clinic',
+          'workflow_state': 'Approved',
+          'docstatus': 1,
+          'was_user_submitted': 1,
+          'owner': 'cdci.kccassandraenriquez@gmail.com',
+          'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+          'program': 'Bayer',
+          'territory': 'BA1-01',
+        }),
+        Institution.fromJson({
+          'name': 'INST-09103',
+          'institution_name': 'Other Rep Step 2 Clinic',
+          'workflow_state': 'Pending Approval',
+          'docstatus': 0,
+          'is_proposal': 1,
+          'was_user_submitted': 1,
+          'owner': 'rvfranco@profinsights.biz',
+          'submitted_by_email': 'rvfranco@profinsights.biz',
+          'program': 'Bayer',
+          'territory': 'BA2-01',
+        }),
+      ]);
+
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ApiService>.value(
+          value: api,
+          child: const MaterialApp(home: InstitutionApprovalsScreen()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // All tab shows strictly the MedRep's 2 Step 2 submissions — NEVER baseline masterlist or other rep's submission
+      expect(find.text('MedRep Pending Step 2 Clinic'), findsOneWidget);
+      expect(find.text('MedRep Approved Step 2 Clinic'), findsOneWidget);
+      expect(find.text('Baseline Masterlist Hospital'), findsNothing);
+      expect(find.text('Other Rep Step 2 Clinic'), findsNothing);
+
+      // Tear down screen so periodic timers cancel cleanly
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
   });
+}
+
+class _MockInstitutionApprovalsApiService extends ApiService {
+  _MockInstitutionApprovalsApiService() : super.forTest();
+
+  @override
+  Future<List<Institution>> fetchInstitutions() async => cachedInstitutions;
+
+  @override
+  Future<List<HcpProfileSubmission>> fetchSubmissions() async => const [];
 }
