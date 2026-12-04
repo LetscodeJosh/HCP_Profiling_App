@@ -5,6 +5,25 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.0.4] - 2026-12-04
+### Final Pre-Production Staging Release (`versionName: 1.0.4`, `versionCode: 5`) — DSM District Routing Fix, Specialization Tree Fix, Email Field Fix, Clean Complete View & Scoped Institution Approved Card
+- **DSM / District Submission Routing & Isolation Fix (`ApiService`, `HcpWizardScreen`, `DoctorAccountScreen`)**:
+  - Fixed `ApiService.resolveUserTerritory()` so DSM/DM group territories (such as `BA1` for `rbviray@profinsights.biz` and `BA2` for `mscarisma@profinsights.biz`) resolve accurately without skipping `isGroup == true` or falling back to another district's leaf territory (`BA2-*`).
+  - Isolated approver vs. submitter identity inside `resolveUserTerritory()` so approving Admins/SFE/DSMs never overwrite a submitting user's territory with their own `employeeId`/`loggedInFullName`.
+  - Scoped `syncHcpAccount()` lookup & duplicate recovery, `getAccountForDoctorAndProgram()`, `applyMonthlyAutoRollover()`, `_deduplicateHcpAccounts()`, and `DoctorAccountScreen._getDoctorDeduplicationKey()` by `territory`, ensuring `BA1` and `BA2` submissions and accounts never transfer or overwrite across districts.
+- **Specialization & Sub-Specialty Tree Filtering (`LocationResolver`, `HcpWizardScreen`)**:
+  - Filtered Step 2 Main Specialty picker strictly to top-level main specialties (no sub-specialties leaking past `"Midwifery"`), eliminated duplicate `"Midwifery"` entries in Sub-Specialty picker, removed unrelated sub-specialty fallback dumps, and fixed Edit Specialization ID/title lookup.
+- **Contact Info Email Text Field (`HcpWizardScreen`, `SubmissionContact`)**:
+  - Replaced the `'Type / Email'` dropdown in Step 2 Edit Contact Info with a validated `Email Address` text field, fixed `_prepopulateDoctorData` so it preserves real phone/email values without dummy `'123435'` or `'Mobile'` leaks, tightened `SubmissionContact.fromJson`, and prevented horizontal overflow on long doctor emails.
+- **Doctor Complete View Institution Status Hygiene (`DoctorAccountScreen`, `DoctorMasterlistScreen`, `LocationResolver`, `ApiService`, `HcpWizardScreen`, `InstitutionApprovalsScreen`)**:
+  - Removed `"this institution is now approved"` / `"this institution is approved"` status text for already-approved institutions; orange `"this institution is not yet approved"` displays strictly for Draft/Pending institutions and red `"[REJECTED INSTITUTION: ...]"` remains intact for Rejected facilities.
+- **Step 1 Exit Consolidation (`HcpWizardScreen`)**:
+  - Removed redundant top-right AppBar `"Exit"` and bottom-left `"Decline & Exit"` buttons, retaining only the bottom-center `"Doctor Declines — Exit Profiling"` control while keeping `"Next"` aligned cleanly bottom-right.
+- **Institution Submission `Approved` Card Scoping (`InstitutionApprovalsScreen`, `ApiService`, `Institution`)**:
+  - Kept the full 1,328+ institution list exclusively in the **`All`** card and scoped the **`Approved`** card strictly to approved user-submitted institutions belonging to the current user/account/program (preserving `was_user_submitted` metadata across SFE/DSM approval).
+
+---
+
 ## [v.1.0.3] - 2026-12-02
 ### Staging UAT Track (`versionName: 1.0.3`, `versionCode: 4`) — MedRep & DSM Territory Isolation, Accurate Error Messages, Interactive Profiling Exit & Live Institution Approval Sync
 - **Strict MedRep & DSM Territory / District Isolation (`ApiService`, `DoctorAccountScreen`, `HcpDashboardScreen`, `SubmissionHistoryScreen`)**:

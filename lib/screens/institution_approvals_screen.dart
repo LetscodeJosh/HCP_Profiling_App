@@ -64,14 +64,18 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
     final apiService = Provider.of<ApiService>(context, listen: false);
     try {
       await apiService.fetchInstitutions();
+      if (apiService.cachedSubmissions.isEmpty) {
+        unawaited(apiService.fetchSubmissions().then((_) {}, onError: (_) {}));
+      }
     } catch (_) {}
     if (mounted) {
       setState(() => _isLoading = false);
     }
   }
 
-  List<Institution> _getFilteredInstitutions(List<Institution> source) {
-    return source.where((inst) {
+  List<Institution> _getFilteredInstitutions(List<Institution> source, List<Institution> scopedApproved) {
+    final Iterable<Institution> base = _selectedFilter == 'Approved' ? scopedApproved : source;
+    return base.where((inst) {
       // 1. Status Tab Filter
       if (_selectedFilter == 'Pending Approval') {
         if (!inst.isPendingApproval && inst.workflowState != 'Pending Approval') return false;
@@ -1095,10 +1099,11 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
     final requests = apiService.cachedInstitutions;
     final pendingCount = requests.where((i) => i.isPendingApproval && i.workflowState != 'Pending DSM Approval').length;
     final dsmPendingCount = requests.where((i) => i.workflowState == 'Pending DSM Approval').length;
-    final approvedCount = requests.where((i) => i.isApproved).length;
+    final scopedApprovedList = apiService.getApprovedSubmittedInstitutionsForCurrentUser(requests);
+    final approvedCount = scopedApprovedList.length;
     final rejectedCount = requests.where((i) => i.isRejected).length;
     final bannerRejectedCount = isManager ? rejectedCount : apiService.myRejectedInstitutionCount;
-    final filteredList = _getFilteredInstitutions(requests);
+    final filteredList = _getFilteredInstitutions(requests, scopedApprovedList);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -2283,8 +2288,10 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
 
                     const Text('APPROVAL & GOVERNANCE DETAILS', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold, letterSpacing: 0.5)),
                     const SizedBox(height: 12),
-                    _buildInfoSheetField('Approval Status Note', inst.approvalStatusNote),
-                    const SizedBox(height: 12),
+                    if (inst.approvalStatusNote.trim().isNotEmpty) ...[
+                      _buildInfoSheetField('Approval Status Note', inst.approvalStatusNote),
+                      const SizedBox(height: 12),
+                    ],
                     Row(
                       children: [
                         Expanded(child: _buildInfoSheetField('Submitted By / Owner', (inst.owner ?? '').isNotEmpty ? inst.owner! : '-')),

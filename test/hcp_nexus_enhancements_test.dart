@@ -472,7 +472,7 @@ void main() {
       expect(approvedDisplay.isApproved, isTrue);
       expect(approvedDisplay.isUnapproved, isFalse);
       expect(approvedDisplay.isRejected, isFalse);
-      expect(approvedDisplay.message, 'this institution is approved');
+      expect(approvedDisplay.message, isEmpty);
 
       final pendingDisplay = LocationResolver.resolveInstitutionApprovalDisplay(
         'INST-08101',
@@ -508,7 +508,7 @@ void main() {
 
       expect(
         staleAccount.getEffectiveWorkplaceApprovalNote([liveApproved]),
-        'this institution is now approved',
+        isEmpty,
       );
       expect(staleAccount.isWorkplaceRejected([liveApproved]), isFalse);
     });
@@ -523,7 +523,7 @@ void main() {
         [statuslessRow],
       );
       expect(display.isApproved, isTrue);
-      expect(display.message, 'this institution is approved');
+      expect(display.message, isEmpty);
     });
   });
 
@@ -736,6 +736,246 @@ void main() {
       expect(sfe.isSfe, isTrue);
       expect(sfe.canCurrentUserAccessAccount(mkAccount('1', 'BA1-01')), isTrue);
       expect(sfe.canCurrentUserAccessAccount(mkAccount('2', 'AD0118', program: 'Abbott Diabetes Care')), isTrue);
+    });
+  });
+
+  group('Pre-Production UAT Fixes (T1, T2, T3, T5, T6)', () {
+    test('T1: Main Specialty excludes sub-specialties, Midwifery never duplicates, and empty sub-specialties never leak other specialties', () {
+      final rawSpecs = [
+        Specialization.fromJson({'name': 'All Specializations', 'specialty': 'All Specializations', 'specialty_group': '', 'parent_specialization': '', 'is_group': 1}),
+        Specialization.fromJson({'name': 'SPEC-00004', 'specialty': 'Internal Medicine', 'specialty_group': 'Medicine', 'parent_specialization': null, 'is_group': 1}),
+        Specialization.fromJson({'name': 'SPEC-00013', 'specialty': 'Pediatrics', 'specialty_group': 'Medicine', 'parent_specialization': '', 'is_group': 1}),
+        Specialization.fromJson({'name': 'SPEC-00102', 'specialty': 'Midwifery', 'specialty_group': 'Midwifery', 'parent_specialization': '', 'is_group': 1}),
+        // Child sub-specialties beyond Midwifery
+        Specialization.fromJson({'name': 'SPEC-00022', 'specialty': 'Cardiology', 'specialty_group': 'Medicine', 'parent_specialization': 'SPEC-00004', 'is_group': 0}),
+        Specialization.fromJson({'name': 'SPEC-00024', 'specialty': 'Endocrinology', 'specialty_group': 'Medicine', 'parent_specialization': 'SPEC-00004', 'is_group': 0}),
+        Specialization.fromJson({'name': 'SPEC-00035', 'specialty': 'Pediatric Cardiology', 'specialty_group': 'Medicine', 'parent_specialization': 'SPEC-00013', 'is_group': 0}),
+        // Duplicate child rows for Midwifery
+        Specialization.fromJson({'name': 'SPEC-00103', 'specialty': 'Midwifery', 'specialty_group': 'Midwifery', 'parent_specialization': 'SPEC-00102', 'is_group': 0}),
+        Specialization.fromJson({'name': 'SPEC-00104', 'specialty': 'Midwifery', 'specialty_group': 'Midwifery', 'parent_specialization': 'SPEC-00102', 'is_group': 0}),
+        // Standalone main specialty with no sub-specialties
+        Specialization.fromJson({'name': 'SPEC-00105', 'specialty': 'Dentistry', 'specialty_group': 'Dental', 'parent_specialization': '', 'is_group': 0}),
+      ];
+
+      final mains = LocationResolver.filterMainSpecialties(rawSpecs);
+      final mainNames = mains.map((s) => s.specialty).toList();
+      expect(mainNames, equals(['Internal Medicine', 'Pediatrics', 'Midwifery', 'Dentistry']));
+      expect(mainNames.contains('Cardiology'), isFalse);
+      expect(mainNames.contains('Pediatric Cardiology'), isFalse);
+      expect(mainNames.contains('All Specializations'), isFalse);
+
+      // Internal Medicine gets strictly Cardiology & Endocrinology (never Pediatric Cardiology)
+      final imSpec = LocationResolver.findSpecializationByIdOrTitle(mains, 'Internal Medicine');
+      final imSubs = LocationResolver.filterSubSpecialties(rawSpecs, imSpec);
+      expect(imSubs.map((s) => s.specialty).toList(), equals(['Cardiology', 'Endocrinology']));
+
+      // Midwifery NEVER shows 2 instances of Midwifery
+      final midSpec = LocationResolver.findSpecializationByIdOrTitle(mains, 'Midwifery');
+      final midSubs = LocationResolver.filterSubSpecialties(rawSpecs, midSpec);
+      expect(midSubs.length, 1);
+      expect(midSubs.first.specialty, 'Midwifery');
+
+      // Dentistry (no child sub-specialties) returns empty — NEVER dumps Cardiology/Endocrinology
+      final dentSpec = LocationResolver.findSpecializationByIdOrTitle(mains, 'Dentistry');
+      final dentSubs = LocationResolver.filterSubSpecialties(rawSpecs, dentSpec);
+      expect(dentSubs, isEmpty);
+    });
+
+    test('T2: SubmissionContact.fromJson ignores legacy contact_type Mobile/Phone and preserves doctor email', () {
+      final phoneOnly = SubmissionContact.fromJson({
+        'contact_number': '09171234567',
+        'contact_type': 'Mobile',
+        'preferred': 1,
+      });
+      expect(phoneOnly.contactNumber, '09171234567');
+      expect(phoneOnly.emailAddress, isNull);
+
+      final withEmail = SubmissionContact.fromJson({
+        'contact_number': '09171234567',
+        'email_address': 'dr.santos@hospital.ph',
+        'preferred': 1,
+      });
+      expect(withEmail.contactNumber, '09171234567');
+      expect(withEmail.emailAddress, 'dr.santos@hospital.ph');
+    });
+
+    test('T3: Approved Institution has empty approvalStatusNote while Draft/Pending shows not yet approved', () {
+      final approved = Institution(name: 'INST-0001', institutionName: 'Makati Med', workflowState: 'Approved', docstatus: 1);
+      final draft = Institution(name: 'INST-9999', institutionName: 'New Clinic', workflowState: 'Draft', docstatus: 0);
+      final rejected = Institution(name: 'INST-9998', institutionName: 'Bad Clinic', workflowState: 'Rejected', rejectionReason: 'Duplicate');
+
+      expect(approved.approvalStatusNote, isEmpty);
+      expect(draft.approvalStatusNote, 'this institution is not yet approved');
+      expect(rejected.approvalStatusNote, '[REJECTED INSTITUTION: Duplicate]');
+    });
+
+    test('T5: Institution Submission Approved card excludes baseline 1,328 masterlist and scopes strictly to user/account/program submissions', () {
+      final baselineApproved = Institution.fromJson({
+        'name': 'INST-00001',
+        'institution_name': 'Philippine General Hospital',
+        'workflow_state': 'Approved',
+        'docstatus': 1,
+        'owner': 'Administrator',
+      });
+      final ba1RepApproved = Institution.fromJson({
+        'name': 'INST-08501',
+        'institution_name': 'Makati Heart Clinic',
+        'workflow_state': 'Approved',
+        'docstatus': 1,
+        'is_proposal': 0,
+        'was_user_submitted': 1,
+        'owner': 'cdci.kccassandraenriquez@gmail.com',
+        'submitted_by': 'KC Casandra Enriquez',
+        'submitted_by_email': 'cdci.kccassandraenriquez@gmail.com',
+        'program': 'Bayer',
+        'territory': 'BA1-01',
+      });
+      final ba2RepApproved = Institution.fromJson({
+        'name': 'INST-08502',
+        'institution_name': 'QC Wellness Clinic',
+        'workflow_state': 'Approved',
+        'docstatus': 1,
+        'is_proposal': 0,
+        'was_user_submitted': 1,
+        'owner': 'rvfranco@profinsights.biz',
+        'submitted_by': 'Rhoda Gem Franco',
+        'submitted_by_email': 'rvfranco@profinsights.biz',
+        'program': 'Bayer',
+        'territory': 'BA2-01',
+      });
+
+      final allInsts = [baselineApproved, ba1RepApproved, ba2RepApproved];
+      expect(baselineApproved.isUserSubmittedProposal, isFalse);
+      expect(ba1RepApproved.isUserSubmittedProposal, isTrue);
+
+      final tree = [
+        TerritoryInfo(name: 'BA1', territoryName: 'BA1', territoryManager: 'Raymond Viray', parentTerritory: 'Bayer', isGroup: true, customUserId: 'rbviray@profinsights.biz'),
+        TerritoryInfo(name: 'BA1-01', territoryName: 'Makati', territoryManager: 'KC Casandra Enriquez (BA1-01)', parentTerritory: 'BA1', isGroup: false, customUserId: 'cdci.kccassandraenriquez@gmail.com'),
+        TerritoryInfo(name: 'BA2', territoryName: 'BA2', territoryManager: 'Mark Kevin Carisma', parentTerritory: 'Bayer', isGroup: true, customUserId: 'mscarisma@profinsights.biz'),
+        TerritoryInfo(name: 'BA2-01', territoryName: 'Quezon City 1', territoryManager: 'Rhoda Gem Franco (BA2-01)', parentTerritory: 'BA2', isGroup: false, customUserId: 'rvfranco@profinsights.biz'),
+      ];
+
+      // MedRep BA1-01 sees ONLY her own approved submission (0 baseline, 0 from BA2-01)
+      final repApi = ApiService();
+      repApi.setTerritoryInfosForTesting(tree);
+      repApi.applyPositionForTesting(roleProfile: 'Sales User', roleNames: const ['Sales User'], email: 'cdci.kccassandraenriquez@gmail.com', designation: 'Medical Representative', branch: 'Bayer');
+      repApi.setEmployeeContextForTesting(fullName: 'KC Casandra Enriquez');
+      repApi.setProgram('Bayer');
+      final repApproved = repApi.getApprovedSubmittedInstitutionsForCurrentUser(allInsts);
+      expect(repApproved.map((i) => i.name).toList(), equals(['INST-08501']));
+
+      // DSM BA1 sees ONLY BA1 district approved submissions (0 baseline, 0 from BA2)
+      final dsmApi = ApiService();
+      dsmApi.setTerritoryInfosForTesting(tree);
+      dsmApi.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'rbviray@profinsights.biz', designation: 'District Sales Manager', branch: 'Bayer');
+      dsmApi.setEmployeeContextForTesting(fullName: 'Raymond Viray');
+      dsmApi.setProgram('Bayer');
+      final dsmApproved = dsmApi.getApprovedSubmittedInstitutionsForCurrentUser(allInsts);
+      expect(dsmApproved.map((i) => i.name).toList(), equals(['INST-08501']));
+
+      // Global Admin/SFE sees all user-submitted approved institutions, NEVER the 1,328 baseline imports
+      final adminApi = ApiService();
+      adminApi.setTerritoryInfosForTesting(tree);
+      adminApi.applyPositionForTesting(roleProfile: 'System Manager', roleNames: const ['System Manager'], email: 'jptan@profinsights.biz', designation: 'System Manager', branch: 'Head Office');
+      final adminApproved = adminApi.getApprovedSubmittedInstitutionsForCurrentUser(allInsts);
+      expect(adminApproved.map((i) => i.name).toList(), equals(['INST-08501', 'INST-08502']));
+    });
+
+    test('T6: DSM BA1 (rbviray) resolves strictly to BA1 (never BA2) even without custom_user_id and stays isolated from BA2', () async {
+      // Simulate worst-case order where BA2-05 is listed FIRST and custom_user_id is omitted (fieldTiers[1] fallback!)
+      final treeWithoutCustomUid = [
+        TerritoryInfo(name: 'BA2-05', territoryName: 'BA2-05', territoryManager: 'Ivy Marie Mateo (BA2-05)', parentTerritory: 'BA2', isGroup: false),
+        TerritoryInfo(name: 'BA2', territoryName: 'North East GMA', territoryManager: 'Mark Kevin Carisma', parentTerritory: 'Bayer', isGroup: true),
+        TerritoryInfo(name: 'BA2-01', territoryName: 'Quezon City 1', territoryManager: 'Rhoda Gem Franco (BA2-01)', parentTerritory: 'BA2', isGroup: false),
+        TerritoryInfo(name: 'BA1', territoryName: 'BA1', territoryManager: 'Raymond Viray', parentTerritory: 'Bayer', isGroup: true),
+        TerritoryInfo(name: 'BA1-01', territoryName: 'Makati', territoryManager: 'KC Casandra Enriquez (BA1-01)', parentTerritory: 'BA1', isGroup: false),
+        TerritoryInfo(name: 'BA1-02', territoryName: 'Makati / Taguig', territoryManager: 'Dimple Mozo (BA1-02)', parentTerritory: 'BA1', isGroup: false),
+      ];
+
+      final ba1Dsm = ApiService();
+      ba1Dsm.setTerritoryInfosForTesting(treeWithoutCustomUid);
+      ba1Dsm.setSalesPersonsForTesting([
+        {'name': 'Raymond Viray (DSM)', 'sales_person_name': 'Raymond Viray', 'parent_sales_person': 'Laiza Villarosa', 'employee': 'HR-EMP-BA1', 'is_group': 1},
+        {'name': 'Mark Kevin Carisma (DSM)', 'sales_person_name': 'Mark Kevin Carisma', 'parent_sales_person': 'Laiza Villarosa', 'employee': 'HR-EMP-BA2', 'is_group': 1},
+      ]);
+      ba1Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'rbviray@profinsights.biz', designation: 'District Sales Manager', branch: 'Bayer');
+      ba1Dsm.setEmployeeContextForTesting(fullName: 'Raymond Viray', empId: 'HR-EMP-BA1');
+      ba1Dsm.setProgram('Bayer');
+
+      // 1. rbviray MUST resolve to BA1 (NOT BA2-05, NOT DSM!)
+      final resolvedBa1 = await ba1Dsm.resolveUserTerritory(program: 'Bayer');
+      expect(resolvedBa1.territoryCode, 'BA1');
+
+      // 2. BA1 submission & account MUST appear in BA1 and NEVER in BA2
+      final ba1Sub = HcpProfileSubmission.fromJson({
+        'name': 'SUB-BA1-001',
+        'hcp_name': 'HCP-00100',
+        'account_or_program': 'Bayer',
+        'territory': resolvedBa1.territoryCode,
+        'sales_person': resolvedBa1.territoryManager,
+        'user_id': 'rbviray@profinsights.biz',
+      });
+      final ba1Acc = HcpAccount.fromJson({
+        'name': 'ACC-BA1-001',
+        'hcp': 'HCP-00100',
+        'account_or_program': 'Bayer',
+        'territory': resolvedBa1.territoryCode,
+        'sales_person': resolvedBa1.territoryManager,
+        'user_id': 'rbviray@profinsights.biz',
+      });
+
+      expect(ba1Dsm.canCurrentUserAccessSubmission(ba1Sub), isTrue);
+      expect(ba1Dsm.canCurrentUserAccessAccount(ba1Acc), isTrue);
+
+      // Verify BA2 DSM (mscarisma) resolves strictly to BA2 and CANNOT see BA1's submission or account
+      final ba2Dsm = ApiService();
+      ba2Dsm.setTerritoryInfosForTesting(treeWithoutCustomUid);
+      ba2Dsm.setSalesPersonsForTesting(ba1Dsm.salesPersons);
+      ba2Dsm.applyPositionForTesting(roleProfile: 'Sales Manager', roleNames: const ['Sales Manager'], email: 'mscarisma@profinsights.biz', designation: 'District Sales Manager', branch: 'Bayer');
+      ba2Dsm.setEmployeeContextForTesting(fullName: 'Mark Kevin Carisma', empId: 'HR-EMP-BA2');
+      ba2Dsm.setProgram('Bayer');
+
+      final resolvedBa2 = await ba2Dsm.resolveUserTerritory(program: 'Bayer');
+      expect(resolvedBa2.territoryCode, 'BA2');
+      expect(ba2Dsm.canCurrentUserAccessSubmission(ba1Sub), isFalse);
+      expect(ba2Dsm.canCurrentUserAccessAccount(ba1Acc), isFalse);
+
+      // 3. Approving Admin resolving rbviray's submission MUST NOT leak Admin's own employeeId/name -> still BA1!
+      final approverApi = ApiService();
+      approverApi.setTerritoryInfosForTesting(treeWithoutCustomUid);
+      approverApi.setSalesPersonsForTesting(ba1Dsm.salesPersons);
+      approverApi.applyPositionForTesting(roleProfile: 'System Manager', roleNames: const ['System Manager'], email: 'jptan@profinsights.biz', designation: 'System Manager');
+      approverApi.setEmployeeContextForTesting(fullName: 'Joshua Tan', empId: 'HR-EMP-ADMIN');
+      final resolvedDuringApproval = await approverApi.resolveUserTerritory(
+        userEmail: 'rbviray@profinsights.biz',
+        program: 'Bayer',
+        currentTerritory: 'BA1',
+        currentSalesPerson: 'Raymond Viray',
+      );
+      expect(resolvedDuringApproval.territoryCode, 'BA1');
+
+      // 4. Monthly rollover preserves distinct BA1 and BA2 accounts for the same doctor under Bayer
+      final oldBa1 = HcpAccount.fromJson({
+        'name': 'ACC-OLD-BA1',
+        'hcp': 'HCP-00100',
+        'account_or_program': 'Bayer',
+        'territory': 'BA1',
+        'valid_from': '2026-11-01',
+        'valid_to': '2026-11-30',
+        'is_active': 1,
+      });
+      final currBa2 = HcpAccount.fromJson({
+        'name': 'ACC-CURR-BA2',
+        'hcp': 'HCP-00100',
+        'account_or_program': 'Bayer',
+        'territory': 'BA2-01',
+        'valid_from': '2026-12-01',
+        'valid_to': '2026-12-31',
+        'is_active': 1,
+      });
+      final rolled = ba1Dsm.applyMonthlyAutoRollover([oldBa1, currBa2], referenceDate: DateTime(2026, 12, 4), persistToServer: false);
+      expect(rolled.any((a) => a.territory == 'BA1' && (a.validFrom ?? '').startsWith('2026-12-01')), isTrue);
+      expect(rolled.any((a) => a.territory == 'BA2-01' && (a.validFrom ?? '').startsWith('2026-12-01')), isTrue);
     });
   });
 }

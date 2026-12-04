@@ -745,13 +745,19 @@ class SubmissionContact {
   });
 
   factory SubmissionContact.fromJson(Map<String, dynamic> json) {
+    final rawEmail = (json['email_address'] ?? json['contact_email'] ?? json['email'])?.toString().trim();
+    final legacyType = json['contact_type']?.toString().trim();
+    final resolvedEmail = (rawEmail != null && rawEmail.isNotEmpty)
+        ? rawEmail
+        : (legacyType != null && legacyType.contains('@') ? legacyType : null);
+    final rawPhone = (json['contact_number'] ?? json['contact_value'] ?? json['mobile_number'] ?? json['phone_number'])?.toString().trim();
     return SubmissionContact(
       preferred: json['preferred'] == 1 || json['preferred'] == true ||
           json['is_preferred'] == 1 || json['is_preferred'] == true ||
           json['is_primary'] == 1 || json['is_primary'] == true ||
           json['primary'] == 1 || json['primary'] == true,
-      contactNumber: json['contact_number'] ?? json['contact_value'] ?? json['mobile_number'] ?? json['phone_number'],
-      emailAddress: json['email_address'] ?? json['contact_type'] ?? json['email'],
+      contactNumber: (rawPhone != null && rawPhone.isNotEmpty) ? rawPhone : null,
+      emailAddress: resolvedEmail,
     );
   }
 

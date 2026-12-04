@@ -207,7 +207,7 @@ void main() {
 
       expect(approvedInst.isApproved, isTrue);
       expect(approvedInst.isPendingApproval, isFalse);
-      expect(approvedInst.approvalStatusNote, 'this institution is now approved');
+      expect(approvedInst.approvalStatusNote, isEmpty);
 
       final account = HcpAccount(
         name: 'HCP-ACC-00801',
@@ -215,7 +215,7 @@ void main() {
         accountName: 'COREnergy',
         workplaceId: 'INST-PROPOSE-002',
       );
-      expect(account.getEffectiveWorkplaceApprovalNote([approvedInst]), 'this institution is now approved');
+      expect(account.getEffectiveWorkplaceApprovalNote([approvedInst]), isEmpty);
     });
 
     test('2.4 Institution Rejected: Rejection propagates to HCP Account with Red Label & Reason', () {

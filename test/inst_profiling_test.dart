@@ -42,7 +42,7 @@ void main() {
     );
     expect(legacy.isApprovedForProfiling, isTrue);
     expect(legacy.isApproved, isTrue);
-    expect(legacy.approvalStatusNote, 'this institution is now approved');
+    expect(legacy.approvalStatusNote, isEmpty);
 
     // 3. Rejected institution cannot be profiled
     final rejected = Institution(
@@ -63,17 +63,17 @@ void main() {
 
     // 5. Verification notes
     expect(LocationResolver.getInstitutionApprovalStatusNote('INST-07990', [inst]), 'this institution is not yet approved');
-    expect(LocationResolver.getInstitutionApprovalStatusNote('INST-00001', [legacy]), 'this institution is now approved');
+    expect(LocationResolver.getInstitutionApprovalStatusNote('INST-00001', [legacy]), isEmpty);
 
-    // 6. Once approved by SFE, note changes to approved
+    // 6. Once approved by SFE, note hides cleanly
     final approvedInst = Institution.fromJson({
       ...json,
       'workflow_state': 'Approved',
       'docstatus': 1,
     });
     expect(approvedInst.isApproved, isTrue);
-    expect(approvedInst.approvalStatusNote, 'this institution is now approved');
-    expect(LocationResolver.getInstitutionApprovalStatusNote('INST-07990', [approvedInst]), 'this institution is now approved');
+    expect(approvedInst.approvalStatusNote, isEmpty);
+    expect(LocationResolver.getInstitutionApprovalStatusNote('INST-07990', [approvedInst]), isEmpty);
   });
 
   test('Test Predictive Directory Search & Duplicate Detection', () {
@@ -813,7 +813,7 @@ void main() {
       workplaceId: canonicalDohHospital.name,
     );
     expect(remappedDoctorAccount.workplaceId, equals('INST-DOH-PGH'));
-    expect(remappedDoctorAccount.getEffectiveWorkplaceApprovalNote([canonicalDohHospital]), 'this institution is now approved');
+    expect(remappedDoctorAccount.getEffectiveWorkplaceApprovalNote([canonicalDohHospital]), isEmpty);
 
     // Flawed proposal is archived/rejected, NOT recycled into masterlist
     final archivedRawInst = ritemedPendingInst.copyWith(
@@ -1114,10 +1114,10 @@ void main() {
       docstatus: 1,
     );
     expect(approvedCertifiedInst.isApproved, isTrue);
-    expect(approvedCertifiedInst.approvalStatusNote, 'this institution is now approved');
+    expect(approvedCertifiedInst.approvalStatusNote, isEmpty);
     expect(
       LocationResolver.getInstitutionApprovalStatusNote('INST-09999', [approvedCertifiedInst]),
-      'this institution is now approved',
+      isEmpty,
     );
   });
 

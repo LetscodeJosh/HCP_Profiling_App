@@ -1934,6 +1934,17 @@ class ApiService extends ChangeNotifier {
                           instMap[mk] = mv;
                         }
                       });
+                      // Preserve historical user-submitted marker even after SFE approval sets is_proposal: 0
+                      if (metaObj['is_proposal'] == 1 ||
+                          metaObj['is_proposal'] == true ||
+                          metaObj['is_proposal'] == '1' ||
+                          metaObj['is_medrep_submission'] == 1 ||
+                          metaObj['is_medrep_submission'] == true ||
+                          metaObj['is_medrep_submission'] == '1' ||
+                          metaObj['was_user_submitted'] == 1 ||
+                          metaObj['was_user_submitted'] == true) {
+                        instMap['was_user_submitted'] = 1;
+                      }
                       final metaWf = metaObj['workflow_state']?.toString() ?? '';
                       if (metaWf.isNotEmpty) {
                         instMap['workflow_state'] = metaWf;
@@ -2056,7 +2067,7 @@ class ApiService extends ChangeNotifier {
         if (matched.isApproved && !matched.isRejected) {
           _cachedHcpAccounts[i] = acc.copyWith(
             workplaceId: matched.institutionName.isNotEmpty ? matched.institutionName : acc.workplaceId,
-            workplaceApprovalNote: 'this institution is now approved',
+            workplaceApprovalNote: '',
             rejectedInstitutionTag: null,
             rejectionReason: null,
           );
@@ -2092,7 +2103,7 @@ class ApiService extends ChangeNotifier {
         if (matched.isApproved && !matched.isRejected) {
           _cachedDoctors[i] = doc.copyWith(
             institution: matched.institutionName.isNotEmpty ? matched.institutionName : doc.institution,
-            workplaceApprovalNote: 'this institution is now approved',
+            workplaceApprovalNote: '',
             rejectedInstitutionTag: null,
             rejectionReason: null,
           );
@@ -2442,6 +2453,7 @@ class ApiService extends ChangeNotifier {
             'docstatus': 0,
             'is_proposal': 1,
             'is_medrep_submission': 1,
+            'was_user_submitted': 1,
             'requires_dsm_approval': requiresDsmApproval ? 1 : 0,
             if (linkedDoctorName != null) 'linked_doctor_name': linkedDoctorName,
             'is_certified': isCertified ? 1 : 0,
@@ -2449,6 +2461,9 @@ class ApiService extends ChangeNotifier {
             'resubmission_count': 0,
             'owner': loggedInEmail ?? 'MedRep',
             'submitted_by': submittedBy,
+            if (loggedInEmail != null && loggedInEmail!.trim().isNotEmpty) 'submitted_by_email': loggedInEmail!.trim(),
+            if (selectedProgram.trim().isNotEmpty && selectedProgram.trim().toLowerCase() != 'all') 'program': selectedProgram.trim(),
+            if (getAssignedTerritoryCodesForCurrentUser().isNotEmpty) 'territory': getAssignedTerritoryCodesForCurrentUser().first,
             'submitted_at': now.toIso8601String(),
             'action': isCertified ? 'Initial Proposal (Certified)' : 'Initial Proposal',
             'user': submittedBy,
@@ -2996,7 +3011,7 @@ class ApiService extends ChangeNotifier {
 
         _cachedHcpAccounts[i] = acc.copyWith(
           workplaceId: (acc.workplaceId == name || acc.workplaceId == oldInstName) ? cleanWp : acc.workplaceId,
-          workplaceApprovalNote: autoApprove ? 'this institution is now approved' : acc.workplaceApprovalNote,
+          workplaceApprovalNote: autoApprove ? '' : acc.workplaceApprovalNote,
           workplaces: updatedWps,
         );
       }
@@ -4928,13 +4943,14 @@ class ApiService extends ChangeNotifier {
     final targetMonthStart = DateTime(now.year, now.month, 1);
     final targetValidFrom = HcpAccount.calculateMonthValidFrom(now);
 
-    // Group accounts by doctor ID and resolved program
+    // Group accounts by doctor ID, resolved program, and territory so distinct districts never collide
     final Map<String, List<HcpAccount>> byDocProg = {};
     for (final acc in rawAccounts) {
       final hcpId = (acc.hcp ?? '').trim().toLowerCase();
       if (hcpId.isEmpty) continue;
       final prog = LocationResolver.resolveProgramBranch(acc.accountOrProgram).toLowerCase();
-      final key = '$hcpId::$prog';
+      final terr = (acc.territory ?? '').trim().toLowerCase();
+      final key = '$hcpId::$prog::$terr';
       byDocProg.putIfAbsent(key, () => []).add(acc);
     }
 
@@ -4983,15 +4999,16 @@ class ApiService extends ChangeNotifier {
     return [...rawAccounts, ...rolledOverAccounts];
   }
 
-  /// Deduplicates HCP Accounts so each doctor under a program only has one canonical record
+  /// Deduplicates HCP Accounts per doctor, program, territory, and month so distinct districts never collapse each other
   List<HcpAccount> _deduplicateHcpAccounts(List<HcpAccount> accounts) {
     final Map<String, HcpAccount> canonicalMap = {};
     for (final acc in accounts) {
       final hcpId = (acc.hcp ?? '').trim().toLowerCase();
       if (hcpId.isEmpty) continue;
       final prog = LocationResolver.resolveProgramBranch(acc.accountOrProgram).toLowerCase();
+      final terr = (acc.territory ?? '').trim().toLowerCase();
       final mKey = acc.monthKey;
-      final key = '$hcpId::$prog::$mKey';
+      final key = '$hcpId::$prog::$terr::$mKey';
       if (!canonicalMap.containsKey(key)) {
         canonicalMap[key] = acc;
       } else {
@@ -5273,7 +5290,10 @@ class ApiService extends ChangeNotifier {
       final matched = accounts.where((a) {
         final matchesHcp = (a.hcp == hcpId || a.name == hcpId || (a.hcpName != null && a.hcpName!.toLowerCase() == hcpId.toLowerCase()));
         if (!matchesHcp) return false;
-        return LocationResolver.isSameProgram(a.accountOrProgram, effectiveProgram);
+        if (!LocationResolver.isSameProgram(a.accountOrProgram, effectiveProgram)) return false;
+        // Strictly scope to the current user's district/territory so BA1 never loads BA2's account
+        if (!isAdmin && !isSfe && !canCurrentUserAccessAccount(a)) return false;
+        return true;
       }).firstOrNull;
 
       if (matched != null) {
@@ -6922,22 +6942,38 @@ class ApiService extends ChangeNotifier {
       final validFrom = HcpAccount.calculateMonthValidFrom();
       final validTo = HcpAccount.calculateMonthValidTo();
 
-      // Check if HCP Account already exists for this doctor and program in the CURRENT active month
+      // Check if HCP Account already exists for this doctor, program, and territory in the CURRENT active month
+      final targetTerrUpper = territory.trim().toUpperCase();
       final searchUrl = Uri.parse(
-        '$baseUrl/api/resource/HCP%20Account?filters=[["hcp","=","$hcpId"]]&fields=["name","account_or_program","valid_from","valid_to"]&limit_page_length=50',
+        '$baseUrl/api/resource/HCP%20Account?filters=[["hcp","=","$hcpId"]]&fields=["name","account_or_program","territory","user_id","valid_from","valid_to"]&limit_page_length=100',
       );
       final searchResp = await http.get(searchUrl, headers: _headers);
       String? existingAccountName;
       String? fallbackAccountName;
       final List<dynamic> accountRecords = [];
+      bool isSameTerritoryScope(dynamic rec) {
+        final recTerrUpper = (rec['territory'] ?? '').toString().trim().toUpperCase();
+        if (targetTerrUpper.isEmpty) return true;
+        if (recTerrUpper == targetTerrUpper) return true;
+        // Only treat an unassigned/blank-territory legacy record as matching if owned by the same user
+        if (recTerrUpper.isEmpty) {
+          final recUid = (rec['user_id'] ?? '').toString().trim().toLowerCase();
+          final targetUid = (userId ?? loggedInEmail ?? '').trim().toLowerCase();
+          if (targetUid.isEmpty || recUid.isEmpty || recUid == targetUid) {
+            return true;
+          }
+        }
+        return false;
+      }
+
       if (searchResp.statusCode == 200) {
         final searchBody = jsonDecode(searchResp.body);
         accountRecords.addAll(searchBody['data'] ?? []);
         for (var d in accountRecords) {
           final aProg = (d['account_or_program'] ?? '').toString().trim();
           final vFrom = (d['valid_from'] ?? '').toString().trim();
-          // Strictly match existing account in the current month so historical months are never overwritten
-          if (LocationResolver.isSameProgram(aProg, cleanProgram)) {
+          // Strictly match existing account in the current month AND same territory so BA1 never overwrites BA2
+          if (LocationResolver.isSameProgram(aProg, cleanProgram) && isSameTerritoryScope(d)) {
             if (vFrom.startsWith(validFrom)) {
               existingAccountName = d['name'];
               break;
@@ -7105,12 +7141,12 @@ class ApiService extends ChangeNotifier {
           final lowerErr = firstErr.toLowerCase();
           AppLogger.d('ApiService', '[HCP ACCOUNT] Initial POST ${resp.statusCode}: $firstErr');
 
-          // 1. Duplicate fallback -> locate existing HCP Account for doctor+program and PUT instead
+          // 1. Duplicate fallback -> locate existing HCP Account for doctor+program+territory and PUT instead
           if (lowerErr.contains('duplicate') || lowerErr.contains('already exists') || lowerErr.contains('unique')) {
             String? dupName;
             for (final d in accountRecords) {
               final aProg = (d['account_or_program'] ?? '').toString().trim();
-              if (LocationResolver.isSameProgram(aProg, cleanProgram) && d['name'] != null) {
+              if (LocationResolver.isSameProgram(aProg, cleanProgram) && isSameTerritoryScope(d) && d['name'] != null) {
                 dupName = d['name'].toString();
                 break;
               }
@@ -7122,7 +7158,7 @@ class ApiService extends ChangeNotifier {
                   final list = (jsonDecode(dupCheckResp.body)['data'] ?? []) as List<dynamic>;
                   for (final d in list) {
                     final aProg = (d['account_or_program'] ?? '').toString().trim();
-                    if (LocationResolver.isSameProgram(aProg, cleanProgram) && d['name'] != null) {
+                    if (LocationResolver.isSameProgram(aProg, cleanProgram) && isSameTerritoryScope(d) && d['name'] != null) {
                       dupName = d['name'].toString();
                       break;
                     }
@@ -9154,12 +9190,18 @@ class ApiService extends ChangeNotifier {
       }
 
       // District code prefix match with mandatory hyphen (e.g. BA1 -> BA1-01..03, never AD1 -> AD0101)
-      final codePrefix = current.split(RegExp(r'[\s\-]+')).first.toUpperCase();
-      if (RegExp(r'^[A-Z]{2,4}\d+$').hasMatch(codePrefix)) {
-        for (final t in _territoryInfos) {
-          final tUpper = t.name.trim().toUpperCase();
-          if (tUpper == codePrefix || tUpper.startsWith('$codePrefix-')) {
-            enqueueKey(tUpper);
+      // Only expand prefix for group / descriptive district roots (never expand upward from a leaf like BA1-01)
+      final currentNode = byKey[current];
+      final bool isDescriptiveOrGroup = (currentNode?.isGroup ?? false) || current.contains(' ') || !current.contains('-');
+      if (isDescriptiveOrGroup) {
+        final codePrefix = current.split(RegExp(r'[\s\-]+')).first.toUpperCase();
+        if (RegExp(r'^[A-Z]{2,4}\d+$').hasMatch(codePrefix)) {
+          enqueueKey(codePrefix);
+          for (final t in _territoryInfos) {
+            final tUpper = t.name.trim().toUpperCase();
+            if (tUpper == codePrefix || tUpper.startsWith('$codePrefix-')) {
+              enqueueKey(tUpper);
+            }
           }
         }
       }
@@ -9299,6 +9341,121 @@ class ApiService extends ChangeNotifier {
     return matchesCurrentUserIdentity(email: acc.userId, salesPerson: acc.salesPerson);
   }
 
+  /// Canonical Approved Institutions list for the Institution Submission `Approved` card:
+  /// - Excludes all ~1,328 baseline ERPNext masterlist imports (those belong ONLY in the `All` card).
+  /// - Returns ONLY approved user-submitted institutions belonging to the current user / account / program.
+  List<Institution> getApprovedSubmittedInstitutionsForCurrentUser(List<Institution> allInstitutions) {
+    final userProg = selectedProgram.trim();
+    final bool hasScopedProg = userProg.isNotEmpty && userProg.toLowerCase() != 'all';
+    final managedTerrs = isManager && !isAdmin && !isSfe ? getManagedTerritoryCodes() : const <String>{};
+    final repTerrs = isMedRep ? getAssignedTerritoryCodesForCurrentUser() : const <String>{};
+
+    bool matchesProgramOrEmpty(String? instProg) {
+      final p = (instProg ?? '').trim();
+      if (!hasScopedProg || p.isEmpty) return true;
+      return LocationResolver.isSameProgram(p, userProg);
+    }
+
+    bool submittedByCurrentUser(Institution inst) {
+      if (matchesCurrentUserIdentity(
+        email: inst.submittedByEmail ?? inst.owner,
+        salesPerson: inst.submittedBy ?? inst.owner,
+      )) {
+        return true;
+      }
+      for (final entry in inst.auditTrail) {
+        final act = entry.action.trim().toLowerCase();
+        if (act.contains('proposal') || act.contains('resubmit') || act.contains('submit')) {
+          if (matchesCurrentUserIdentity(email: entry.user, salesPerson: entry.user)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    bool linkedToAccessibleSubmissionOrAccount(Institution inst) {
+      final instIdLower = inst.name.trim().toLowerCase();
+      final instNameLower = inst.institutionName.trim().toLowerCase();
+      if (instIdLower.isEmpty && instNameLower.isEmpty) return false;
+
+      bool matchesWp(String? rawWp) {
+        final wp = (rawWp ?? '').trim().toLowerCase();
+        if (wp.isEmpty) return false;
+        return (instIdLower.isNotEmpty && wp == instIdLower) ||
+            (instNameLower.isNotEmpty && wp == instNameLower);
+      }
+
+      for (final sub in _cachedSubmissions) {
+        if (hasScopedProg && !LocationResolver.isSameProgram(sub.accountOrProgram, userProg)) {
+          continue;
+        }
+        if (!canCurrentUserAccessSubmission(sub)) continue;
+        final hitsSub = sub.workplaces.any((w) => matchesWp(w.hcpWorkplace) || matchesWp(w.workplaceName));
+        if (hitsSub) return true;
+      }
+
+      for (final acc in _cachedHcpAccounts) {
+        if (hasScopedProg && !LocationResolver.isSameProgram(acc.accountOrProgram, userProg)) {
+          continue;
+        }
+        if (!canCurrentUserAccessAccount(acc)) continue;
+        if (matchesWp(acc.workplaceId) || acc.workplaces.any((w) => matchesWp(w.hcpWorkplace))) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    return allInstitutions.where((inst) {
+      // Strictly approved AND strictly user-submitted (never the 1,328 baseline masterlist)
+      if (!inst.isApproved || !inst.isUserSubmittedProposal) return false;
+
+      // Global Admin / SFE: see all approved user-submitted institutions (excluding baseline 1,328)
+      // If Admin/SFE explicitly holds a field branch/program, or submitted directly, honor that scope cleanly
+      if (isAdmin || isSfe) {
+        final branchLower = (employeeBranch ?? '').trim().toLowerCase();
+        final isGlobalBranch = branchLower.isEmpty ||
+            branchLower.contains('head office') ||
+            branchLower.contains('sfe') ||
+            branchLower.contains('it') ||
+            branchLower.contains('admin') ||
+            branchLower.contains('operations') ||
+            branchLower.contains('corporate');
+        if (isGlobalBranch) return true;
+        if (submittedByCurrentUser(inst)) return true;
+        return matchesProgramOrEmpty(inst.program);
+      }
+
+      // Direct submitter match (MedRep or DSM who proposed this institution)
+      if (submittedByCurrentUser(inst)) {
+        return true;
+      }
+
+      final instTerrUpper = (inst.territory ?? '').trim().toUpperCase();
+
+      if (isManager) {
+        // DSM / Coordinator / NSM / GM: approved submissions within their managed district & program
+        if (instTerrUpper.isNotEmpty && managedTerrs.isNotEmpty) {
+          return managedTerrs.contains(instTerrUpper) && matchesProgramOrEmpty(inst.program);
+        }
+        if ((inst.program ?? '').trim().isNotEmpty && hasScopedProg) {
+          return LocationResolver.isSameProgram(inst.program, userProg);
+        }
+        if (_matchesManagedSubordinateSalesPerson(inst.submittedBy ?? inst.owner, managedTerrs)) {
+          return true;
+        }
+        return linkedToAccessibleSubmissionOrAccount(inst);
+      }
+
+      // MedRep: strictly own approved submitted institutions (by submitter, assigned territory, or linked doctor/submission)
+      if (instTerrUpper.isNotEmpty && repTerrs.isNotEmpty) {
+        return repTerrs.contains(instTerrUpper) && matchesProgramOrEmpty(inst.program);
+      }
+      return linkedToAccessibleSubmissionOrAccount(inst);
+    }).toList();
+  }
+
   /// Pick first non-empty email identifier from a submission
   static String primarySubmissionEmail(HcpProfileSubmission sub) {
     for (final candidate in [sub.medrepEmail, sub.userId, sub.owner]) {
@@ -9337,7 +9494,9 @@ class ApiService extends ChangeNotifier {
     return matchesCurrentUserIdentity(email: bestEmail, salesPerson: sub.salesPerson);
   }
 
-  /// Dynamically resolve the accurate Territory Code and Territory Manager for a user and program
+  /// Dynamically resolve the accurate Territory Code and Territory Manager for a user and program.
+  /// Strictly respects DSM/DM group territories (e.g. BA1, BA2) and never transfers a user's
+  /// submission to another district (e.g. BA1 -> BA2).
   Future<ResolvedTerritory> resolveUserTerritory({
     String? userEmail,
     String? userName,
@@ -9352,16 +9511,19 @@ class ApiService extends ChangeNotifier {
       await fetchSalesPersons();
     }
 
+    final currentLoggedInEmail = (loggedInEmail ?? '').trim().toLowerCase();
     final effectiveEmail = (userEmail != null && userEmail.trim().isNotEmpty)
         ? userEmail.trim().toLowerCase()
-        : (loggedInEmail ?? '').toLowerCase();
+        : currentLoggedInEmail;
+    final bool isForCurrentUser = effectiveEmail.isEmpty || effectiveEmail == currentLoggedInEmail;
 
-    // Fetch Employee profile if we have an email but not full name
+    // Only default to logged-in user's name/employeeId when resolving for the logged-in user himself
+    // (prevents an approving Admin/SFE/DSM from overwriting a submitting user's territory!)
     String effectiveName = (userName != null && userName.trim().isNotEmpty)
         ? userName.trim()
-        : (loggedInFullName ?? '');
+        : (isForCurrentUser ? (loggedInFullName ?? '').trim() : '');
 
-    String empId = (employeeId ?? '').trim();
+    String empId = isForCurrentUser ? (employeeId ?? '').trim() : '';
     if (effectiveEmail.isNotEmpty && (effectiveName.isEmpty || empId.isEmpty)) {
       final empDoc = await fetchEmployeeDesignation(effectiveEmail);
       if (empDoc != null) {
@@ -9377,12 +9539,77 @@ class ApiService extends ChangeNotifier {
     final effectiveProgram = (program != null && program.trim().isNotEmpty)
         ? program.trim()
         : selectedProgram;
+    final effectiveNameLower = _stripParenthetical(effectiveName);
+    final effectiveNameTokens = _tokenizePersonName(effectiveNameLower);
 
-    // 0. Direct match via custom_user_id and custom_account_or_program on Territory
+    // Helper: match a code (like "BA1" or "BA1-01") against _territoryInfos (including DSM group nodes!)
+    TerritoryInfo? findTerritoryByCode(String code) {
+      final codeUpper = code.trim().toUpperCase();
+      if (codeUpper.isEmpty) return null;
+      for (final t in _territoryInfos) {
+        if (t.name.trim().toUpperCase() == codeUpper ||
+            t.territoryName.trim().toUpperCase() == codeUpper) {
+          return t;
+        }
+      }
+      // Match descriptive district name starting with "$codeUpper -" (e.g. "BA1 - SOUTH GMA/...")
+      for (final t in _territoryInfos) {
+        final tUpper = t.name.trim().toUpperCase();
+        if (tUpper.startsWith('$codeUpper ') || tUpper.startsWith('$codeUpper-')) {
+          if (t.isGroup || tUpper.startsWith('$codeUpper ')) {
+            return t;
+          }
+        }
+      }
+      return null;
+    }
+
+    // Helper: resolve a TerritoryInfo from a matched Sales Person record
+    ResolvedTerritory? resolveFromSalesPerson(Map<String, dynamic> sp) {
+      final spName = (sp['name'] ?? sp['sales_person_name'] ?? '').toString().trim();
+      if (spName.isEmpty) return null;
+      final extractedCode = _extractCodeFromSalesPersonName(spName);
+      if (extractedCode != null && extractedCode.isNotEmpty) {
+        final tInfo = findTerritoryByCode(extractedCode);
+        if (tInfo != null) {
+          return ResolvedTerritory(
+            territoryCode: tInfo.name,
+            territoryName: tInfo.territoryName,
+            territoryManager: tInfo.territoryManager.isNotEmpty ? tInfo.territoryManager : spName,
+          );
+        }
+        return ResolvedTerritory(
+          territoryCode: extractedCode,
+          territoryName: extractedCode,
+          territoryManager: spName,
+        );
+      }
+      // No parenthetical code on Sales Person (e.g. "Raymond Viray" or "Raymond Viray (DSM)") ->
+      // match Territory.territoryManager (non-group first, then group node like BA1)
+      final spClean = _stripParenthetical(spName);
+      final spTokens = _tokenizePersonName(spClean);
+      for (final includeGroups in [false, true]) {
+        for (final t in _territoryInfos) {
+          if (t.isGroup != includeGroups) continue;
+          if (_matchesPersonName(t.territoryManager, spClean, spTokens)) {
+            return ResolvedTerritory(
+              territoryCode: t.name,
+              territoryName: t.territoryName,
+              territoryManager: t.territoryManager.isNotEmpty ? t.territoryManager : spName,
+            );
+          }
+        }
+      }
+      return null;
+    }
+
+    // 0. Direct match via custom_user_id and custom_account_or_program on Territory (leaf OR DSM group)
     if (effectiveEmail.isNotEmpty) {
       final tByEmailAndProg = _territoryInfos.firstWhere(
         (t) => (t.customUserId ?? '').trim().toLowerCase() == effectiveEmail &&
-               (t.customAccountOrProgram != null && t.customAccountOrProgram!.trim().isNotEmpty && t.customAccountOrProgram!.trim().toLowerCase() == effectiveProgram.toLowerCase()),
+               (t.customAccountOrProgram != null &&
+                   t.customAccountOrProgram!.trim().isNotEmpty &&
+                   LocationResolver.isSameProgram(t.customAccountOrProgram, effectiveProgram)),
         orElse: () => _territoryInfos.firstWhere(
           (t) => (t.customUserId ?? '').trim().toLowerCase() == effectiveEmail,
           orElse: () => TerritoryInfo(name: '', territoryName: '', territoryManager: ''),
@@ -9404,89 +9631,116 @@ class ApiService extends ChangeNotifier {
         orElse: () => <String, dynamic>{},
       );
       if (spByEmp.isNotEmpty) {
-        final spName = (spByEmp['name'] ?? spByEmp['sales_person_name'] ?? '').toString().trim();
-        final match = RegExp(r'\(([^)]+)\)').firstMatch(spName);
-        if (match != null) {
-          final terrCode = match.group(1)!.trim();
-          final tInfo = _territoryInfos.firstWhere(
-            (t) => t.name.toLowerCase() == terrCode.toLowerCase(),
-            orElse: () => TerritoryInfo(name: terrCode, territoryName: terrCode, territoryManager: spName),
-          );
-          return ResolvedTerritory(
-            territoryCode: tInfo.name,
-            territoryName: tInfo.territoryName,
-            territoryManager: tInfo.territoryManager.isNotEmpty ? tInfo.territoryManager : spName,
-          );
-        }
+        final resolved = resolveFromSalesPerson(spByEmp);
+        if (resolved != null) return resolved;
       }
     }
 
-    // 2. Check Sales Person records by User Full Name
-    if (effectiveName.isNotEmpty) {
-      final nameLower = effectiveName.toLowerCase();
-      final nameTokens = nameLower.split(RegExp(r'[\s\-]+')).where((t) => t.length >= 3).toList();
-
+    // 2. Check Sales Person records and Territory.territoryManager by User Full Name
+    if (effectiveNameLower.isNotEmpty) {
       for (final sp in _salesPersons) {
         final spName = (sp['name'] ?? sp['sales_person_name'] ?? '').toString().trim();
-        final spLower = spName.toLowerCase();
-
-        bool isMatch = false;
-        if (spLower.contains(nameLower) || nameLower.contains(spLower)) {
-          isMatch = true;
-        } else if (nameTokens.isNotEmpty && nameTokens.where((tok) => spLower.contains(tok)).length >= 2) {
-          isMatch = true;
+        final spDisplay = (sp['sales_person_name'] ?? sp['name'] ?? '').toString().trim();
+        if (_matchesPersonName(spDisplay, effectiveNameLower, effectiveNameTokens) ||
+            _matchesPersonName(spName, effectiveNameLower, effectiveNameTokens)) {
+          final resolved = resolveFromSalesPerson(sp);
+          if (resolved != null) return resolved;
         }
+      }
 
-        if (isMatch) {
-          final match = RegExp(r'\(([^)]+)\)').firstMatch(spName);
-          if (match != null) {
-            final terrCode = match.group(1)!.trim();
-            final tInfo = _territoryInfos.firstWhere(
-              (t) => t.name.toLowerCase() == terrCode.toLowerCase(),
-              orElse: () => TerritoryInfo(name: terrCode, territoryName: terrCode, territoryManager: spName),
-            );
+      // Check Territory records where territory_manager matches effectiveName:
+      // Prefer non-group leaf first (MedRep), then group district root (DSM/DM like BA1, BA2)
+      for (final includeGroups in [false, true]) {
+        for (final t in _territoryInfos) {
+          if (t.isGroup != includeGroups) continue;
+          if (_matchesPersonName(t.territoryManager, effectiveNameLower, effectiveNameTokens)) {
             return ResolvedTerritory(
-              territoryCode: tInfo.name,
-              territoryName: tInfo.territoryName,
-              territoryManager: tInfo.territoryManager.isNotEmpty ? tInfo.territoryManager : spName,
+              territoryCode: t.name,
+              territoryName: t.territoryName,
+              territoryManager: t.territoryManager.isNotEmpty ? t.territoryManager : effectiveName,
             );
           }
         }
       }
+    }
 
-      // Check Territory records where territory_manager matches effectiveName
+    // 2.5 DSM / District Root Scope Resolution (ensures DSMs like BA1 rbviray NEVER fall into BA2)
+    final Set<String> allowedUserScope = (isForCurrentUser && !isAdmin && !isSfe)
+        ? getAssignedTerritoryCodesForCurrentUser()
+        : const <String>{};
+
+    if (isForCurrentUser && isManager && !isAdmin && !isSfe && allowedUserScope.isNotEmpty) {
+      // Pick the DSM's own district root node from _territoryInfos (group node preferred)
+      TerritoryInfo? matchedRoot;
       for (final t in _territoryInfos) {
-        if (t.isGroup) continue;
-        final tmLower = t.territoryManager.toLowerCase();
-        if (tmLower.contains(nameLower) || (nameTokens.isNotEmpty && nameTokens.where((tok) => tmLower.contains(tok)).length >= 2)) {
-          return ResolvedTerritory(
-            territoryCode: t.name,
-            territoryName: t.territoryName,
-            territoryManager: t.territoryManager,
-          );
+        if (t.isGroup && allowedUserScope.contains(t.name.trim().toUpperCase())) {
+          matchedRoot = t;
+          break;
         }
+      }
+      matchedRoot ??= _territoryInfos.firstWhere(
+        (t) => allowedUserScope.contains(t.name.trim().toUpperCase()),
+        orElse: () => TerritoryInfo(name: '', territoryName: '', territoryManager: ''),
+      );
+      if (matchedRoot.name.isNotEmpty) {
+        return ResolvedTerritory(
+          territoryCode: matchedRoot.name,
+          territoryName: matchedRoot.territoryName,
+          territoryManager: effectiveName.isNotEmpty
+              ? effectiveName
+              : (matchedRoot.territoryManager.isNotEmpty ? matchedRoot.territoryManager : matchedRoot.name),
+        );
+      }
+      final fallbackDistrict = allowedUserScope.first;
+      return ResolvedTerritory(
+        territoryCode: fallbackDistrict,
+        territoryName: fallbackDistrict,
+        territoryManager: effectiveName.isNotEmpty ? effectiveName : fallbackDistrict,
+      );
+    }
+
+    // 2.6 Known DSM email fallback (even when approving another DSM's submission offline)
+    if (effectiveEmail.isNotEmpty) {
+      const dsmEmailRoots = <String, String>{
+        'rbviray@profinsights.biz': 'BA1',
+        'mscarisma@profinsights.biz': 'BA2',
+        'cmrinon@profinsights.biz': 'BA3',
+        'rlbanasihan@profinsights.biz': 'AD1',
+        'admendoza@profinsights.biz': 'AD2',
+        'syucaran@profinsights.biz': 'AD0105',
+      };
+      final mappedCode = dsmEmailRoots[effectiveEmail];
+      if (mappedCode != null) {
+        final tInfo = findTerritoryByCode(mappedCode);
+        return ResolvedTerritory(
+          territoryCode: tInfo?.name ?? mappedCode,
+          territoryName: tInfo?.territoryName ?? mappedCode,
+          territoryManager: effectiveName.isNotEmpty
+              ? effectiveName
+              : (tInfo != null && tInfo.territoryManager.isNotEmpty ? tInfo.territoryManager : mappedCode),
+        );
       }
     }
 
-    // 3. Check existing territory from submission/account
+    // 3. Check existing territory from submission/account (INCLUDING valid DSM group territories like BA1)
     if (currentTerritory != null && currentTerritory.trim().isNotEmpty) {
       final cCode = currentTerritory.trim();
+      final cCodeUpper = cCode.toUpperCase();
       final pLower = effectiveProgram.toLowerCase();
       final isAbbottProg = pLower.contains('abbott');
 
       // Detect if currentTerritory was a stale default bug (AD0110 on any non-Abbott program)
-      bool isStaleDefault = false;
-      if (cCode.toUpperCase() == 'AD0110' && !isAbbottProg) {
-        isStaleDefault = true;
-      }
+      // or outside the current user's district/territory scope
+      final bool isStaleDefault = (cCodeUpper == 'AD0110' && !isAbbottProg) ||
+          cCodeUpper == 'ALL TERRITORIES';
+      final bool violatesUserScope = allowedUserScope.isNotEmpty && !allowedUserScope.contains(cCodeUpper);
 
-      if (!isStaleDefault) {
-        final matched = _territoryInfos.firstWhere(
-          (t) => t.name.toLowerCase() == cCode.toLowerCase() && !t.isGroup,
-          orElse: () => TerritoryInfo(name: '', territoryName: '', territoryManager: ''),
-        );
-        if (matched.name.isNotEmpty) {
-          final mgr = (currentSalesPerson != null && currentSalesPerson.trim().isNotEmpty && currentSalesPerson.trim() != 'Jorge Mengorio')
+      if (!isStaleDefault && !violatesUserScope) {
+        final matched = findTerritoryByCode(cCode);
+        if (matched != null && matched.name.isNotEmpty) {
+          final mgr = (currentSalesPerson != null &&
+                  currentSalesPerson.trim().isNotEmpty &&
+                  currentSalesPerson.trim() != 'Jorge Mengorio')
               ? currentSalesPerson.trim()
               : (matched.territoryManager.isNotEmpty ? matched.territoryManager : effectiveName);
           return ResolvedTerritory(
@@ -9495,11 +9749,39 @@ class ApiService extends ChangeNotifier {
             territoryManager: mgr.isNotEmpty ? mgr : effectiveName,
           );
         }
+        // Preserve explicit non-stale currentTerritory if _territoryInfos wasn't fully loaded
+        return ResolvedTerritory(
+          territoryCode: cCode,
+          territoryName: cCode,
+          territoryManager: (currentSalesPerson != null && currentSalesPerson.trim().isNotEmpty)
+              ? currentSalesPerson.trim()
+              : effectiveName,
+        );
       }
     }
 
-    // 4. Fallback by Program Branch
+    // 4. Fallback by Program Branch — strictly bounded by allowedUserScope so BA1 can NEVER fall into BA2!
     final progLeaves = getLeafTerritoriesForProgram(effectiveProgram);
+    if (allowedUserScope.isNotEmpty) {
+      final scopedLeaves = progLeaves.where((t) => allowedUserScope.contains(t.name.trim().toUpperCase())).toList();
+      if (scopedLeaves.isNotEmpty) {
+        final firstScoped = scopedLeaves.first;
+        return ResolvedTerritory(
+          territoryCode: firstScoped.name,
+          territoryName: firstScoped.territoryName,
+          territoryManager: effectiveName.isNotEmpty
+              ? effectiveName
+              : (firstScoped.territoryManager.isNotEmpty ? firstScoped.territoryManager : firstScoped.name),
+        );
+      }
+      final fallbackCode = allowedUserScope.first;
+      return ResolvedTerritory(
+        territoryCode: fallbackCode,
+        territoryName: fallbackCode,
+        territoryManager: effectiveName.isNotEmpty ? effectiveName : fallbackCode,
+      );
+    }
+
     if (progLeaves.isNotEmpty) {
       final firstLeaf = progLeaves.first;
       final mgr = firstLeaf.territoryManager.isNotEmpty
@@ -9514,9 +9796,7 @@ class ApiService extends ChangeNotifier {
 
     // Ultimate fallback (dynamic non-group territory)
     final nonGroup = _territoryInfos.where((t) => !t.isGroup && t.name.isNotEmpty && t.name.toLowerCase() != 'all territories').toList();
-    final defaultLeaf = (progLeaves.isNotEmpty)
-        ? progLeaves.first
-        : (nonGroup.isNotEmpty ? nonGroup.first : null);
+    final defaultLeaf = nonGroup.isNotEmpty ? nonGroup.first : null;
 
     final isAbbott = effectiveProgram.toLowerCase().contains('abbott');
     final fallbackCode = defaultLeaf?.name ?? (isAbbott ? 'AD0110' : 'TERR-01');

@@ -1,0 +1,18 @@
+{
+  "version": "v.1.0.4",
+  "versionName": "1.0.4",
+  "buildNumber": 5,
+  "releaseDate": "2026-12-04",
+  "environment": "staging",
+  "branch": "staging",
+  "apk": "HCP_Profiling_V.1.0.4.apk",
+  "aab": "../PlayStore_Release_v.1.0.4/pims-hcpnexus-rel-1.0.4.aab",
+  "highlights": [
+    "Fixed DSM district submission routing so BA1 and BA2 submissions stay strictly inside their own district HCP Account and Submissions",
+    "Fixed Step 2 Main Specialty & Sub-Specialty filtering (no sub-specialty leak past Midwifery, no duplicate Midwifery, no unrelated sub-specialties)",
+    "Replaced Step 2 Contact Info Type/Email dropdown with a validated doctor Email Address text field",
+    "Hid 'this institution is now approved' text on already-approved workplaces in Complete View (shown only when Draft/Pending as 'this institution is not yet approved')",
+    "Consolidated Step 1 Exit controls to retain only the bottom-center 'Doctor Declines — Exit Profiling' button",
+    "Scoped Institution Submission Approved card strictly to approved user/account/program submissions while keeping the 1,328+ masterlist only in the All card"
+  ]
+}

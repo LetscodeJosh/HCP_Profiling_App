@@ -181,13 +181,14 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
     return LocationResolver.isSameProgram(acc.accountOrProgram, progFilter);
   }
 
-  /// Deduplication key ensuring each doctor appears only once per program/account
+  /// Deduplication key ensuring each doctor appears once per program and territory (never collapsing distinct districts)
   String _getDoctorDeduplicationKey(HcpAccount acc) {
     final docId = (acc.hcp != null && acc.hcp!.trim().isNotEmpty)
         ? acc.hcp!.trim().toLowerCase()
         : _getDoctorFullName(acc).trim().toLowerCase();
     final prog = acc.accountOrProgram.trim().toLowerCase();
-    return '$docId::$prog';
+    final terr = (acc.territory ?? '').trim().toLowerCase();
+    return '$docId::$prog::$terr';
   }
 
   // --- DATA RETENTION & COPYING HELPERS (Retain previous month doctor info) ---
@@ -1158,7 +1159,9 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                 ],
                               ),
                             ),
-                            if (primaryWpKey.trim().isNotEmpty || isNoteRejected) ...[
+                            if (!isNoteApproved &&
+                                approvalDisplay.message.trim().isNotEmpty &&
+                                (primaryWpKey.trim().isNotEmpty || isNoteRejected)) ...[
                               const SizedBox(height: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),

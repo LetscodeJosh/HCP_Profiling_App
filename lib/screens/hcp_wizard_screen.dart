@@ -506,18 +506,16 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             isPref = (i == 0);
           }
 
+          final rawPhone = (contact.contactNumber ?? '').trim();
+          final rawEmail = (contact.emailAddress ?? '').trim();
+          if (rawPhone.isEmpty && rawEmail.isEmpty) continue;
+
           _contacts.add(SubmissionContact(
             preferred: isPref,
-            contactNumber: contact.contactValue.isNotEmpty ? contact.contactValue : '123435',
-            emailAddress: contact.contactType,
+            contactNumber: rawPhone.isNotEmpty ? rawPhone : null,
+            emailAddress: rawEmail.isNotEmpty ? rawEmail : null,
           ));
         }
-      } else {
-        _contacts.add(SubmissionContact(
-          preferred: true,
-          contactNumber: '123435',
-          emailAddress: '',
-        ));
       }
     });
   }
@@ -1536,14 +1534,22 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     try {
       final actualSubmissionTime = DateTime.now();
 
-      // Automatically ensure accurate territory and territory manager are detected and set
-      if (_selectedTerritory.isEmpty || _territoryManagerController.text.trim().isEmpty) {
+      // Automatically ensure accurate territory and territory manager are detected and strictly inside user's district/territory
+      final allowedTerrs = (!apiService.isAdmin && !apiService.isSfe)
+          ? apiService.getAssignedTerritoryCodesForCurrentUser()
+          : const <String>{};
+      final bool terrOutsideScope = !widget.isResubmission &&
+          allowedTerrs.isNotEmpty &&
+          _selectedTerritory.trim().isNotEmpty &&
+          !allowedTerrs.contains(_selectedTerritory.trim().toUpperCase());
+
+      if (_selectedTerritory.isEmpty || _territoryManagerController.text.trim().isEmpty || terrOutsideScope) {
         try {
           final resTerr = await apiService.resolveUserTerritory(program: _selectedProgram);
-          if (_selectedTerritory.isEmpty) {
+          if (_selectedTerritory.isEmpty || terrOutsideScope) {
             _selectedTerritory = resTerr.territoryCode;
           }
-          if (_territoryManagerController.text.trim().isEmpty) {
+          if (_territoryManagerController.text.trim().isEmpty || terrOutsideScope) {
             _territoryManagerController.text = resTerr.territoryManager;
           }
         } catch (_) {}
@@ -1758,8 +1764,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     String? currentSelectedName,
     List<Specialization>? customList,
     String title = 'Select Specialization',
+    String emptyMessage = 'No specializations found',
   }) async {
-    final list = customList ?? _specializations;
+    final list = customList ?? LocationResolver.filterMainSpecialties(_specializations);
     final searchCtrl = TextEditingController();
     List<Specialization> filtered = List.from(list);
 
@@ -1853,14 +1860,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   const Divider(height: 1),
                   Flexible(
                     child: filtered.isEmpty
-                        ? const Padding(
-                            padding: EdgeInsets.all(24),
+                        ? Padding(
+                            padding: const EdgeInsets.all(24),
                             child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(Icons.search_off_rounded, size: 40, color: Color(0xFF94A3B8)),
-                                SizedBox(height: 8),
-                                Text('No specializations found', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w500)),
+                                const Icon(Icons.search_off_rounded, size: 40, color: Color(0xFF94A3B8)),
+                                const SizedBox(height: 8),
+                                Text(emptyMessage, textAlign: TextAlign.center, style: const TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w500)),
                               ],
                             ),
                           )
@@ -2189,16 +2196,18 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                   children: [
                                     if (locStr.isNotEmpty)
                                       Text(locStr, style: const TextStyle(color: Color(0xFF64748B), fontSize: 11)),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      statusNote,
-                                      style: TextStyle(
-                                        color: isApproved ? const Color(0xFF059669) : const Color(0xFFD97706),
-                                        fontSize: 10,
-                                        fontStyle: FontStyle.italic,
-                                        fontWeight: FontWeight.w500,
+                                    if (!isApproved && statusNote.trim().isNotEmpty) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        statusNote,
+                                        style: const TextStyle(
+                                          color: Color(0xFFD97706),
+                                          fontSize: 10,
+                                          fontStyle: FontStyle.italic,
+                                          fontWeight: FontWeight.w500,
+                                        ),
                                       ),
-                                    ),
+                                    ],
                                   ],
                                 ),
                                 trailing: isSelected
@@ -2238,7 +2247,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   }
 
   void _showAddSpecialtySelector() {
-    String? selectedSpec = _specializations.isNotEmpty ? _specializations.first.name : null;
+    final mainSpecialties = LocationResolver.filterMainSpecialties(_specializations);
+    String? selectedSpec = mainSpecialties.isNotEmpty ? mainSpecialties.first.name : null;
     String? selectedSubSpec;
     bool isPreferred = _selectedSpecialties.isEmpty;
 
@@ -2246,24 +2256,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) {
-          final currentSpecObj = _specializations.firstWhere(
-            (s) => s.name == selectedSpec,
-            orElse: () => _specializations.isNotEmpty ? _specializations.first : Specialization(name: '', specialty: '', specialtyGroup: ''),
-          );
+          final currentSpecObj = LocationResolver.findSpecializationByIdOrTitle(mainSpecialties, selectedSpec) ??
+              LocationResolver.findSpecializationByIdOrTitle(_specializations, selectedSpec) ??
+              (mainSpecialties.isNotEmpty ? mainSpecialties.first : Specialization(name: '', specialty: '', specialtyGroup: ''));
+          final subSpecs = LocationResolver.filterSubSpecialties(_specializations, currentSpecObj);
           final currentSubSpecObj = selectedSubSpec != null
-              ? _specializations.firstWhere(
-                  (s) => s.name == selectedSubSpec,
-                  orElse: () => Specialization(name: selectedSubSpec!, specialty: selectedSubSpec!, specialtyGroup: ''),
-                )
+              ? (LocationResolver.findSpecializationByIdOrTitle(subSpecs, selectedSubSpec) ??
+                  LocationResolver.findSpecializationByIdOrTitle(_specializations, selectedSubSpec))
               : null;
-
-          final subSpecs = _specializations.where((s) =>
-              (s.parentSpecialization != null &&
-                  (s.parentSpecialization == selectedSpec ||
-                   s.parentSpecialization == currentSpecObj.specialty ||
-                   s.parentSpecialization == currentSpecObj.name)) ||
-              (s.specialtyGroup.isNotEmpty && s.specialtyGroup == currentSpecObj.specialty)
-          ).toList();
 
           return AlertDialog(
             backgroundColor: Colors.white,
@@ -2281,6 +2281,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       final picked = await _showSpecializationSearchDialog(
                         context: context,
                         currentSelectedName: selectedSpec,
+                        customList: mainSpecialties,
+                        title: 'Select Main Specialty',
                       );
                       if (picked != null) {
                         setDlgState(() {
@@ -2324,8 +2326,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       final picked = await _showSpecializationSearchDialog(
                         context: context,
                         currentSelectedName: selectedSubSpec,
-                        customList: subSpecs.isNotEmpty ? subSpecs : _specializations.where((s) => !s.isGroup).toList(),
+                        customList: subSpecs,
                         title: 'Select Sub-Specialty',
+                        emptyMessage: currentSpecObj.specialty.isNotEmpty
+                            ? 'No sub-specialties for ${currentSpecObj.specialty}'
+                            : 'No sub-specialties available',
                       );
                       if (picked != null) {
                         setDlgState(() {
@@ -2347,7 +2352,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              currentSubSpecObj?.specialty ?? 'None (Tap to search sub-specialty)',
+                              currentSubSpecObj?.specialty ??
+                                  (subSpecs.isEmpty ? 'No sub-specialties available' : 'None (Tap to search sub-specialty)'),
                               style: TextStyle(
                                 color: currentSubSpecObj != null ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
                                 fontSize: 13,
@@ -2628,6 +2634,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   void _showAddContactSelector() {
     String phone = '';
     String email = '';
+    String? emailError;
     bool isPreferred = _contacts.isEmpty;
 
     showDialog(
@@ -2642,6 +2649,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextFormField(
+                  keyboardType: TextInputType.phone,
                   style: const TextStyle(color: Color(0xFF0F172A)),
                   decoration: const InputDecoration(
                     labelText: 'Mobile/Phone Number',
@@ -2651,13 +2659,22 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   onChanged: (val) => phone = val,
                 ),
                 TextFormField(
+                  keyboardType: TextInputType.emailAddress,
                   style: const TextStyle(color: Color(0xFF0F172A)),
-                  decoration: const InputDecoration(
-                    labelText: 'Email Address / Type',
-                    labelStyle: TextStyle(color: Color(0xFF64748B)),
-                    enabledBorder: UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFFCBD5E1))),
+                  decoration: InputDecoration(
+                    labelText: 'Email Address',
+                    hintText: 'e.g. doctor@clinic.com',
+                    hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                    labelStyle: const TextStyle(color: Color(0xFF64748B)),
+                    errorText: emailError,
+                    enabledBorder: const UnderlineInputBorder(borderSide: BorderSide(color: Color(0xFFCBD5E1))),
                   ),
-                  onChanged: (val) => email = val,
+                  onChanged: (val) {
+                    email = val;
+                    if (emailError != null) {
+                      setDlgState(() => emailError = null);
+                    }
+                  },
                 ),
                 const SizedBox(height: 12),
                 CheckboxListTile(
@@ -2680,7 +2697,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             ElevatedButton(
               style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0066FF)),
               onPressed: () {
-                if (phone.isNotEmpty || email.isNotEmpty) {
+                final trimmedPhone = phone.trim();
+                final trimmedEmail = email.trim();
+                if (trimmedEmail.isNotEmpty && !ApiService.isValidEmailAddress(trimmedEmail)) {
+                  setDlgState(() => emailError = 'Please enter a valid email address');
+                  return;
+                }
+                if (trimmedPhone.isNotEmpty || trimmedEmail.isNotEmpty) {
                   setState(() {
                     final shouldBePref = isPreferred || _contacts.isEmpty;
                     if (shouldBePref) {
@@ -2695,8 +2718,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                     }
                     _contacts.add(SubmissionContact(
                       preferred: shouldBePref,
-                      contactNumber: phone.isNotEmpty ? phone : null,
-                      emailAddress: email.isNotEmpty ? email : null,
+                      contactNumber: trimmedPhone.isNotEmpty ? trimmedPhone : null,
+                      emailAddress: trimmedEmail.isNotEmpty ? trimmedEmail : null,
                     ));
                   });
                   Navigator.pop(ctx);
@@ -2712,32 +2735,26 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
   void _showEditSpecialtyDialog(int index) {
     final s = _selectedSpecialties[index];
-    String? selSpec = s.hcpSpecialty;
-    String? selSub = s.subSpecialty;
+    final mainSpecialties = LocationResolver.filterMainSpecialties(_specializations);
+    final initialSpec = LocationResolver.findSpecializationByIdOrTitle(mainSpecialties, s.hcpSpecialty) ??
+        LocationResolver.findSpecializationByIdOrTitle(_specializations, s.hcpSpecialty);
+    final initialSub = LocationResolver.findSpecializationByIdOrTitle(_specializations, s.subSpecialty);
+    String? selSpec = initialSpec?.name ?? s.hcpSpecialty;
+    String? selSub = initialSub?.name ?? ((s.subSpecialty != null && s.subSpecialty!.trim().isNotEmpty) ? s.subSpecialty : null);
     bool isPreferred = s.preferred;
 
     showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setDlgState) {
-          final currentSpecObj = _specializations.firstWhere(
-            (sp) => sp.name == selSpec,
-            orElse: () => _specializations.isNotEmpty ? _specializations.first : Specialization(name: '', specialty: '', specialtyGroup: ''),
-          );
+          final currentSpecObj = LocationResolver.findSpecializationByIdOrTitle(mainSpecialties, selSpec) ??
+              LocationResolver.findSpecializationByIdOrTitle(_specializations, selSpec) ??
+              (mainSpecialties.isNotEmpty ? mainSpecialties.first : Specialization(name: '', specialty: '', specialtyGroup: ''));
+          final subSpecs = LocationResolver.filterSubSpecialties(_specializations, currentSpecObj);
           final currentSubSpecObj = selSub != null
-              ? _specializations.firstWhere(
-                  (sp) => sp.name == selSub,
-                  orElse: () => Specialization(name: selSub!, specialty: selSub!, specialtyGroup: ''),
-                )
+              ? (LocationResolver.findSpecializationByIdOrTitle(subSpecs, selSub) ??
+                  LocationResolver.findSpecializationByIdOrTitle(_specializations, selSub))
               : null;
-
-          final subSpecs = _specializations.where((sp) =>
-              (sp.parentSpecialization != null &&
-                  (sp.parentSpecialization == selSpec ||
-                   sp.parentSpecialization == currentSpecObj.specialty ||
-                   sp.parentSpecialization == currentSpecObj.name)) ||
-              (sp.specialtyGroup.isNotEmpty && sp.specialtyGroup == currentSpecObj.specialty)
-          ).toList();
 
           return AlertDialog(
             backgroundColor: Colors.white,
@@ -2755,6 +2772,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       final picked = await _showSpecializationSearchDialog(
                         context: context,
                         currentSelectedName: selSpec,
+                        customList: mainSpecialties,
+                        title: 'Select Main Specialty',
                       );
                       if (picked != null) {
                         setDlgState(() {
@@ -2798,8 +2817,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       final picked = await _showSpecializationSearchDialog(
                         context: context,
                         currentSelectedName: selSub,
-                        customList: subSpecs.isNotEmpty ? subSpecs : _specializations.where((sp) => !sp.isGroup).toList(),
+                        customList: subSpecs,
                         title: 'Select Sub-Specialty',
+                        emptyMessage: currentSpecObj.specialty.isNotEmpty
+                            ? 'No sub-specialties for ${currentSpecObj.specialty}'
+                            : 'No sub-specialties available',
                       );
                       if (picked != null) {
                         setDlgState(() {
@@ -2821,7 +2843,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              currentSubSpecObj?.specialty ?? 'None (Tap to search sub-specialty)',
+                              currentSubSpecObj?.specialty ??
+                                  (subSpecs.isEmpty ? 'No sub-specialties available' : 'None (Tap to search sub-specialty)'),
                               style: TextStyle(
                                 color: currentSubSpecObj != null ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
                                 fontSize: 13,
@@ -3110,7 +3133,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   void _showEditContactDialog(int index) {
     final c = _contacts[index];
     final numCtrl = TextEditingController(text: c.contactNumber ?? '');
-    String contactType = c.emailAddress ?? 'Mobile';
+    final rawInitialEmail = (c.emailAddress ?? '').trim();
+    const legacyTypes = {'mobile', 'phone', 'email'};
+    final emailCtrl = TextEditingController(
+      text: legacyTypes.contains(rawInitialEmail.toLowerCase()) ? '' : rawInitialEmail,
+    );
+    String? emailError;
     bool isPreferred = c.preferred;
 
     showDialog(
@@ -3127,29 +3155,33 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 children: [
                   TextFormField(
                     controller: numCtrl,
+                    keyboardType: TextInputType.phone,
                     style: const TextStyle(color: Color(0xFF0F172A)),
                     decoration: const InputDecoration(
-                      labelText: 'Contact Value / Phone Number',
+                      labelText: 'Mobile/Phone Number',
                       labelStyle: TextStyle(color: Color(0xFF64748B)),
                       enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFFCBD5E1))),
                     ),
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: contactType,
-                    dropdownColor: Colors.white,
+                  TextFormField(
+                    controller: emailCtrl,
+                    keyboardType: TextInputType.emailAddress,
                     style: const TextStyle(color: Color(0xFF0F172A)),
-                    decoration: const InputDecoration(
-                      labelText: 'Type / Email',
-                      labelStyle: TextStyle(color: Color(0xFF64748B)),
-                      enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: Color(0xFFCBD5E1))),
+                    decoration: InputDecoration(
+                      labelText: 'Email Address',
+                      hintText: 'e.g. doctor@clinic.com',
+                      hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                      labelStyle: const TextStyle(color: Color(0xFF64748B)),
+                      errorText: emailError,
+                      enabledBorder: const OutlineInputBorder(borderSide: BorderSide(color: Color(0xFFCBD5E1))),
+                      focusedBorder: const OutlineInputBorder(borderSide: BorderSide(color: Color(0xFF0066FF), width: 1.5)),
                     ),
-                    items: const [
-                      DropdownMenuItem(value: 'Mobile', child: Text('Mobile')),
-                      DropdownMenuItem(value: 'Phone', child: Text('Phone')),
-                      DropdownMenuItem(value: 'Email', child: Text('Email')),
-                    ],
-                    onChanged: (val) => setDlgState(() => contactType = val!),
+                    onChanged: (_) {
+                      if (emailError != null) {
+                        setDlgState(() => emailError = null);
+                      }
+                    },
                   ),
                   const SizedBox(height: 12),
                   CheckboxListTile(
@@ -3172,7 +3204,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               ElevatedButton(
                 style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0066FF)),
                 onPressed: () {
-                  if (numCtrl.text.isNotEmpty) {
+                  final trimmedPhone = numCtrl.text.trim();
+                  final trimmedEmail = emailCtrl.text.trim();
+                  if (trimmedEmail.isNotEmpty && !ApiService.isValidEmailAddress(trimmedEmail)) {
+                    setDlgState(() => emailError = 'Please enter a valid email address');
+                    return;
+                  }
+                  if (trimmedPhone.isNotEmpty || trimmedEmail.isNotEmpty) {
                     setState(() {
                       if (isPreferred) {
                         for (int i = 0; i < _contacts.length; i++) {
@@ -3188,12 +3226,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       }
                       _contacts[index] = SubmissionContact(
                         preferred: isPreferred,
-                        contactNumber: numCtrl.text.trim(),
-                        emailAddress: contactType,
+                        contactNumber: trimmedPhone.isNotEmpty ? trimmedPhone : null,
+                        emailAddress: trimmedEmail.isNotEmpty ? trimmedEmail : null,
                       );
                     });
+                    Navigator.pop(ctx);
                   }
-                  Navigator.pop(ctx);
                 },
                 child: const Text('Save', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
               ),
@@ -3430,45 +3468,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         backgroundColor: const Color(0xFF0B192C),
         foregroundColor: Colors.white,
         elevation: 0,
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12, top: 8, bottom: 8),
-            child: Tooltip(
-              message: 'Doctor declined profiling — Exit form',
-              child: Material(
-                color: const Color(0xFFEF4444).withOpacity(0.18),
-                borderRadius: BorderRadius.circular(8),
-                child: InkWell(
-                  key: const Key('wizard_appbar_exit_btn'),
-                  onTap: _onDoctorRejectsProfiling,
-                  borderRadius: BorderRadius.circular(8),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: const Color(0xFFFCA5A5).withOpacity(0.5)),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.exit_to_app_rounded, size: 15, color: Color(0xFFFECACA)),
-                        SizedBox(width: 5),
-                        Text(
-                          'Exit',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
       ),
       body: _isLoading
           ? const Center(
@@ -5576,37 +5575,38 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                         ),
                                       ],
                                     ),
-                                    Padding(
-                                      padding: const EdgeInsets.only(left: 24, top: 4),
-                                      child: Row(
-                                        children: [
-                                          Icon(
-                                            isRejectedInst
-                                                ? Icons.cancel_rounded
-                                                : (isApprovedInst ? Icons.check_circle_rounded : Icons.hourglass_top_rounded),
-                                            size: 11,
-                                            color: isRejectedInst
-                                                ? const Color(0xFFDC2626)
-                                                : (isApprovedInst ? const Color(0xFF059669) : const Color(0xFFD97706)),
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Expanded(
-                                            child: Text(
-                                              isRejectedInst ? matchedInst.rejectionDisplayLabel : statusNote,
-                                              style: TextStyle(
-                                                color: isRejectedInst
-                                                    ? const Color(0xFFDC2626)
-                                                    : (isApprovedInst ? const Color(0xFF059669) : const Color(0xFFD97706)),
-                                                fontSize: 10.5,
-                                                fontStyle: FontStyle.italic,
-                                                fontWeight: isRejectedInst ? FontWeight.bold : FontWeight.w500,
-                                              ),
-                                              overflow: TextOverflow.ellipsis,
+                                    if (isRejectedInst || (!isApprovedInst && statusNote.trim().isNotEmpty))
+                                      Padding(
+                                        padding: const EdgeInsets.only(left: 24, top: 4),
+                                        child: Row(
+                                          children: [
+                                            Icon(
+                                              isRejectedInst
+                                                  ? Icons.cancel_rounded
+                                                  : Icons.hourglass_top_rounded,
+                                              size: 11,
+                                              color: isRejectedInst
+                                                  ? const Color(0xFFDC2626)
+                                                  : const Color(0xFFD97706),
                                             ),
-                                          ),
-                                        ],
+                                            const SizedBox(width: 4),
+                                            Expanded(
+                                              child: Text(
+                                                isRejectedInst ? matchedInst.rejectionDisplayLabel : statusNote,
+                                                style: TextStyle(
+                                                  color: isRejectedInst
+                                                      ? const Color(0xFFDC2626)
+                                                      : const Color(0xFFD97706),
+                                                  fontSize: 10.5,
+                                                  fontStyle: FontStyle.italic,
+                                                  fontWeight: isRejectedInst ? FontWeight.bold : FontWeight.w500,
+                                                ),
+                                                overflow: TextOverflow.ellipsis,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
                                       ),
-                                    ),
                                   ],
                                 ),
                               ),
@@ -5768,7 +5768,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                       ),
                                     ),
                                     const SizedBox(width: 6),
-                                    Text(c.emailAddress ?? '', style: const TextStyle(color: Color(0xFF64748B), fontSize: 12)),
+                                    Flexible(
+                                      child: Text(
+                                        c.emailAddress ?? '',
+                                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
                                     const SizedBox(width: 6),
                                     GestureDetector(
                                       onTap: () => _showEditContactDialog(idx),
@@ -6690,22 +6696,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               child: const Text('Previous', style: TextStyle(color: Color(0xFF64748B), fontWeight: FontWeight.w600)),
             )
           else
-            OutlinedButton.icon(
-              key: const Key('wizard_bottom_decline_exit_btn'),
-              style: OutlinedButton.styleFrom(
-                backgroundColor: const Color(0xFFFEF2F2),
-                foregroundColor: const Color(0xFFDC2626),
-                side: const BorderSide(color: Color(0xFFFCA5A5)),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              icon: const Icon(Icons.exit_to_app_rounded, size: 16),
-              label: const Text(
-                'Decline & Exit',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
-              ),
-              onPressed: _onDoctorRejectsProfiling,
-            ),
+            const SizedBox.shrink(),
           if (isLast) ...[
             Builder(
               builder: (ctx) {

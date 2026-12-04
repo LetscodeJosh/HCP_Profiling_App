@@ -711,39 +711,41 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                                             ],
                                           ],
                                         ),
-                                        const SizedBox(height: 5),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                          decoration: BoxDecoration(
-                                            color: wpStatusColor.withOpacity(0.12),
-                                            borderRadius: BorderRadius.circular(5),
-                                            border: Border.all(color: wpStatusColor.withOpacity(0.5), width: 0.7),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                isItemRejected
-                                                    ? Icons.cancel_rounded
-                                                    : (isItemApproved ? Icons.check_circle_rounded : Icons.hourglass_top_rounded),
-                                                size: 12,
-                                                color: wpStatusTextColor,
-                                              ),
-                                              const SizedBox(width: 5),
-                                              Flexible(
-                                                child: Text(
-                                                  wpDisplay.message,
-                                                  style: TextStyle(
-                                                    color: wpStatusTextColor,
-                                                    fontSize: 10.5,
-                                                    fontWeight: FontWeight.w600,
-                                                    fontStyle: FontStyle.italic,
+                                        if (!isItemApproved && wpDisplay.message.trim().isNotEmpty) ...[
+                                          const SizedBox(height: 5),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                            decoration: BoxDecoration(
+                                              color: wpStatusColor.withOpacity(0.12),
+                                              borderRadius: BorderRadius.circular(5),
+                                              border: Border.all(color: wpStatusColor.withOpacity(0.5), width: 0.7),
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  isItemRejected
+                                                      ? Icons.cancel_rounded
+                                                      : Icons.hourglass_top_rounded,
+                                                  size: 12,
+                                                  color: wpStatusTextColor,
+                                                ),
+                                                const SizedBox(width: 5),
+                                                Flexible(
+                                                  child: Text(
+                                                    wpDisplay.message,
+                                                    style: TextStyle(
+                                                      color: wpStatusTextColor,
+                                                      fontSize: 10.5,
+                                                      fontWeight: FontWeight.w600,
+                                                      fontStyle: FontStyle.italic,
+                                                    ),
                                                   ),
                                                 ),
-                                              ),
-                                            ],
+                                              ],
+                                            ),
                                           ),
-                                        ),
+                                        ],
                                       ],
                                     ),
                                   );

@@ -119,6 +119,11 @@ class Institution {
   final bool isCertified; // Certified accurate and active for coverage by MedRep
   final String? certificationNote; // Formal certification note recorded for ERPNext XLSX export
   final List<InstitutionAuditLogEntry> auditTrail; // Read-only history of submissions & reviews
+  final String? submittedBy; // Human-readable submitter name or email
+  final String? submittedByEmail; // Canonical submitter email
+  final String? program; // Program / Account under which the proposal was submitted
+  final String? territory; // Territory / District code of submitter
+  final bool wasUserSubmitted; // Persists true across approval even after is_proposal flips to 0
 
   Institution({
     required this.name,
@@ -151,6 +156,11 @@ class Institution {
     this.isCertified = false,
     this.certificationNote,
     this.auditTrail = const [],
+    this.submittedBy,
+    this.submittedByEmail,
+    this.program,
+    this.territory,
+    this.wasUserSubmitted = false,
   });
 
   String? get region => regionName;
@@ -222,6 +232,28 @@ class Institution {
     return state == 'approved' || (docstatus == 1 && !isRejected);
   }
 
+  /// True strictly for user-submitted / proposed institutions (NOT the ~1,328 baseline
+  /// ERPNext masterlist imports owned by Administrator / Guest with no proposal history).
+  bool get isUserSubmittedProposal {
+    if (wasUserSubmitted || isCustom || isCertified || isResubmission || requiresDsmApproval) {
+      return true;
+    }
+    if (linkedDoctorName != null && linkedDoctorName!.trim().isNotEmpty) {
+      return true;
+    }
+    if (auditTrail.isNotEmpty) {
+      return true;
+    }
+    const systemOwners = {'', 'administrator', 'guest', 'system', 'medrep', 'user'};
+    final ownerNorm = (owner ?? '').trim().toLowerCase();
+    final subEmailNorm = (submittedByEmail ?? '').trim().toLowerCase();
+    final subByNorm = (submittedBy ?? '').trim().toLowerCase();
+    if (!systemOwners.contains(ownerNorm) && ownerNorm.contains('@')) return true;
+    if (!systemOwners.contains(subEmailNorm) && subEmailNorm.contains('@')) return true;
+    if (!systemOwners.contains(subByNorm) && subByNorm.isNotEmpty) return true;
+    return false;
+  }
+
   /// Whether this institution can be used by the MedRep for doctor profiling & coverage.
   /// Newly added institutions awaiting SFE approval (Pending Approval) and existing Draft masterlist facilities CAN be used.
   /// Only explicitly rejected facilities are prohibited until modified and resubmitted.
@@ -261,12 +293,12 @@ class Institution {
 
   /// Dynamic note per ERPNext HCP Account standard:
   /// - Rejected: "[REJECTED INSTITUTION: <Reason>]" or "[REJECTED INSTITUTION]"
-  /// - Pending / Unapproved: "this institution is not yet approved"
+  /// - Pending / Draft / Unapproved: "this institution is not yet approved"
   /// - Certified Pending: "this institution is not yet approved (Certified accurate and active for coverage)"
-  /// - Approved: "this institution is now approved"
+  /// - Approved: "" (hidden — no banner shown once already approved)
   String get approvalStatusNote {
     if (isRejected) return rejectionDisplayLabel;
-    if (isApproved) return 'this institution is now approved';
+    if (isApproved) return '';
     if (isCertified || (certificationNote != null && certificationNote!.trim().isNotEmpty)) {
       return 'this institution is not yet approved (Certified accurate and active for coverage)';
     }
@@ -304,6 +336,11 @@ class Institution {
     bool? isCertified,
     String? certificationNote,
     List<InstitutionAuditLogEntry>? auditTrail,
+    String? submittedBy,
+    String? submittedByEmail,
+    String? program,
+    String? territory,
+    bool? wasUserSubmitted,
   }) {
     return Institution(
       name: name ?? this.name,
@@ -336,6 +373,11 @@ class Institution {
       isCertified: isCertified ?? this.isCertified,
       certificationNote: certificationNote ?? this.certificationNote,
       auditTrail: auditTrail ?? this.auditTrail,
+      submittedBy: submittedBy ?? this.submittedBy,
+      submittedByEmail: submittedByEmail ?? this.submittedByEmail,
+      program: program ?? this.program,
+      territory: territory ?? this.territory,
+      wasUserSubmitted: wasUserSubmitted ?? this.wasUserSubmitted,
     );
   }
 
@@ -383,13 +425,25 @@ class Institution {
             : rawWf;
 
     final String rawSubmittedBy = (json['submitted_by'] ?? '').toString().trim();
+    final String rawSubmittedByEmail = (json['submitted_by_email'] ?? '').toString().trim();
     final String rawOwner = (json['owner'] ?? '').toString().trim();
-    final String? resolvedOwner = (rawSubmittedBy.isNotEmpty &&
+    final String? resolvedOwner = (rawSubmittedByEmail.isNotEmpty &&
             (rawOwner.isEmpty ||
                 rawOwner.toLowerCase() == 'administrator' ||
                 rawOwner.toLowerCase() == 'guest'))
-        ? rawSubmittedBy
-        : (rawOwner.isNotEmpty ? rawOwner : null);
+        ? rawSubmittedByEmail
+        : (rawSubmittedBy.isNotEmpty &&
+                (rawOwner.isEmpty ||
+                    rawOwner.toLowerCase() == 'administrator' ||
+                    rawOwner.toLowerCase() == 'guest'))
+            ? rawSubmittedBy
+            : (rawOwner.isNotEmpty ? rawOwner : null);
+    final String? rawProgram = (json['program'] ?? json['account_or_program'] ?? json['custom_account_or_program'])?.toString().trim();
+    final String? rawTerritory = (json['territory'] ?? json['custom_territory'])?.toString().trim();
+    final bool wasSubmittedFlag = json['was_user_submitted'] == 1 ||
+        json['was_user_submitted'] == true ||
+        json['was_user_submitted'] == '1' ||
+        isPropFlag;
 
     return Institution(
       name: json['name'] ?? '',
@@ -422,6 +476,11 @@ class Institution {
       isCertified: json['is_certified'] == 1 || json['is_certified'] == true || json['is_certified'] == '1' || (json['certification_note'] != null && json['certification_note'].toString().trim().isNotEmpty),
       certificationNote: (json['certification_note'] ?? json['remarks'] ?? json['custom_remarks'] ?? json['certification_remarks'])?.toString(),
       auditTrail: parsedAuditTrail,
+      submittedBy: rawSubmittedBy.isNotEmpty ? rawSubmittedBy : null,
+      submittedByEmail: rawSubmittedByEmail.isNotEmpty ? rawSubmittedByEmail : null,
+      program: (rawProgram != null && rawProgram.isNotEmpty) ? rawProgram : null,
+      territory: (rawTerritory != null && rawTerritory.isNotEmpty) ? rawTerritory : null,
+      wasUserSubmitted: wasSubmittedFlag,
     );
   }
 
@@ -454,6 +513,11 @@ class Institution {
       if (isCertified) 'is_certified': 1,
       if (certificationNote != null) 'certification_note': certificationNote,
       if (auditTrail.isNotEmpty) 'audit_trail': auditTrail.map((e) => e.toJson()).toList(),
+      if (submittedBy != null) 'submitted_by': submittedBy,
+      if (submittedByEmail != null) 'submitted_by_email': submittedByEmail,
+      if (program != null) 'program': program,
+      if (territory != null) 'territory': territory,
+      if (wasUserSubmitted) 'was_user_submitted': 1,
     };
   }
 }
@@ -474,12 +538,13 @@ class Specialization {
   });
 
   factory Specialization.fromJson(Map<String, dynamic> json) {
+    final rawParent = json['parent_specialization']?.toString().trim();
     return Specialization(
-      name: json['name'] ?? '',
-      specialty: json['specialty'] ?? '',
-      specialtyGroup: json['specialty_group'] ?? '',
-      parentSpecialization: json['parent_specialization'],
-      isGroup: json['is_group'] == 1 || json['is_group'] == true,
+      name: (json['name'] ?? '').toString().trim(),
+      specialty: (json['specialty'] ?? '').toString().trim(),
+      specialtyGroup: (json['specialty_group'] ?? '').toString().trim(),
+      parentSpecialization: (rawParent != null && rawParent.isNotEmpty) ? rawParent : null,
+      isGroup: json['is_group'] == 1 || json['is_group'] == true || json['is_group'] == '1',
     );
   }
 
@@ -2203,6 +2268,82 @@ class LocationResolver {
     return trimmed;
   }
 
+  /// Filter ERPNext Specialization records down to top-level Main Specialties ONLY.
+  /// Excludes child sub-specialties (any row with a real parent_specialization),
+  /// excludes ERPNext tree root placeholders ("All Specializations"), and deduplicates
+  /// by normalized specialty title (preferring isGroup == true when duplicates exist).
+  static List<Specialization> filterMainSpecialties(List<Specialization> all) {
+    final Map<String, Specialization> byTitle = {};
+    final List<String> order = [];
+    for (final s in all) {
+      final titleNorm = s.specialty.trim().toLowerCase();
+      final nameNorm = s.name.trim().toLowerCase();
+      if (titleNorm.isEmpty || titleNorm == 'all specializations' || nameNorm == 'all specializations') {
+        continue;
+      }
+      final parentNorm = (s.parentSpecialization ?? '').trim().toLowerCase();
+      final hasRealParent = parentNorm.isNotEmpty &&
+          parentNorm != 'all specializations' &&
+          parentNorm != nameNorm;
+      if (hasRealParent) {
+        continue;
+      }
+      if (!byTitle.containsKey(titleNorm)) {
+        byTitle[titleNorm] = s;
+        order.add(titleNorm);
+      } else if (s.isGroup && !byTitle[titleNorm]!.isGroup) {
+        byTitle[titleNorm] = s;
+      }
+    }
+    return order.map((k) => byTitle[k]!).toList();
+  }
+
+  /// Filter ERPNext Specialization records down to direct child Sub-Specialties of [mainSpec].
+  /// Strictly matches parent_specialization against [mainSpec.name] or [mainSpec.specialty],
+  /// excludes [mainSpec] itself, deduplicates by normalized specialty title, and NEVER
+  /// falls back to unrelated sub-specialties from other specialties.
+  static List<Specialization> filterSubSpecialties(List<Specialization> all, Specialization? mainSpec) {
+    if (mainSpec == null) return [];
+    final mainNameNorm = mainSpec.name.trim().toLowerCase();
+    final mainTitleNorm = mainSpec.specialty.trim().toLowerCase();
+    if (mainNameNorm.isEmpty && mainTitleNorm.isEmpty) return [];
+
+    final Set<String> seenTitles = {};
+    final List<Specialization> result = [];
+    for (final s in all) {
+      final sNameNorm = s.name.trim().toLowerCase();
+      final sTitleNorm = s.specialty.trim().toLowerCase();
+      if (sTitleNorm.isEmpty) continue;
+      // Never return the selected main specialty itself
+      if (mainNameNorm.isNotEmpty && sNameNorm == mainNameNorm) continue;
+
+      final parentNorm = (s.parentSpecialization ?? '').trim().toLowerCase();
+      if (parentNorm.isEmpty) continue;
+
+      final matchesParent = (mainNameNorm.isNotEmpty && parentNorm == mainNameNorm) ||
+          (mainTitleNorm.isNotEmpty && parentNorm == mainTitleNorm);
+      if (!matchesParent) continue;
+
+      if (seenTitles.add(sTitleNorm)) {
+        result.add(s);
+      }
+    }
+    return result;
+  }
+
+  /// Match a stored specialization value (either SPEC-XXXXX ID or display title) cleanly.
+  static Specialization? findSpecializationByIdOrTitle(List<Specialization> all, String? value) {
+    final norm = (value ?? '').trim().toLowerCase();
+    if (norm.isEmpty) return null;
+    for (final s in all) {
+      if (s.name.trim().toLowerCase() == norm) return s;
+    }
+    for (final s in all) {
+      if (s.specialty.trim().toLowerCase() == norm) return s;
+    }
+    return null;
+  }
+
   /// Resolve an Institution title (e.g. "UP-Philippine General Hospital") to its ERPNext Link ID (e.g. "INST-00006")
   static String resolveInstitutionId(String? raw, [List<Institution>? dynamicInsts]) {
     if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
@@ -2375,7 +2516,7 @@ class LocationResolver {
         if (matched.isApproved) {
           return const InstitutionApprovalDisplay(
             status: InstitutionApprovalStatus.approved,
-            message: 'this institution is approved',
+            message: '',
           );
         }
         final hasStatusMeta = (matched.workflowState != null && matched.workflowState!.trim().isNotEmpty) ||
@@ -2400,7 +2541,7 @@ class LocationResolver {
       if (isApprovedInstitution(trimmed, dynamicInsts)) {
         return const InstitutionApprovalDisplay(
           status: InstitutionApprovalStatus.approved,
-          message: 'this institution is approved',
+          message: '',
         );
       }
     }
@@ -2416,6 +2557,14 @@ class LocationResolver {
       );
     }
 
+    final noteLower = cleanNote.toLowerCase();
+    if (noteLower.contains('approved') && !noteLower.contains('not yet approved') && !noteLower.contains('unapproved')) {
+      return const InstitutionApprovalDisplay(
+        status: InstitutionApprovalStatus.approved,
+        message: '',
+      );
+    }
+
     return const InstitutionApprovalDisplay(
       status: InstitutionApprovalStatus.unapproved,
       message: 'this institution is not yet approved',
@@ -2424,8 +2573,8 @@ class LocationResolver {
 
   /// Exact note required for HCP Account:
   /// - "[REJECTED INSTITUTION: <Reason>]" (Red)
-  /// - "this institution is not yet approved"
-  /// - "this institution is now approved"
+  /// - "this institution is not yet approved" (Orange — Draft / Pending only)
+  /// - "" (Hidden when already approved)
   static String getInstitutionApprovalStatusNote(String? raw, [List<Institution>? dynamicInsts]) {
     if (isRejectedInstitution(raw, dynamicInsts)) {
       if (dynamicInsts != null && dynamicInsts.isNotEmpty && raw != null) {
@@ -2442,7 +2591,7 @@ class LocationResolver {
     }
     final isApproved = isApprovedInstitution(raw, dynamicInsts);
     if (isApproved) {
-      return 'this institution is now approved';
+      return '';
     }
 
     if (dynamicInsts != null && dynamicInsts.isNotEmpty && raw != null) {
