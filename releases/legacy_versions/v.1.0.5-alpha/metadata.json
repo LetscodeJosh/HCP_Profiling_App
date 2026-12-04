@@ -7,8 +7,8 @@
   "branch": "staging",
   "binariesDeferred": true,
   "highlights": [
-    "Scoped Institution Submission All card strictly to Step 2 / user-submitted institution proposals (removing the redundant ~1,328+ baseline masterlist, which remains in Institution Directory)",
-    "Aligned Pending Approval, Pending DSM Approval, Approved, and Rejected counts and lists consistently with scoped user/district submissions",
-    "Closed DSM cross-district fallback leak and preserved Step 2 submission markers across offline, online, resubmission, normalization, and search_link reload paths"
+    "Scoped Institution Submission All and Approved tabs strictly to Step 2 / user-submitted institutions per MedRep and district (excluding all baseline and admin-imported masterlist entries)",
+    "Added visible Submitted by and Territory/District badges on every Institution Submission card for immediate visual confirmation",
+    "Hardened approval metadata retention (was_user_submitted, submitter, territory, program), DSM space-separated district matching (BA1 PHSS / BA1 - ...), and MedRep foreign-submitter isolation"
   ]
 }

@@ -245,10 +245,24 @@ class Institution {
       return true;
     }
     const systemOwners = {'', 'administrator', 'guest', 'system', 'medrep', 'user'};
+    // Admin emails that bulk-import baseline masterlist institutions (legitimate Step 2 proposals
+    // submitted by Admins still pass above via wasUserSubmitted/isCustom/isCertified/auditTrail/submittedBy)
+    const systemAdminImportEmails = {
+      'lesantos@pims-marketing.com',
+      'jptan@profinsights.biz',
+      'crpineda@pims-marketing.com',
+      'bsbenitez@profinsights.biz',
+      'dahuinda@profinsights.biz',
+      'ammiole@profinsights.biz',
+    };
     final ownerNorm = (owner ?? '').trim().toLowerCase();
     final subEmailNorm = (submittedByEmail ?? '').trim().toLowerCase();
     final subByNorm = (submittedBy ?? '').trim().toLowerCase();
-    if (!systemOwners.contains(ownerNorm) && ownerNorm.contains('@')) return true;
+    if (!systemOwners.contains(ownerNorm) &&
+        !systemAdminImportEmails.contains(ownerNorm) &&
+        ownerNorm.contains('@')) {
+      return true;
+    }
     if (!systemOwners.contains(subEmailNorm) && subEmailNorm.contains('@')) return true;
     if (!systemOwners.contains(subByNorm) && subByNorm.isNotEmpty) return true;
     return false;

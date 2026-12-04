@@ -6,11 +6,11 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ---
 
 ## [v.1.0.5-alpha] - 2026-12-04
-### Staging Enhancement Build (`versionName: 1.0.5`, `versionCode: 6`) — Institution Submission `All` Card Scoped to Step 2 Submissions Only
-- **Institution Submission `All` Card Scoping (`InstitutionApprovalsScreen`, `ApiService`)**:
-  - Added `ApiService.getSubmittedInstitutionsForCurrentUser()` so the **`All`** card (along with `Pending Approval`, `Pending DSM Approval`, `Approved`, and `Rejected` tabs) displays strictly Step 2 / user-submitted institution proposals scoped per role (MedRep's own submissions, DSM's managed district subtree, Admin/SFE global submission queue) — never the ~1,328+ baseline masterlist imports, which remain exclusively in **Institution Directory**.
-  - Hardened DSM district scoping when `territory` is absent on an institution submission (added subordinate email check via `TerritoryInfo.customUserId` and removed unconditional program-wide fallback when `managedTerrs` is populated).
-  - Preserved Step 2 proposal metadata (`wasUserSubmitted`, `isCustom`, `submittedBy`, `submittedByEmail`, `program`, `territory`) across `createInstitutionRequest()`, `resubmitInstitutionRequest()`, `normalizeInstitution()`, and `fetchInstitutions()` `search_link` fallback.
+### Staging Enhancement Build (`versionName: 1.0.5`, `versionCode: 6`) — Institution Submission `All` & `Approved` Tabs Scoped Strictly to Step 2 Submissions with Visible Submitter/District Tags
+- **Institution Submission `All` & `Approved` Tab Scoping (`InstitutionApprovalsScreen`, `ApiService`, `Institution`)**:
+  - Added `ApiService.getSubmittedInstitutionsForCurrentUser()` so the **`All`** tab and **`Approved`** tab (plus `Pending Approval`, `Pending DSM Approval`, and `Rejected`) display strictly Step 2 / user-submitted institution proposals scoped per role (MedRep's own submissions, DSM's managed district subtree, Admin/SFE global submission queue) — never the ~1,328+ baseline or admin-imported masterlist records, which remain exclusively in **Institution Directory**.
+  - Added visible `Submitted by:` and Territory/District badge metadata on every Institution Submission card so MedReps and DSMs can immediately verify ownership and district scope across **`All`** and **`Approved`** tabs.
+  - Hardened approval metadata retention (`approveInstitution` / `dsmApproveInstitution` preserving `was_user_submitted: 1`, submitter, territory, and program), DSM space-separated district matching (`BA1 PHSS`, `BA1 - SOUTH GMA/...`), and MedRep foreign-submitter isolation.
   - Note: `.apk` and `.aab` binary generation deferred for this alpha build per request.
 
 ---

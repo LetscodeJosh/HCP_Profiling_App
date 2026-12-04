@@ -1671,6 +1671,69 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
               ],
             ),
 
+            // Submitter & Territory / District metadata (visible across All, Pending, Approved, Rejected cards)
+            Builder(
+              builder: (_) {
+                const genericSubmitters = {'', 'administrator', 'guest', 'system', 'medrep', 'user'};
+                final subBy = (inst.submittedBy ?? '').trim();
+                final subEmail = (inst.submittedByEmail ?? '').trim();
+                final rawOwner = (inst.owner ?? '').trim();
+                final submitterLabel = subBy.isNotEmpty && !genericSubmitters.contains(subBy.toLowerCase())
+                    ? subBy
+                    : (subEmail.isNotEmpty && !genericSubmitters.contains(subEmail.toLowerCase())
+                        ? subEmail
+                        : (rawOwner.isNotEmpty && !genericSubmitters.contains(rawOwner.toLowerCase())
+                            ? rawOwner
+                            : ''));
+                final terrLabel = (inst.territory ?? '').trim();
+                if (submitterLabel.isEmpty && terrLabel.isEmpty) {
+                  return const SizedBox.shrink();
+                }
+                return Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (submitterLabel.isNotEmpty)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Icons.person_outline_rounded, size: 13, color: Color(0xFF475569)),
+                            const SizedBox(width: 4),
+                            Text(
+                              'Submitted by: $submitterLabel',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                            ),
+                          ],
+                        ),
+                      if (terrLabel.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFEEF2FF),
+                            borderRadius: BorderRadius.circular(5),
+                            border: Border.all(color: const Color(0xFFC7D2FE)),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(Icons.map_outlined, size: 11, color: Color(0xFF4338CA)),
+                              const SizedBox(width: 3),
+                              Text(
+                                terrLabel,
+                                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.bold, color: Color(0xFF3730A3)),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                );
+              },
+            ),
+
             // Facility Classification & Resubmission tags
             if ((inst.ownership != null && inst.ownership!.isNotEmpty) ||
                 (inst.institutionType != null && inst.institutionType!.isNotEmpty) ||

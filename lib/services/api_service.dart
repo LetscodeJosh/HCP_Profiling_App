@@ -3183,6 +3183,14 @@ class ApiService extends ChangeNotifier {
           ? 'Validated by SFE and routed to DSM for regional approval'
           : 'Institution validated and approved by SFE';
 
+      final existingSubBy = (existing?.submittedBy ?? '').trim();
+      final existingOwnerClean = (existing?.owner ?? '').trim();
+      final existingSubEmail = (existing?.submittedByEmail ?? '').trim().isNotEmpty
+          ? existing!.submittedByEmail!.trim()
+          : (existingOwnerClean.contains('@') ? existingOwnerClean : '');
+      final existingProg = (existing?.program ?? '').trim();
+      final existingTerr = (existing?.territory ?? '').trim();
+
       final commentPosted = await _postInstitutionMetaComment(
         institutionId: name,
         humanText: '[SFE Governance — $actionLabel] ${existing?.institutionName ?? name} ($targetWorkflowState) by $user',
@@ -3192,6 +3200,11 @@ class ApiService extends ChangeNotifier {
           'docstatus': targetDocstatus,
           'is_proposal': 0,
           'is_medrep_submission': 0,
+          'was_user_submitted': 1,
+          if (existingSubBy.isNotEmpty) 'submitted_by': existingSubBy,
+          if (existingSubEmail.isNotEmpty) 'submitted_by_email': existingSubEmail,
+          if (existingProg.isNotEmpty) 'program': existingProg,
+          if (existingTerr.isNotEmpty) 'territory': existingTerr,
           'rejection_reason': '',
           'approved_by': user,
           'approved_at': now.toIso8601String(),
@@ -3230,6 +3243,7 @@ class ApiService extends ChangeNotifier {
             auditTrail: updatedAudit,
             activeEditingLock: null,
             editingUser: null,
+            wasUserSubmitted: true,
           );
           _reconcileInstitutionStateAcrossCaches(_cachedInstitutions);
           await _writeToCache(
@@ -3309,6 +3323,14 @@ class ApiService extends ChangeNotifier {
 
       final now = DateTime.now();
       final user = loggedInFullName ?? loggedInEmail ?? 'DSM';
+      final existingSubBy = (existing?.submittedBy ?? '').trim();
+      final existingOwnerClean = (existing?.owner ?? '').trim();
+      final existingSubEmail = (existing?.submittedByEmail ?? '').trim().isNotEmpty
+          ? existing!.submittedByEmail!.trim()
+          : (existingOwnerClean.contains('@') ? existingOwnerClean : '');
+      final existingProg = (existing?.program ?? '').trim();
+      final existingTerr = (existing?.territory ?? '').trim();
+
       final commentPosted = await _postInstitutionMetaComment(
         institutionId: name,
         humanText: '[DSM Governance — Approved] ${existing?.institutionName ?? name} endorsed and approved by $user',
@@ -3318,6 +3340,11 @@ class ApiService extends ChangeNotifier {
           'docstatus': targetDocstatus,
           'is_proposal': 0,
           'is_medrep_submission': 0,
+          'was_user_submitted': 1,
+          if (existingSubBy.isNotEmpty) 'submitted_by': existingSubBy,
+          if (existingSubEmail.isNotEmpty) 'submitted_by_email': existingSubEmail,
+          if (existingProg.isNotEmpty) 'program': existingProg,
+          if (existingTerr.isNotEmpty) 'territory': existingTerr,
           'rejection_reason': '',
           'approved_by': user,
           'approved_at': now.toIso8601String(),
@@ -3356,6 +3383,7 @@ class ApiService extends ChangeNotifier {
             auditTrail: updatedAudit,
             activeEditingLock: null,
             editingUser: null,
+            wasUserSubmitted: true,
           );
           _reconcileInstitutionStateAcrossCaches(_cachedInstitutions);
           await _writeToCache(
@@ -9263,7 +9291,9 @@ class ApiService extends ChangeNotifier {
           enqueueKey(codePrefix);
           for (final t in _territoryInfos) {
             final tUpper = t.name.trim().toUpperCase();
-            if (tUpper == codePrefix || tUpper.startsWith('$codePrefix-')) {
+            if (tUpper == codePrefix ||
+                tUpper.startsWith('$codePrefix-') ||
+                tUpper.startsWith('$codePrefix ')) {
               enqueueKey(tUpper);
             }
           }
@@ -9539,9 +9569,21 @@ class ApiService extends ChangeNotifier {
         return linkedToAccessibleSubmissionOrAccount(inst);
       }
 
-      // MedRep: strictly own submitted institutions (by submitter, assigned territory, or linked doctor/submission)
+      // MedRep: strictly own submitted institutions (by submitter, assigned territory, or unattributed linked submission)
       if (instTerrUpper.isNotEmpty && repTerrs.isNotEmpty) {
         return repTerrs.contains(instTerrUpper) && matchesProgramOrEmpty(inst.program);
+      }
+      // Do not pull in another MedRep's explicit submission simply because a doctor references the same workplace
+      const genericOwners = {'', 'administrator', 'guest', 'system', 'medrep', 'user'};
+      final explicitEmail = (inst.submittedByEmail ?? '').trim().toLowerCase();
+      final explicitOwner = (inst.owner ?? '').trim().toLowerCase();
+      final explicitName = (inst.submittedBy ?? '').trim().toLowerCase();
+      final hasExplicitForeignSubmitter =
+          (explicitEmail.isNotEmpty && !genericOwners.contains(explicitEmail)) ||
+          (explicitOwner.isNotEmpty && explicitOwner.contains('@') && !genericOwners.contains(explicitOwner)) ||
+          (explicitName.isNotEmpty && !genericOwners.contains(explicitName));
+      if (hasExplicitForeignSubmitter) {
+        return false;
       }
       return linkedToAccessibleSubmissionOrAccount(inst);
     }).toList();
