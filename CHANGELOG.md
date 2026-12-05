@@ -5,6 +5,21 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.1.0-alpha] - 2026-12-05
+### Staging Feature Release (`versionName: 1.1.0`, `versionCode: 7`) — Full Offline Profiling & Zero-Leftover Auto-Sync + Restored `HCP Dashboard`
+- **Full Offline Profiling & Zero-Leftover Offline Sync (`DbHelper`, `ApiService`, `LocationResolver`, `HcpWizardScreen`, `ProposeInstitutionDialog`, `SubmissionHistoryScreen`)**:
+  - Primed all profiling lookup caches (`HCP`, `HCP Account`, `Institution`, `Specialization`, `PSGC`, `HCP Type`, `Survey Templates`, `Programs`, `Territories`, `Sales Persons`) upon online sign-in so MedReps and DSMs can complete Steps 1–4 offline without hangs or missing lookups.
+  - Added persistent SQLite offline queue (`DbHelper`) with priority-ordered FIFO sync (Step 2 Institutions first -> live ERPNext `INST-xxxxx` ID remapping in submissions & `LocationResolver` -> persisted consent/doctor photo uploads -> doctor profile submission/resubmission), concurrency mutex (zero duplicates), expired-session pause protection (zero data loss on shared iPads), and guaranteed zero-leftover cleanup (removes SQLite queue rows, temporary media files, temporary ID maps, and `OFFLINE-*` placeholders after sync).
+  - Added `Pending Sync` status badges, filter option, auto-reload on sync completion, and an interactive Offline Sync Status Banner with 1-tap `Sync Now` in **HCP Profile Submissions**.
+- **Restored `HCP Dashboard` (`HcpDashboardScreen`, `AppDrawer`, `LoginScreen`, `ApiService`)**:
+  - Restored **`HCP Dashboard`** menu entry in **`AppDrawer`** (with Material ink wrapper fix) and wired post-login navigation straight to **`HcpDashboardScreen`**.
+  - Built an animated, theme-matched **`Welcome, <User Name>`** hero header with role/program/district chips, active HCP Account count, and live Online / Offline / Pending Sync status pill with 1-tap `Sync Now`.
+  - Displayed accurate, mutually-exclusive, role- and district-scoped submission status metrics (`Total`, `Pending Approval`, `Processed`, `Approved`, `Rejected`, `Pending Offline Sync` / `Draft`) plus scoped Step 2 **Institution Submissions** summary (excluding baseline masterlist).
+  - Added a chronological, filterable **App Activities** feed combining doctor submissions, Step 2 institution submissions, and offline sync events.
+  - Added a non-spammy, once-per-session **Pending Approval Pop-up** notifying users when pending approvals require review (or when a MedRep has own pending submissions), with 1-tap navigation straight to the filtered approval queue.
+
+---
+
 ## [v.1.0.5-alpha] - 2026-12-04
 ### Staging Enhancement Build (`versionName: 1.0.5`, `versionCode: 6`) — Institution Submission `All` & `Approved` Tabs Scoped Strictly to Step 2 Submissions with Visible Submitter/District Tags
 - **Institution Submission `All` & `Approved` Tab Scoping (`InstitutionApprovalsScreen`, `ApiService`, `Institution`)**:

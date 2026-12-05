@@ -1516,6 +1516,20 @@ class LocationResolver {
     _dynamicInstitutions.clear();
   }
 
+  /// Replaces a temporary offline institution ID (`OFFLINE-INST-...`) with the live ERPNext ID.
+  static void replaceDynamicInstitutionId(String oldId, Institution replacement) {
+    if (oldId.isNotEmpty) {
+      _dynamicInstitutions.remove(oldId);
+      _dynamicInstitutions.remove(oldId.toLowerCase());
+      _dynamicInstitutions.remove(oldId.toUpperCase());
+    }
+    if (replacement.name.isNotEmpty && replacement.institutionName.isNotEmpty) {
+      _dynamicInstitutions[replacement.name] = replacement.institutionName;
+      _dynamicInstitutions[replacement.name.toLowerCase()] = replacement.institutionName;
+      _dynamicInstitutions[replacement.name.toUpperCase()] = replacement.institutionName;
+    }
+  }
+
   static void registerInstitutions(Iterable<Institution> list) {
     if (list.length > 50) {
       _dynamicInstitutions.clear();

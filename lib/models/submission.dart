@@ -48,6 +48,12 @@ class HcpProfileSubmission {
   final String? rejectionRemarks;
   final String? rejectedBy;
   final String? rejectedInstitutionTag;
+  final bool isPendingSync;
+  final String? localQueueId;
+  final String? syncError;
+
+  bool get isOfflinePendingSync =>
+      isPendingSync || (name != null && name!.startsWith('OFFLINE-'));
 
   bool isWorkplaceRejected([List<Institution>? dynamicInsts]) {
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
@@ -144,6 +150,9 @@ class HcpProfileSubmission {
     this.rejectionRemarks,
     this.rejectedBy,
     this.rejectedInstitutionTag,
+    this.isPendingSync = false,
+    this.localQueueId,
+    this.syncError,
   });
 
   factory HcpProfileSubmission.fromJson(Map<String, dynamic> json) {
@@ -293,6 +302,11 @@ class HcpProfileSubmission {
       rejectionRemarks: isActuallyRejected ? (json['rejection_reason'] ?? json['rejection_remarks'] ?? json['remarks']) : null,
       rejectedBy: isActuallyRejected ? (json['rejected_by'] ?? json['comment_by'] ?? json['owner']) : null,
       rejectedInstitutionTag: json['rejected_institution_tag']?.toString(),
+      isPendingSync: json['is_pending_sync'] == true ||
+          json['is_pending_sync'] == 1 ||
+          (json['name'] != null && json['name'].toString().startsWith('OFFLINE-')),
+      localQueueId: json['local_queue_id']?.toString(),
+      syncError: json['sync_error']?.toString(),
     );
   }
 
@@ -447,6 +461,9 @@ class HcpProfileSubmission {
     String? rejectionRemarks,
     String? rejectedBy,
     String? rejectedInstitutionTag,
+    bool? isPendingSync,
+    String? localQueueId,
+    String? syncError,
   }) {
     return HcpProfileSubmission(
       name: name ?? this.name,
@@ -494,6 +511,9 @@ class HcpProfileSubmission {
       rejectionRemarks: rejectionRemarks ?? this.rejectionRemarks,
       rejectedBy: rejectedBy ?? this.rejectedBy,
       rejectedInstitutionTag: rejectedInstitutionTag ?? this.rejectedInstitutionTag,
+      isPendingSync: isPendingSync ?? this.isPendingSync,
+      localQueueId: localQueueId ?? this.localQueueId,
+      syncError: syncError ?? this.syncError,
     );
   }
 

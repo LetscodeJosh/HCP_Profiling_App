@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 import '../services/api_service.dart';
 import '../services/biometric_service.dart';
 import '../constants/app_version.dart';
-import 'doctor_account_screen.dart';
+import 'hcp_dashboard_screen.dart';
 import 'credits_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -102,7 +102,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (_) => const DoctorAccountScreen(),
+            builder: (_) => const HcpDashboardScreen(),
           ),
         );
       } else {
@@ -165,7 +165,7 @@ class _LoginScreenState extends State<LoginScreen> {
         );
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
-            builder: (_) => const DoctorAccountScreen(),
+            builder: (_) => const HcpDashboardScreen(),
           ),
         );
       } else {

@@ -1,0 +1,14 @@
+{
+  "version": "v.1.1.0-alpha",
+  "versionName": "1.1.0",
+  "buildNumber": 7,
+  "releaseDate": "2026-12-05",
+  "environment": "staging",
+  "branch": "staging",
+  "apkFile": "HCP_Profiling_V.1.1.0-alpha.apk",
+  "highlights": [
+    "Full offline doctor profiling (Steps 1-4, photos, signatures, surveys, and Step 2 institution proposals) after online sign-in",
+    "Priority-ordered zero-leftover offline sync engine with live institution ID remapping, duplicate prevention mutex, and automatic background/manual sync upon reconnect",
+    "Restored HCP Dashboard menu and landing view with animated Welcome header, accurate role/district-scoped submission status breakdown, App Activities feed, and once-per-session Pending Approval pop-up"
+  ]
+}

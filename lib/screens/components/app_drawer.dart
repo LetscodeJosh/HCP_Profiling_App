@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../services/api_service.dart';
+import '../hcp_dashboard_screen.dart';
 import '../doctor_masterlist_screen.dart';
 import '../submission_history_screen.dart';
 import '../login_screen.dart';
@@ -211,6 +212,21 @@ class AppDrawer extends StatelessWidget {
                 child: ListView(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
                   children: [
+                    _buildMenuItem(
+                      context,
+                      icon: Icons.dashboard_rounded,
+                      title: 'HCP Dashboard',
+                      isSelected: currentItem == DrawerItem.dashboard,
+                      onTap: () {
+                        Navigator.of(context).pop();
+                        if (currentItem != DrawerItem.dashboard) {
+                          Navigator.of(context).pushReplacement(
+                            MaterialPageRoute(builder: (_) => const HcpDashboardScreen()),
+                          );
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 4),
                     if (apiService.isAdmin || apiService.isSfe) ...[
                       _buildMenuItem(
                         context,
@@ -342,12 +358,15 @@ class AppDrawer extends StatelessWidget {
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    return Container(
-      decoration: BoxDecoration(
-        color: isSelected ? const Color(0xFF1E3A5F) : Colors.transparent,
+    return Material(
+      color: isSelected ? const Color(0xFF1E3A5F) : Colors.transparent,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(12),
-        border: isSelected ? Border.all(color: const Color(0xFF38BDF8).withOpacity(0.5), width: 1) : null,
+        side: isSelected
+            ? BorderSide(color: const Color(0xFF38BDF8).withOpacity(0.5), width: 1)
+            : BorderSide.none,
       ),
+      clipBehavior: Clip.antiAlias,
       child: ListTile(
         dense: true,
         contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),

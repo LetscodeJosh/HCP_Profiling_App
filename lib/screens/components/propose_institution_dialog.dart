@@ -321,6 +321,17 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
         certificationNote: 'Certified by MedRep: Institution is accurate and active for coverage',
       );
       if (mounted) {
+        if (res.name.startsWith('OFFLINE-INST-')) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              backgroundColor: const Color(0xFF4F46E5),
+              duration: const Duration(seconds: 3),
+              content: Text(
+                'Institution "${res.institutionName}" saved offline — will sync automatically before your doctor submission.',
+              ),
+            ),
+          );
+        }
         Navigator.pop(context, res);
       }
     } catch (err) {

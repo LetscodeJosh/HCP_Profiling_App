@@ -609,6 +609,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       // Dynamically resolve territory and manager based on user and program
       final resolvedTerritory = await apiService.resolveUserTerritory(program: userProg);
 
+      if (!mounted) return;
       setState(() {
         _allDoctors = doctors;
         _institutions = insts.isNotEmpty ? insts : apiService.actualInstitutions;
@@ -656,6 +657,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         _isLoading = false;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isLoading = false);
     }
   }
@@ -1137,35 +1139,20 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final apiService = Provider.of<ApiService>(context, listen: false);
 
     final sigUri = await _pointsToPngDataUri(_signaturePoints.value);
-    String? uploadedConsentPhotoUrl;
-    if (_consentPhotoBytes != null || _consentPhotoFile != null) {
+    Uint8List? pendingConsentBytes;
+    if (_consentPhotoBytes != null && _consentPhotoBytes!.isNotEmpty) {
+      pendingConsentBytes = _consentPhotoBytes;
+    } else if (_consentPhotoFile != null) {
       try {
-        final bytes = _consentPhotoBytes ?? await _consentPhotoFile!.readAsBytes();
-        uploadedConsentPhotoUrl = await apiService.uploadFile(
-          bytes: bytes,
-          filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
-          doctype: 'HCP Profile Submission',
-        );
+        pendingConsentBytes = await _consentPhotoFile!.readAsBytes();
       } catch (e) {
-        AppLogger.d('HcpWizard', 'Upload consent photo error: $e');
+        AppLogger.d('HcpWizard', 'Read consent photo bytes error: $e');
       }
     }
-
-    String? uploadedDoctorPhotoUrl = _doctorPhotoUrl;
-    if (_doctorPhotoBytes != null) {
-      try {
-        final docUrl = await apiService.uploadFile(
-          bytes: _doctorPhotoBytes!,
-          filename: 'hcp_${DateTime.now().millisecondsSinceEpoch}.jpg',
-          doctype: 'HCP',
-        );
-        if (docUrl != null && docUrl.isNotEmpty) {
-          uploadedDoctorPhotoUrl = docUrl;
-        }
-      } catch (e) {
-        AppLogger.d('HcpWizard', 'Upload doctor photo error: $e');
-      }
-    }
+    final Uint8List? pendingDoctorBytes =
+        (_doctorPhotoBytes != null && _doctorPhotoBytes!.isNotEmpty) ? _doctorPhotoBytes : null;
+    final String? uploadedConsentPhotoUrl = null;
+    final String? uploadedDoctorPhotoUrl = _doctorPhotoUrl;
 
     final List<SubmissionAnswer> answersList = [];
     if (_activeSurvey != null && _activeSurvey!.questions.isNotEmpty) {
@@ -1592,68 +1579,42 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         institutions: _institutions,
       );
 
-      // If Existing Doctor: Apply update directly to HCP master doctype and sync HCP Account immediately
+      // Build Existing Doctor master update snapshot (dispatched online or queued offline atomically)
+      Hcp? existingDoctorUpdate;
       if (isExistingDoctor && effectiveHcpId.isNotEmpty) {
-        try {
-          final updatedDoctor = Hcp(
-            name: effectiveHcpId,
-            hcpFullName: fullDoctorName,
-            firstName: fn,
-            middleName: mn.isNotEmpty ? mn : '-',
-            lastName: ln,
-            birthDate: _birthDateController.text.trim(),
-            hcpPhoto: uploadedDoctorPhotoUrl,
-            hcpType: _selectedHcpType ?? 'HCP-TYPE-01',
-            hcpPractice: _selectedPractice,
-            specialties: _selectedSpecialties.where((e) => e.hcpSpecialty != null).map((e) => HcpSpecialty(hcpSpecialty: e.hcpSpecialty!, subSpecialty: e.subSpecialty, isPrimary: e.preferred)).toList(),
-            workplaces: verifiedWorkplaces.where((e) => e.hcpWorkplace != null).map((e) {
-              return HcpWorkplace(
-                workplace: e.hcpWorkplace!,
-                provinceName: e.provinceName,
-                cityMunicipality: e.cityMunicipality,
-                address: e.workplaceName ?? e.hcpWorkplace,
-                isPrimary: e.preferred,
-              );
-            }).toList(),
-            contacts: _contacts.where((e) => (e.contactNumber != null && e.contactNumber!.isNotEmpty) || (e.emailAddress != null && e.emailAddress!.isNotEmpty)).map((e) => HcpContact(contactNumber: e.contactNumber, emailAddress: e.emailAddress, isPrimary: e.preferred)).toList(),
-            profileLastUpdated: actualSubmissionTime.toIso8601String().split('.').first,
-            regionName: primaryLoc.regionId,
-            provinceName: primaryLoc.provinceId,
-            cityMunicipality: primaryLoc.cityId,
-            institution: primaryLoc.workplaceId,
-          );
-          await apiService.updateDoctor(effectiveHcpId, updatedDoctor);
-        } catch (e) {
-          AppLogger.d('HcpWizard', 'Error updating master doctor record: $e');
-        }
-
-        // Also sync HCP Account directly for existing doctor (non-blocking pre-sync; createSubmission also triggers processExistingSubmission)
-        try {
-          await apiService.syncHcpAccount(
-            hcpId: effectiveHcpId,
-            hcpFullName: fullDoctorName,
-            program: _selectedProgram,
-            territory: _selectedTerritory,
-            salesPerson: _territoryManagerController.text.trim().isNotEmpty
-                ? _territoryManagerController.text.trim()
-                : apiService.getTerritoryManagerForTerritory(_selectedTerritory),
-            userId: apiService.loggedInEmail,
-            specialties: _selectedSpecialties.where((e) => e.hcpSpecialty != null).map((e) => HcpAccountSpecialization(hcpSpecialty: e.hcpSpecialty!, subSpecialty: e.subSpecialty, isPrimary: e.preferred, preferred: e.preferred)).toList(),
-            workplaces: verifiedWorkplaces.where((e) => e.hcpWorkplace != null).map((e) {
-              return HcpAccountWorkplace(
-                hcpWorkplace: e.hcpWorkplace!,
-                cityMunicipality: e.cityMunicipality,
-                provinceName: e.provinceName,
-                address: e.workplaceName ?? e.hcpWorkplace,
-                isPrimary: e.preferred,
-                preferred: e.preferred,
-              );
-            }).toList(),
-            contacts: _contacts.where((e) => ((e.contactNumber != null && e.contactNumber!.isNotEmpty) || (e.emailAddress != null && e.emailAddress!.isNotEmpty))).map((e) => HcpAccountContact(contactNumber: e.contactNumber, emailAddress: e.emailAddress, isPrimary: e.preferred, preferred: e.preferred)).toList(),
-          );
-        } catch (e) {
-          AppLogger.d('HcpWizard', 'Pre-submission HCP Account sync notice: $e');
-        }
+        existingDoctorUpdate = Hcp(
+          name: effectiveHcpId,
+          hcpFullName: fullDoctorName,
+          firstName: fn,
+          middleName: mn.isNotEmpty ? mn : '-',
+          lastName: ln,
+          birthDate: _birthDateController.text.trim(),
+          hcpPhoto: uploadedDoctorPhotoUrl,
+          hcpType: _selectedHcpType ?? 'HCP-TYPE-01',
+          hcpPractice: _selectedPractice,
+          specialties: _selectedSpecialties
+              .where((e) => e.hcpSpecialty != null)
+              .map((e) => HcpSpecialty(hcpSpecialty: e.hcpSpecialty!, subSpecialty: e.subSpecialty, isPrimary: e.preferred))
+              .toList(),
+          workplaces: verifiedWorkplaces.where((e) => e.hcpWorkplace != null).map((e) {
+            return HcpWorkplace(
+              workplace: e.hcpWorkplace!,
+              provinceName: e.provinceName,
+              cityMunicipality: e.cityMunicipality,
+              address: e.workplaceName ?? e.hcpWorkplace,
+              isPrimary: e.preferred,
+            );
+          }).toList(),
+          contacts: _contacts
+              .where((e) => (e.contactNumber != null && e.contactNumber!.isNotEmpty) || (e.emailAddress != null && e.emailAddress!.isNotEmpty))
+              .map((e) => HcpContact(contactNumber: e.contactNumber, emailAddress: e.emailAddress, isPrimary: e.preferred))
+              .toList(),
+          profileLastUpdated: actualSubmissionTime.toIso8601String().split('.').first,
+          regionName: primaryLoc.regionId,
+          provinceName: primaryLoc.provinceId,
+          cityMunicipality: primaryLoc.cityId,
+          institution: primaryLoc.workplaceId,
+        );
       }
 
       final submission = HcpProfileSubmission(
@@ -1704,48 +1665,76 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         docstatus: widget.isResubmission ? 0 : targetDocstatus,
       );
 
-      // Handle Resubmission: update existing document and apply workflow transition matching profile_action
-      if (widget.isResubmission && widget.existingSubmission?.name != null) {
-        final submissionName = widget.existingSubmission!.name!;
-        final resubAction = _isCreatingNewDoctor ? 'Submit for Approval' : 'Submit for Processing';
-        final updatedDoc = await apiService.updateSubmission(submissionName, submission);
-        await apiService.applyWorkflowAction(updatedDoc, resubAction);
+      final bool isResub = widget.isResubmission && widget.existingSubmission?.name != null;
+      final String? resubAction = isResub
+          ? (_isCreatingNewDoctor ? 'Submit for Approval' : 'Submit for Processing')
+          : null;
 
-        setState(() => _isLoading = false);
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: _isCreatingNewDoctor ? const Color(0xFFD97706) : const Color(0xFF10B981),
-              content: Text(
-                _isCreatingNewDoctor
-                    ? 'Doctor profile resubmitted for approval (Status: Pending Approval)!'
-                    : 'Doctor profile updated and processed (Status: Processed)!',
-              ),
-            ),
-          );
-          Navigator.of(context).pop(true);
-        }
-        return;
-      }
+      // Offline-resilient atomic submission:
+      // - Online: uploads photos, updates Existing HCP/HCP Account, submits to ERPNext with exact workflow.
+      // - Offline / dropped network: persists 100% of fields + raw photo bytes to SQLite for zero-leftover auto-sync.
+      final result = await apiService.submitProfileOfflineAware(
+        submission: submission,
+        isExistingDoctor: isExistingDoctor,
+        isResubmission: isResub,
+        existingSubmissionName: widget.existingSubmission?.name,
+        resubAction: resubAction,
+        existingDoctorUpdate: existingDoctorUpdate,
+        consentPhotoBytes: pendingConsentBytes,
+        doctorPhotoBytes: pendingDoctorBytes,
+      );
 
-      // Record submission in ERPNext HCP Profile Submission doctype:
-      // - Existing Doctor: Transitioned to Processed via Submit for Processing (Rows 1 & 2).
-      // - New Doctor: Transitioned to Pending Approval via Submit for Approval (Rows 3, 4, 5).
-      await apiService.createSubmission(submission);
-
+      if (!mounted) return;
       setState(() => _isLoading = false);
-      if (mounted) {
-        final String successMsg = isProcessing
-            ? 'Doctor profile updated in Masterlist & processed (Status: Processed)!'
-            : 'New Doctor profile submitted for managerial approval (Status: Pending Approval)!';
+
+      if (result.queuedOffline) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: isProcessing ? const Color(0xFF2563EB) : const Color(0xFFD97706),
-            content: Text(successMsg),
+          const SnackBar(
+            backgroundColor: Color(0xFF4F46E5),
+            duration: Duration(seconds: 4),
+            content: Row(
+              children: [
+                Icon(Icons.cloud_upload_rounded, color: Colors.white, size: 18),
+                SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Saved offline! All profile details & photos are safely queued and will sync automatically once internet returns.',
+                    style: TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ],
+            ),
           ),
         );
         Navigator.of(context).pop(true);
+        return;
       }
+
+      if (isResub) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: _isCreatingNewDoctor ? const Color(0xFFD97706) : const Color(0xFF10B981),
+            content: Text(
+              _isCreatingNewDoctor
+                  ? 'Doctor profile resubmitted for approval (Status: Pending Approval)!'
+                  : 'Doctor profile updated and processed (Status: Processed)!',
+            ),
+          ),
+        );
+        Navigator.of(context).pop(true);
+        return;
+      }
+
+      final String successMsg = isProcessing
+          ? 'Doctor profile updated in Masterlist & processed (Status: Processed)!'
+          : 'New Doctor profile submitted for managerial approval (Status: Pending Approval)!';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: isProcessing ? const Color(0xFF2563EB) : const Color(0xFFD97706),
+          content: Text(successMsg),
+        ),
+      );
+      Navigator.of(context).pop(true);
     } catch (e) {
       setState(() => _isLoading = false);
       if (mounted) {

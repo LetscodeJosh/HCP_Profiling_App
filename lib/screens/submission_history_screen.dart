@@ -11,7 +11,9 @@ import 'components/user_initials_avatar.dart';
 import 'hcp_wizard_screen.dart';
 
 class SubmissionHistoryScreen extends StatefulWidget {
-  const SubmissionHistoryScreen({Key? key}) : super(key: key);
+  final String? initialStatusFilter;
+
+  const SubmissionHistoryScreen({Key? key, this.initialStatusFilter}) : super(key: key);
 
   @override
   State<SubmissionHistoryScreen> createState() => _SubmissionHistoryScreenState();
@@ -20,6 +22,8 @@ class SubmissionHistoryScreen extends StatefulWidget {
 class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   List<HcpProfileSubmission> _submissions = [];
   bool _isLoading = true;
+  ApiService? _listeningApiService;
+  int _lastObservedSyncVersion = 0;
 
   // Filter & Sort State
   bool _showFilters = true;
@@ -42,6 +46,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   void initState() {
     super.initState();
     final apiService = Provider.of<ApiService>(context, listen: false);
+    _listeningApiService = apiService;
+    _lastObservedSyncVersion = apiService.offlineSyncCompletedVersion;
+    apiService.addListener(_onApiServiceChanged);
+
     if (apiService.isMedRep) {
       _onlyMySubmissions = true;
     }
@@ -50,7 +58,28 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     } else if (apiService.selectedProgram.isNotEmpty && apiService.selectedProgram != 'All') {
       _programFilter = apiService.selectedProgram;
     }
+    if (widget.initialStatusFilter != null && widget.initialStatusFilter!.isNotEmpty) {
+      _statusFilter = widget.initialStatusFilter!;
+    }
     _loadSubmissions();
+  }
+
+  void _onApiServiceChanged() {
+    final api = _listeningApiService;
+    if (!mounted || api == null) return;
+    if (api.offlineSyncCompletedVersion != _lastObservedSyncVersion) {
+      _lastObservedSyncVersion = api.offlineSyncCompletedVersion;
+      _loadSubmissions();
+    }
+  }
+
+  @override
+  void dispose() {
+    _listeningApiService?.removeListener(_onApiServiceChanged);
+    _idFilterCtrl.dispose();
+    _doctorNameFilterCtrl.dispose();
+    _typeFilterCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _loadSubmissions() async {
@@ -465,6 +494,12 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     }
     if (_statusFilter != 'All') {
       list = list.where((item) {
+        if (_statusFilter == 'Pending Sync') {
+          return item.isOfflinePendingSync;
+        }
+        if (item.isOfflinePendingSync) {
+          return false;
+        }
         final wf = (item.workflowState ?? item.status ?? '').toLowerCase().trim();
         switch (_statusFilter) {
           case 'Draft':
@@ -537,7 +572,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   void _showSubmissionDetail(HcpProfileSubmission submission) {
     int activeDetailTab = 0;
     HcpProfileSubmission currentSub = submission;
-    bool isFetchingFull = submission.name != null;
+    bool isFetchingFull = submission.name != null && !submission.isOfflinePendingSync;
 
     showModalBottomSheet(
       context: context,
@@ -575,29 +610,36 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                 Builder(
                   builder: (ctxBanner) {
                     final apiService = Provider.of<ApiService>(context, listen: false);
+                    final bool isOfflineQueued = currentSub.isOfflinePendingSync;
                     final rawWf = (currentSub.workflowState ?? currentSub.status ?? '').toLowerCase().trim();
-                    final bool isProcessed = rawWf == 'processed' || rawWf.contains('proc');
-                    final bool isApproved = (rawWf == 'approved' || currentSub.docstatus == 1) && !rawWf.contains('pend');
-                    final bool isPending = (rawWf.contains('pend') || rawWf.isEmpty) && currentSub.docstatus == 0 && rawWf != 'draft' && !isProcessed;
-                    final bool canApproveOrReject = (apiService.isManager || apiService.isAdmin || apiService.isSfe) && isPending;
+                    final bool isProcessed = !isOfflineQueued && (rawWf == 'processed' || rawWf.contains('proc'));
+                    final bool isApproved = !isOfflineQueued && ((rawWf == 'approved' || currentSub.docstatus == 1) && !rawWf.contains('pend'));
+                    final bool isPending = !isOfflineQueued && ((rawWf.contains('pend') || rawWf.isEmpty) && currentSub.docstatus == 0 && rawWf != 'draft' && !isProcessed);
+                    final bool canApproveOrReject = !isOfflineQueued && (apiService.isManager || apiService.isAdmin || apiService.isSfe) && isPending;
 
-                    final Color bannerBg = canApproveOrReject
-                        ? const Color(0xFF1E3A8A)
-                        : (isProcessed
-                            ? const Color(0xFF1D4ED8)
-                            : (isApproved ? const Color(0xFF047857) : const Color(0xFF0284C7)));
-                    final IconData bannerIcon = canApproveOrReject
-                        ? Icons.verified_user_rounded
-                        : (isProcessed
-                            ? Icons.task_alt_rounded
-                            : (isApproved ? Icons.check_circle_rounded : Icons.info_outline_rounded));
-                    final String bannerText = canApproveOrReject
-                        ? 'Managerial Review — Action buttons (Approve / Reject) are available below.'
-                        : (isProcessed
-                            ? 'Submission Finalized & Processed — Auto-merged into HCP Masterlist & HCP Account.'
-                            : (isApproved
-                                ? 'Submission Approved — Doctor profile active in universal HCP & program account.'
-                                : 'This form is locked in accordance with ERPNext Workflow.'));
+                    final Color bannerBg = isOfflineQueued
+                        ? const Color(0xFF4F46E5)
+                        : (canApproveOrReject
+                            ? const Color(0xFF1E3A8A)
+                            : (isProcessed
+                                ? const Color(0xFF1D4ED8)
+                                : (isApproved ? const Color(0xFF047857) : const Color(0xFF0284C7))));
+                    final IconData bannerIcon = isOfflineQueued
+                        ? Icons.cloud_upload_rounded
+                        : (canApproveOrReject
+                            ? Icons.verified_user_rounded
+                            : (isProcessed
+                                ? Icons.task_alt_rounded
+                                : (isApproved ? Icons.check_circle_rounded : Icons.info_outline_rounded)));
+                    final String bannerText = isOfflineQueued
+                        ? 'Saved Offline — Safely queued on this device and will sync automatically when internet returns.'
+                        : (canApproveOrReject
+                            ? 'Managerial Review — Action buttons (Approve / Reject) are available below.'
+                            : (isProcessed
+                                ? 'Submission Finalized & Processed — Auto-merged into HCP Masterlist & HCP Account.'
+                                : (isApproved
+                                    ? 'Submission Approved — Doctor profile active in universal HCP & program account.'
+                                    : 'This form is locked in accordance with ERPNext Workflow.')));
 
                     return Container(
                       width: double.infinity,
@@ -692,6 +734,29 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                 Builder(
                   builder: (footerCtx) {
                     final apiService = Provider.of<ApiService>(context, listen: false);
+                    if (currentSub.isOfflinePendingSync) {
+                      return Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        decoration: const BoxDecoration(
+                          color: Color(0xFF18181B),
+                          border: Border(top: BorderSide(color: Color(0xFF27272A))),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.cloud_upload_rounded, color: Color(0xFF818CF8), size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                currentSub.syncError != null && currentSub.syncError!.isNotEmpty
+                                    ? 'Queued Offline (Retry scheduled): ${currentSub.syncError}'
+                                    : 'Status: Pending Offline Sync — Will automatically transmit to ERPNext once online.',
+                                style: const TextStyle(color: Color(0xFFA5B4FC), fontWeight: FontWeight.w600, fontSize: 12.5),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }
                     final rawWf = (currentSub.workflowState ?? currentSub.status ?? '').toLowerCase().trim();
                     final bool isDraft = rawWf == 'draft';
                     final bool isProcessed = rawWf == 'processed' || rawWf.contains('proc');
@@ -2262,6 +2327,32 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   }
 
   Widget _buildStatusBadge(HcpProfileSubmission item) {
+    if (item.isOfflinePendingSync) {
+      final hasErr = item.syncError != null && item.syncError!.trim().isNotEmpty;
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: hasErr ? const Color(0xFFB45309) : const Color(0xFF4F46E5),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              hasErr ? Icons.sync_problem_rounded : Icons.cloud_upload_rounded,
+              color: Colors.white,
+              size: 12,
+            ),
+            const SizedBox(width: 4),
+            Text(
+              hasErr ? 'Sync Retry' : 'Pending Sync',
+              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+            ),
+          ],
+        ),
+      );
+    }
+
     final wf = (item.workflowState ?? item.status ?? '').toLowerCase().trim();
     String displayStatus;
     Color bgColor;
@@ -2664,6 +2755,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                         style: const TextStyle(color: Colors.white, fontSize: 12),
                         items: const [
                           DropdownMenuItem(value: 'All', child: Text('Status: All')),
+                          DropdownMenuItem(value: 'Pending Sync', child: Text('Pending Sync')),
                           DropdownMenuItem(value: 'Draft', child: Text('Draft')),
                           DropdownMenuItem(value: 'Processed', child: Text('Processed')),
                           DropdownMenuItem(value: 'Pending Approval', child: Text('Pending Approval')),
@@ -2711,12 +2803,118 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     );
   }
 
+  Widget _buildOfflineSyncBanner(ApiService apiService) {
+    final int queued = apiService.pendingOfflineSyncCount;
+    final bool isOffline = apiService.isOffline;
+    final bool isSyncing = apiService.isSyncingOfflineQueue;
+    final bool needsReauth = apiService.syncRequiresReauth;
+
+    if (queued == 0 && !isOffline && !isSyncing && !needsReauth) {
+      return const SizedBox.shrink();
+    }
+
+    final Color bgColor = needsReauth
+        ? const Color(0xFF9A3412)
+        : (isOffline ? const Color(0xFF1E293B) : const Color(0xFF3730A3));
+    final IconData icon = needsReauth
+        ? Icons.lock_clock_rounded
+        : (isOffline ? Icons.cloud_off_rounded : (isSyncing ? Icons.sync_rounded : Icons.cloud_upload_rounded));
+
+    String title;
+    String subtitle;
+    if (needsReauth) {
+      title = 'Sign-in Required to Sync ($queued pending)';
+      subtitle = 'Your session expired while offline. Log back in online to sync all saved profiles cleanly.';
+    } else if (isSyncing) {
+      title = 'Syncing Offline Records ($queued remaining)...';
+      subtitle = 'Uploading institutions, photos, and doctor profiles accurately to ERPNext.';
+    } else if (isOffline) {
+      title = queued > 0 ? 'Offline Mode — $queued Record(s) Queued' : 'Offline Mode Active';
+      subtitle = queued > 0
+          ? 'All profiling data is stored safely on this device and will auto-sync once internet returns.'
+          : 'You can continue profiling doctors offline; submissions will auto-sync once reconnected.';
+    } else {
+      title = '$queued Offline Record(s) Ready to Sync';
+      subtitle = 'Internet is live — tap Sync Now or wait for automatic background sync.';
+    }
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      color: bgColor,
+      child: Row(
+        children: [
+          isSyncing
+              ? const SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : Icon(icon, color: Colors.white, size: 18),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: const TextStyle(color: Colors.white70, fontSize: 11.5),
+                ),
+              ],
+            ),
+          ),
+          if (queued > 0 && !isSyncing && !needsReauth) ...[
+            const SizedBox(width: 8),
+            ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: Colors.white,
+                foregroundColor: bgColor,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                minimumSize: const Size(0, 32),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+              icon: const Icon(Icons.sync_rounded, size: 15),
+              label: const Text('Sync Now', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold)),
+              onPressed: () async {
+                final res = await apiService.syncOfflineQueue(manual: true);
+                if (!mounted) return;
+                await _loadSubmissions();
+                if (!mounted) return;
+                final msg = res.skippedOffline
+                    ? 'Still offline — queued records remain safely stored until internet returns.'
+                    : (res.requiresReauth
+                        ? 'Please sign in again online to sync remaining offline records.'
+                        : (res.syncedCount > 0 && res.remainingCount == 0
+                            ? 'All ${res.syncedCount} offline record(s) synced accurately with zero leftover data!'
+                            : 'Synced ${res.syncedCount} record(s), ${res.remainingCount} pending.'));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    backgroundColor: res.remainingCount == 0 && res.syncedCount > 0
+                        ? const Color(0xFF059669)
+                        : const Color(0xFF4F46E5),
+                    content: Text(msg),
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final apiService = Provider.of<ApiService>(context);
     final filteredList = _getFilteredAndSortedSubmissions(apiService);
     final canApprove = (apiService.isManager || apiService.isAdmin || apiService.isSfe);
     final eligiblePendingList = filteredList.where((s) =>
+        !s.isOfflinePendingSync &&
         (s.workflowState == 'Pending Approval' || s.status == 'Pending Approval') &&
         s.name != null &&
         s.name!.isNotEmpty
@@ -2757,6 +2955,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       drawer: const AppDrawer(currentItem: DrawerItem.submissionsFact),
       body: Column(
         children: [
+          _buildOfflineSyncBanner(apiService),
           _buildFilterAndSortBar(apiService),
           Expanded(
             child: LayoutBuilder(
