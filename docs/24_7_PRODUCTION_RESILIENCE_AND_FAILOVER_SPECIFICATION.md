@@ -71,4 +71,4 @@ Timer.periodic(const Duration(seconds: 5), (timer) async {
 
 1. **ERPNext Server Upgrades**: When upgrading Frappe or ERPNext, the mobile app and web app require NO code modifications because all payloads are normalized through `DataSanitizer`.
 2. **Offline Field Audits**: Field reps can complete full profiling cycles offline. All records synchronize in FIFO order upon network reconnection.
-3. **Database Backups**: Mobile SQLite database (`pims_mcp_offline.db`) is stored in the app's sandboxed document directory and survives app restarts.
+3. **Database Backups**: Mobile SQLite database (`pims_hcpnexus_offline.db`) is stored in the app's sandboxed document directory and survives app restarts.

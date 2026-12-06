@@ -370,6 +370,7 @@ void main() {
     });
 
     test('OfflineAuthCrypto derives unique salted PBKDF2-HMAC-SHA256 digests and verifies accurately', () async {
+      expect(DbHelper.databaseNameForTesting, 'pims_hcpnexus_offline.db');
       final h1 = await OfflineAuthCrypto.hashPassword('P@ssw0rd!2026');
       final h2 = await OfflineAuthCrypto.hashPassword('P@ssw0rd!2026');
 

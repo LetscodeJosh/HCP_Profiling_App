@@ -31,7 +31,7 @@ class OfflineActionType {
   }
 }
 
-/// Persisted offline queue item stored in SQLite (`pims_mcp_offline.db`).
+/// Persisted offline queue item stored in SQLite (`pims_hcpnexus_offline.db`).
 class OfflineQueueItem {
   final int? id;
   final String localId;
@@ -475,14 +475,16 @@ abstract class OfflineAuthVaultStore {
   Future<void> removeVaultRecord({required String email, required String serverUrl});
 }
 
-/// Production SQLite Offline Sync & Secure Auth Vault Store (`pims_mcp_offline.db`).
+/// Production SQLite Offline Sync & Secure Auth Vault Store (`pims_hcpnexus_offline.db`).
 /// Falls back cleanly to a protected JSON file in Application Support on desktop/headless platforms
 /// where native SQLite bindings are unavailable.
 class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
   DbHelper._internal();
   static final DbHelper instance = DbHelper._internal();
 
-  static const String _dbName = 'pims_mcp_offline.db';
+  static const String _dbName = 'pims_hcpnexus_offline.db';
+  @visibleForTesting
+  static String get databaseNameForTesting => _dbName;
   static const int _dbVersion = 2;
   static const String _queueTable = 'offline_queue';
   static const String _idMapTable = 'offline_id_map';

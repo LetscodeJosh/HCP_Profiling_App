@@ -17,7 +17,7 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
   - Removed redundant `+` text prefixes from Step 2 action buttons (`Add Specialization`, `Add Institution`, `Propose New Institution`, `Add Contact/Email`) and unified all Step 2 button themes (including `Propose New Institution`) to consistent `#0B192C` fill with white text/icons.
   - Removed top-left `"HCP Nexus"` text on `HcpDashboardScreen` and centered **`"HCP Dashboard"`** in the AppBar to match every other screen header.
 - **Secure SQLite Offline Login Credential Vault (`OfflineAuthCrypto`, `DbHelper`, `ApiService`, `LoginScreen`, `AppLogger`)**:
-  - Added encrypted/hashed local SQLite credential verification (`offline_auth_vault` in `pims_mcp_offline.db` v2 using salted RFC 8018 PBKDF2-HMAC-SHA256 — zero plaintext passwords stored at rest or logged).
+  - Added encrypted/hashed local SQLite credential verification (`offline_auth_vault` in `pims_hcpnexus_offline.db` v2 using salted RFC 8018 PBKDF2-HMAC-SHA256 — zero plaintext passwords stored at rest or logged).
   - First-time sign-in authenticates online against ERPNext `User` DocType and securely enrolls the user + role/territory snapshot on-device so subsequent logins succeed seamlessly even with no internet connection, with 5-attempt lockout protection and automatic live ERPNext session upgrade upon reconnect.
   - Enforced strict RBAC: ordinary users (MedRep and DSM) cannot view or access stored credential records; only authorized Managers, SFE, and Administrators can inspect redacted metadata or revoke device access.
 
