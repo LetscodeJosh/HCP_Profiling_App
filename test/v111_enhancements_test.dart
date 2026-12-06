@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -15,7 +14,6 @@ import 'package:hcp_profiling/services/data_sanitizer.dart';
 import 'package:hcp_profiling/services/db_helper.dart';
 import 'package:hcp_profiling/services/geotag_service.dart';
 import 'package:hcp_profiling/services/offline_auth_crypto.dart';
-import 'package:hcp_profiling/widgets/geotag_pin_map.dart';
 
 class _MockV111DashboardApiService extends ApiService {
   _MockV111DashboardApiService() : super.forTest() {
@@ -141,11 +139,10 @@ void main() {
     });
   });
 
-  group('T2 — Silent Step 1 Geotagging & Interactive Pin Map', () {
+  group('T2 — Silent Step 1 Geotagging (ERPNext DocType Only, Hidden in Mobile App)', () {
     tearDown(() {
       GeotagService.captureOverrideForTesting = null;
       GeotagService.reverseGeocodeOverrideForTesting = null;
-      GeotagPinMapCard.disableNetworkTilesForTesting = false;
     });
 
     test('HcpProfileSubmission hydrates SubmissionGeotag from changes_json string and preserves on copyWith', () {
@@ -230,7 +227,7 @@ void main() {
         medrepEmail: 'rep.geo@profinsights.biz',
         geotag: offlineTag,
         changesJson: jsonEncode({'geotag': offlineTag.toJson()}),
-        changeSummaryHtml: 'Consent confirmed offline.',
+        changeSummaryHtml: '<h3>Summary of Changes</h3>${offlineTag.toErpNextHtmlBlock()}',
       );
 
       await api.submitProfileOfflineAware(
@@ -256,15 +253,21 @@ void main() {
       expect(syncedSub!.geotag!.displayLocation, 'Espana Blvd, Sampaloc, Manila, Metro Manila');
       final decodedChanges = jsonDecode(syncedSub!.changesJson!) as Map<String, dynamic>;
       expect(decodedChanges['geotag']['city'], 'Manila');
+      // Verify ERPNext DocType change_summary_html preserves existing summary AND upgrades to verified map card
+      expect(syncedSub!.changeSummaryHtml, contains('<h3>Summary of Changes</h3>'));
+      expect(syncedSub!.changeSummaryHtml, contains('GPS Verified'));
+      expect(syncedSub!.changeSummaryHtml, isNot(contains('GPS Offline Pin')));
+      expect(syncedSub!.changeSummaryHtml, contains('Espana Blvd, Sampaloc, Manila, Metro Manila'));
+      expect(syncedSub!.changeSummaryHtml, contains('https://www.openstreetmap.org/export/embed.html?'));
+      expect(syncedSub!.changeSummaryHtml, contains('marker=14.609100%2C120.989500'));
     });
 
-    testWidgets('GeotagPinMapCard renders interactive FlutterMap, MarkerLayer pin, and address safely offline', (tester) async {
-      GeotagPinMapCard.disableNetworkTilesForTesting = true;
+    test('toErpNextHtmlBlock escapes untrusted reverse-geocode HTML, embeds pin map links, and never alters New Doctor detection', () {
       const tag = SubmissionGeotag(
         latitude: 14.554729,
         longitude: 121.024445,
         accuracyMeters: 9.4,
-        street: 'Ayala Avenue',
+        street: 'St. Luke\'s <script>alert(1)</script> & Clinic',
         barangay: 'Bel-Air',
         city: 'Makati City',
         province: 'Metro Manila',
@@ -272,23 +275,42 @@ void main() {
         source: 'gps_online',
       );
 
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: GeotagPinMapCard(geotag: tag, allowNetworkTiles: false),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
+      final html = tag.toErpNextHtmlBlock();
+      expect(html, contains(SubmissionGeotag.erpNextHtmlStartMarker));
+      expect(html, contains(SubmissionGeotag.erpNextHtmlEndMarker));
+      expect(html, contains('Profiling Location Verification (Geotag)'));
+      expect(html, contains('GPS Verified'));
+      expect(html, contains('14.554729, 121.024445'));
+      expect(html, contains('https://www.openstreetmap.org/export/embed.html?'));
+      expect(html, contains('https://www.openstreetmap.org/?mlat=14.554729&amp;mlon=121.024445'));
+      expect(html, contains('https://www.google.com/maps/search/?api=1&amp;query=14.554729%2C121.024445'));
+      // XSS escaping check
+      expect(html, isNot(contains('<script>')));
+      expect(html, contains('&lt;script&gt;'));
+      expect(html, contains('&amp; Clinic'));
+      // Must NEVER trigger HcpProfileSubmission.isNewDoctorSubmission on Existing HCPs
+      expect(html, isNot(contains('New Doctor Information')));
+    });
 
-      expect(find.text('Profiling Location (Geotag)'), findsOneWidget);
-      expect(find.text('GPS Verified'), findsOneWidget);
-      expect(find.text('Ayala Avenue, Bel-Air, Makati City, Metro Manila'), findsOneWidget);
-      expect(find.textContaining('14.554729, 121.024445'), findsOneWidget);
-      expect(find.byType(FlutterMap), findsOneWidget);
-      expect(find.byType(MarkerLayer), findsOneWidget);
+    test('Mobile app screens completely hide geotagging and interactive map from MedRep & DSM', () {
+      final historySource = File('lib/screens/submission_history_screen.dart').readAsStringSync();
+      final wizardSource = File('lib/screens/hcp_wizard_screen.dart').readAsStringSync();
+
+      // Zero map or geotag UI rendered in SubmissionHistoryScreen
+      expect(historySource.contains('GeotagPinMapCard'), isFalse);
+      expect(historySource.contains('FlutterMap'), isFalse);
+      expect(historySource.contains('Profiling Location (Geotag)'), isFalse);
+      expect(historySource.contains('GPS Coordinates (Lat, Lng)'), isFalse);
+      expect(historySource.contains('No profiling geotag recorded'), isFalse);
+      // Tab 5 Changes JSON preview strips geotag before displaying on mobile
+      expect(historySource.contains("..remove('geotag')"), isTrue);
+
+      // Zero map UI in profiling wizard while silent capture remains active
+      expect(wizardSource.contains('GeotagPinMapCard'), isFalse);
+      expect(wizardSource.contains('FlutterMap'), isFalse);
+      expect(wizardSource.contains('_triggerSilentGeotagCapture()'), isTrue);
+      expect(wizardSource.contains('effectiveGeotag.toErpNextHtmlBlock()'), isTrue);
+      expect(File('lib/widgets/geotag_pin_map.dart').existsSync(), isFalse);
     });
   });
 

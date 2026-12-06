@@ -1541,11 +1541,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       }
     }
     if (effectiveGeotag != null) {
-      sb.write(
-        '<div style="margin-top:8px; font-size:12px; color:#334155;">'
-        '<b>Profiling Location (Geotag):</b> ${effectiveGeotag.displayLocation} '
-        '(${effectiveGeotag.formattedCoordinates})</div>',
-      );
+      sb.write(effectiveGeotag.toErpNextHtmlBlock());
     }
     final changeSummaryHtmlStr = sb.toString();
 

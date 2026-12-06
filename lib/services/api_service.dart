@@ -7924,12 +7924,11 @@ class ApiService extends ChangeNotifier {
                       mutableChanges['geotag'] = enrichedTag.toJson();
                       remappedSubMap['changes_json'] = jsonEncode(mutableChanges);
                       final existingHtml = (remappedSubMap['change_summary_html'] ?? '').toString();
-                      if (existingHtml.contains('(Offline GPS Pin)')) {
-                        remappedSubMap['change_summary_html'] = existingHtml.replaceAll(
-                          offlineTag.displayLocation,
-                          enrichedTag.displayLocation,
-                        );
-                      }
+                      remappedSubMap['change_summary_html'] = SubmissionGeotag.replaceErpNextHtmlBlock(
+                        existingHtml,
+                        enrichedTag,
+                        previousTag: offlineTag,
+                      );
                     }
                   }
                 }

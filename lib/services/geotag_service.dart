@@ -98,6 +98,84 @@ class SubmissionGeotag {
     );
   }
 
+  static const String erpNextHtmlStartMarker = '<!--GEOTAG_VERIFICATION_START-->';
+  static const String erpNextHtmlEndMarker = '<!--GEOTAG_VERIFICATION_END-->';
+  static const HtmlEscape _htmlEscaper = HtmlEscape(HtmlEscapeMode.element);
+
+  /// Generates an HTML-escaped Geotag Verification Card + interactive OpenStreetMap pin map
+  /// strictly for ERPNext Desk (`HCP Profile Submission.change_summary_html`).
+  /// Never rendered inside the Flutter mobile app (MedRep/DSM invisible).
+  String toErpNextHtmlBlock() {
+    if (!latitude.isFinite || !longitude.isFinite || latitude.abs() > 90 || longitude.abs() > 180) {
+      return '';
+    }
+    const double delta = 0.0045;
+    final String latStr = latitude.toStringAsFixed(6);
+    final String lngStr = longitude.toStringAsFixed(6);
+    final String minLng = (longitude - delta).clamp(-180.0, 180.0).toStringAsFixed(6);
+    final String minLat = (latitude - delta).clamp(-90.0, 90.0).toStringAsFixed(6);
+    final String maxLng = (longitude + delta).clamp(-180.0, 180.0).toStringAsFixed(6);
+    final String maxLat = (latitude + delta).clamp(-90.0, 90.0).toStringAsFixed(6);
+
+    final bool isOfflinePin = source == 'gps_offline';
+    final String statusText = isOfflinePin ? 'GPS Offline Pin' : 'GPS Verified';
+    final String badgeBg = isOfflinePin ? '#e0e7ff' : '#d1fae5';
+    final String badgeFg = isOfflinePin ? '#3730a3' : '#065f46';
+
+    final String escLocation = _htmlEscaper.convert(displayLocation);
+    final String escCoords = _htmlEscaper.convert(formattedCoordinates);
+    final String escCaptured = _htmlEscaper.convert(capturedAt);
+    final String escAccuracy = accuracyMeters != null && accuracyMeters!.isFinite
+        ? ' &bull; <b>Accuracy:</b> &plusmn;${accuracyMeters!.toStringAsFixed(0)}m'
+        : '';
+
+    final String embedUrl =
+        'https://www.openstreetmap.org/export/embed.html?bbox=$minLng%2C$minLat%2C$maxLng%2C$maxLat&amp;layer=mapnik&amp;marker=$latStr%2C$lngStr';
+    final String osmUrl = 'https://www.openstreetmap.org/?mlat=$latStr&amp;mlon=$lngStr#map=17/$latStr/$lngStr';
+    final String gmapsUrl = 'https://www.google.com/maps/search/?api=1&amp;query=$latStr%2C$lngStr';
+
+    return '$erpNextHtmlStartMarker'
+        '<div style="margin-top:14px; padding:12px 14px; border:1px solid #cbd5e1; border-radius:8px; background:#f8fafc; font-size:12px; color:#1e293b;">'
+        '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">'
+        '<b style="font-size:13px; color:#0f172a;">Profiling Location Verification (Geotag)</b>'
+        '<span style="background:$badgeBg; color:$badgeFg; padding:2px 8px; border-radius:10px; font-size:11px; font-weight:600;">$statusText</span>'
+        '</div>'
+        '<div style="margin-bottom:4px;"><b>Specific Location:</b> $escLocation</div>'
+        '<div style="margin-bottom:4px;"><b>Coordinates (Lat, Lng):</b> <code>$escCoords</code>$escAccuracy</div>'
+        '<div style="margin-bottom:8px; color:#475569;"><b>Captured At:</b> $escCaptured</div>'
+        '<iframe width="100%" height="220" frameborder="0" scrolling="no" loading="lazy" '
+        'referrerpolicy="no-referrer-when-downgrade" '
+        'style="border:1px solid #cbd5e1; border-radius:6px; display:block;" '
+        'src="$embedUrl"></iframe>'
+        '<div style="margin-top:8px; font-size:11.5px;">'
+        '<a href="$osmUrl" target="_blank" rel="noopener noreferrer" style="color:#0284c7; font-weight:600; text-decoration:none; margin-right:14px;">Open Pin on OpenStreetMap &#8599;</a>'
+        '<a href="$gmapsUrl" target="_blank" rel="noopener noreferrer" style="color:#0284c7; font-weight:600; text-decoration:none;">Open Pin in Google Maps &#8599;</a>'
+        '</div>'
+        '</div>'
+        '$erpNextHtmlEndMarker';
+  }
+
+  /// Replaces an existing geotag HTML block inside `change_summary_html` cleanly on reconnect sync
+  /// without disturbing any existing `HCP Profile Submission` summary sections.
+  static String replaceErpNextHtmlBlock(
+    String existingHtml,
+    SubmissionGeotag updatedTag, {
+    SubmissionGeotag? previousTag,
+  }) {
+    final newBlock = updatedTag.toErpNextHtmlBlock();
+    final startIdx = existingHtml.indexOf(erpNextHtmlStartMarker);
+    final endIdx = existingHtml.indexOf(erpNextHtmlEndMarker);
+    if (startIdx != -1 && endIdx != -1 && endIdx >= startIdx) {
+      return existingHtml.substring(0, startIdx) +
+          newBlock +
+          existingHtml.substring(endIdx + erpNextHtmlEndMarker.length);
+    }
+    if (previousTag != null && existingHtml.contains('(Offline GPS Pin)')) {
+      return existingHtml.replaceAll(previousTag.displayLocation, updatedTag.displayLocation);
+    }
+    return existingHtml + newBlock;
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'latitude': latitude,
