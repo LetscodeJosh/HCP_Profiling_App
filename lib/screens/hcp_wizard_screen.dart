@@ -203,7 +203,20 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   void _triggerSilentGeotagCapture() {
     final int gen = ++_geotagGeneration;
     final apiService = Provider.of<ApiService>(context, listen: false);
-    final fut = GeotagService.captureCurrentGeotag(isOffline: apiService.isOffline);
+    final bool isOffline = apiService.isOffline;
+
+    // 1. Instant (<50ms) last-known GPS capture so fast offline/indoor submissions never miss coordinates
+    unawaited(
+      GeotagService.captureLastKnownGeotag(isOffline: isOffline).then((lastKnown) {
+        if (!mounted || !_consentGiven || gen != _geotagGeneration) return;
+        if (_capturedGeotag == null && lastKnown != null) {
+          _capturedGeotag = lastKnown;
+        }
+      }).catchError((_) {}),
+    );
+
+    // 2. Live GPS fix (and online address resolution) upgrades the provisional tag when available
+    final fut = GeotagService.captureCurrentGeotag(isOffline: isOffline);
     _pendingGeotagFuture = fut;
     unawaited(
       fut.then((tag) {
@@ -1400,16 +1413,29 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final String effectiveProfileAction = isExistingDoctor ? 'Existing HCP' : 'New HCP';
     final String effectiveHcpId = isExistingDoctor ? (matchedDoctor.name ?? '') : '';
 
-    // Wait briefly (max 1.5s) if silent Step 1 geotagging is still completing in background
+    // Wait briefly (max 2.5s) if live GPS capture/refinement is still completing in background
     SubmissionGeotag? effectiveGeotag = _capturedGeotag ?? widget.existingSubmission?.geotag;
-    if (effectiveGeotag == null && _pendingGeotagFuture != null) {
+    final bool needsLiveRefinement = effectiveGeotag == null ||
+        effectiveGeotag.source == 'gps_last_known' ||
+        (effectiveGeotag.isOfflineUnresolved && !apiService.isOffline);
+    if (needsLiveRefinement && _pendingGeotagFuture != null) {
       try {
-        effectiveGeotag = await _pendingGeotagFuture!.timeout(
-          const Duration(milliseconds: 1500),
+        final liveTag = await _pendingGeotagFuture!.timeout(
+          const Duration(milliseconds: 2500),
           onTimeout: () => null,
         );
-        if (effectiveGeotag != null) {
-          _capturedGeotag = effectiveGeotag;
+        if (liveTag != null) {
+          effectiveGeotag = liveTag;
+          _capturedGeotag = liveTag;
+        }
+      } catch (_) {}
+    }
+    if (effectiveGeotag == null) {
+      try {
+        final fallbackTag = await GeotagService.captureLastKnownGeotag(isOffline: apiService.isOffline);
+        if (fallbackTag != null) {
+          effectiveGeotag = fallbackTag;
+          _capturedGeotag = fallbackTag;
         }
       } catch (_) {}
     }

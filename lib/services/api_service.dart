@@ -658,6 +658,8 @@ class ApiService extends ChangeNotifier {
       syncSubmissionExecutorForTesting;
   @visibleForTesting
   Future<String?> Function(Uint8List bytes, String filename, String? doctype)? uploadFileOverrideForTesting;
+  @visibleForTesting
+  Future<bool> Function(String submissionName, SubmissionGeotag geotag)? postGeotagAuditOverrideForTesting;
 
   /// Detects connectivity drops (Wi-Fi off, airplane mode, blackholed hospital sockets, DNS failure).
   static bool isConnectivityError(Object error) {
@@ -6244,6 +6246,11 @@ class ApiService extends ChangeNotifier {
             final Map<String, Map<String, dynamic>> latestComments = {};
             for (var c in commData) {
               if (c is Map) {
+                final rawContent = c['content']?.toString() ?? '';
+                if (SubmissionGeotag.isGeotagAuditComment(rawContent) ||
+                    SubmissionGeotag.isGeotagAuditComment(cleanCommentHtml(rawContent))) {
+                  continue; // Never surface silent ERPNext geotag audit comments in mobile UI/rejections
+                }
                 final ref = c['reference_name']?.toString() ?? '';
                 if (ref.isNotEmpty && !latestComments.containsKey(ref)) {
                   latestComments[ref] = c.cast<String, dynamic>();
@@ -7189,6 +7196,15 @@ class ApiService extends ChangeNotifier {
           }
         }
 
+        // Persist silent geotag via Frappe Comment timeline so ERPNext's Python controller
+        // (which regenerates changes_json & change_summary_html on insert/save) cannot overwrite it.
+        if (submission.geotag != null) {
+          await _postSubmissionGeotagAudit(
+            submissionName: createdName,
+            geotag: submission.geotag!,
+          );
+        }
+
         if (confirmedServerData != null) {
           final rawData = Map<String, dynamic>.from(confirmedServerData);
           final currentWf = (rawData['workflow_state'] ?? '').toString().trim();
@@ -7205,7 +7221,10 @@ class ApiService extends ChangeNotifier {
               submittedSig.isNotEmpty) {
             rawData['consent_signature'] = submittedSig;
           }
-          final freshSub = HcpProfileSubmission.fromJson(rawData);
+          var freshSub = HcpProfileSubmission.fromJson(rawData);
+          if (freshSub.geotag == null && submission.geotag != null) {
+            freshSub = freshSub.copyWith(geotag: submission.geotag);
+          }
           await _updateSubmissionInLocalCache(freshSub);
           return freshSub;
         }
@@ -7217,7 +7236,10 @@ class ApiService extends ChangeNotifier {
       fallbackData['status'] = fallbackData['workflow_state'];
       fallbackData['application_status'] = (fallbackData['workflow_state'] == 'Processed') ? 'Applied' : 'Not Applied';
       fallbackData['profile_action'] = effectiveProfileAction;
-      final result = HcpProfileSubmission.fromJson(fallbackData);
+      var result = HcpProfileSubmission.fromJson(fallbackData);
+      if (result.geotag == null && submission.geotag != null) {
+        result = result.copyWith(geotag: submission.geotag);
+      }
       await _updateSubmissionInLocalCache(result);
       return result;
     } catch (e) {
@@ -7910,32 +7932,54 @@ class ApiService extends ChangeNotifier {
               }
             }
 
-            // Enrich any offline-captured GPS geotag with a resolved street/city/province address now that internet is live
+            // Enrich any offline-captured GPS geotag (from changes_json OR top-level geotag)
+            // with a resolved street/city/province address now that internet is live.
+            SubmissionGeotag? effectiveOfflineTag;
+            Map<String, dynamic>? decodedChangesMap;
             final rawChangesJsonStr = (remappedSubMap['changes_json'] ?? '').toString().trim();
             if (rawChangesJsonStr.isNotEmpty) {
               try {
-                final decodedChanges = jsonDecode(rawChangesJsonStr);
-                if (decodedChanges is Map && decodedChanges['geotag'] is Map) {
-                  final offlineTag = SubmissionGeotag.fromJson(decodedChanges['geotag']);
-                  if (offlineTag != null && offlineTag.isOfflineUnresolved) {
-                    final enrichedTag = await GeotagService.enrichAddressIfNeeded(offlineTag);
-                    if (!enrichedTag.isOfflineUnresolved) {
-                      final mutableChanges = Map<String, dynamic>.from(decodedChanges);
-                      mutableChanges['geotag'] = enrichedTag.toJson();
-                      remappedSubMap['changes_json'] = jsonEncode(mutableChanges);
-                      final existingHtml = (remappedSubMap['change_summary_html'] ?? '').toString();
-                      remappedSubMap['change_summary_html'] = SubmissionGeotag.replaceErpNextHtmlBlock(
-                        existingHtml,
-                        enrichedTag,
-                        previousTag: offlineTag,
-                      );
-                    }
+                final decoded = jsonDecode(rawChangesJsonStr);
+                if (decoded is Map) {
+                  decodedChangesMap = Map<String, dynamic>.from(decoded);
+                  if (decodedChangesMap['geotag'] is Map) {
+                    effectiveOfflineTag = SubmissionGeotag.fromJson(decodedChangesMap['geotag']);
                   }
                 }
               } catch (_) {}
             }
+            effectiveOfflineTag ??= SubmissionGeotag.fromJson(remappedSubMap['geotag']);
 
-            final subToSync = HcpProfileSubmission.fromJson(remappedSubMap);
+            if (effectiveOfflineTag != null) {
+              final SubmissionGeotag originalTag = effectiveOfflineTag;
+              SubmissionGeotag resolvedTag = effectiveOfflineTag;
+              if (resolvedTag.isOfflineUnresolved) {
+                try {
+                  resolvedTag = await GeotagService.enrichAddressIfNeeded(resolvedTag);
+                } catch (_) {}
+              }
+              effectiveOfflineTag = resolvedTag;
+              // Keep BOTH top-level remappedSubMap['geotag'] and changes_json['geotag'] in sync
+              // so HcpProfileSubmission.fromJson never shadows the enriched tag with a stale offline pin.
+              remappedSubMap['geotag'] = resolvedTag.toJson();
+              if (decodedChangesMap != null) {
+                decodedChangesMap['geotag'] = resolvedTag.toJson();
+                remappedSubMap['changes_json'] = jsonEncode(decodedChangesMap);
+              }
+              if (!resolvedTag.isOfflineUnresolved) {
+                final existingHtml = (remappedSubMap['change_summary_html'] ?? '').toString();
+                remappedSubMap['change_summary_html'] = SubmissionGeotag.replaceErpNextHtmlBlock(
+                  existingHtml,
+                  resolvedTag,
+                  previousTag: originalTag,
+                );
+              }
+            }
+
+            var subToSync = HcpProfileSubmission.fromJson(remappedSubMap);
+            if (subToSync.geotag == null && effectiveOfflineTag != null) {
+              subToSync = subToSync.copyWith(geotag: effectiveOfflineTag);
+            }
             HcpProfileSubmission syncedDoc;
             if (syncSubmissionExecutorForTesting != null) {
               syncedDoc = await syncSubmissionExecutorForTesting!(
@@ -7943,6 +7987,14 @@ class ApiService extends ChangeNotifier {
                 isResub,
                 isResub ? effectiveResubAction : rawResubAction,
               );
+              if (postGeotagAuditOverrideForTesting != null &&
+                  subToSync.geotag != null &&
+                  (syncedDoc.name ?? '').isNotEmpty) {
+                await _postSubmissionGeotagAudit(
+                  submissionName: syncedDoc.name!,
+                  geotag: subToSync.geotag!,
+                );
+              }
             } else if (isResub && existingSubName != null && existingSubName.isNotEmpty) {
               final updated = await updateSubmission(existingSubName, subToSync);
               syncedDoc = await applyWorkflowAction(updated, effectiveResubAction);
@@ -8448,6 +8500,16 @@ class ApiService extends ChangeNotifier {
           }
           payload['name'] = submissionName;
           updatedResult = HcpProfileSubmission.fromJson(payload);
+        }
+      }
+
+      if (submission.geotag != null) {
+        await _postSubmissionGeotagAudit(
+          submissionName: submissionName,
+          geotag: submission.geotag!,
+        );
+        if (updatedResult.geotag == null) {
+          updatedResult = updatedResult.copyWith(geotag: submission.geotag);
         }
       }
 
@@ -10003,6 +10065,97 @@ class ApiService extends ChangeNotifier {
     return false;
   }
 
+  /// Persists the silent Step 1 geotag audit payload onto ERPNext's native `Comment` timeline
+  /// for `HCP Profile Submission` (survives ERPNext's server-side controller overwriting `changes_json`
+  /// & `change_summary_html`, works for all roles including MedRep/DSM, and is filtered out of mobile UI).
+  Future<bool> _postSubmissionGeotagAudit({
+    required String submissionName,
+    required SubmissionGeotag geotag,
+  }) async {
+    final cleanName = submissionName.trim();
+    if (cleanName.isEmpty || cleanName.startsWith('OFFLINE-')) return false;
+    if (postGeotagAuditOverrideForTesting != null) {
+      return postGeotagAuditOverrideForTesting!(cleanName, geotag);
+    }
+    if (_isOffline) return false;
+    final content = geotag.toErpNextAuditComment();
+    if (content.isEmpty) return false;
+
+    try {
+      await ensureCsrfToken();
+      final authorName = (loggedInFullName != null && loggedInFullName!.trim().isNotEmpty)
+          ? loggedInFullName!.trim()
+          : (loggedInEmail ?? 'MedRep');
+      final authorEmail = (loggedInEmail != null && loggedInEmail!.trim().isNotEmpty)
+          ? loggedInEmail!.trim()
+          : 'administrator@profinsights.biz';
+
+      Future<http.Response> postWithCsrf(Uri target, Map<String, dynamic> bodyMap) async {
+        var resp = await http
+            .post(target, headers: _headers, body: jsonEncode(bodyMap))
+            .timeout(const Duration(seconds: 15));
+        if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+          _csrfToken = null;
+          await ensureCsrfToken();
+          resp = await http
+              .post(target, headers: _headers, body: jsonEncode(bodyMap))
+              .timeout(const Duration(seconds: 15));
+        }
+        return resp;
+      }
+
+      // Tier 1 (Primary — works for Sales User / MedRep, DSM, SFE, and Admin)
+      final addCommentResp = await postWithCsrf(
+        Uri.parse('$baseUrl/api/method/frappe.desk.form.utils.add_comment'),
+        {
+          'reference_doctype': 'HCP Profile Submission',
+          'reference_name': cleanName,
+          'content': content,
+          'comment_email': authorEmail,
+          'comment_by': authorName,
+        },
+      );
+      if (addCommentResp.statusCode == 200 || addCommentResp.statusCode == 201) {
+        AppLogger.d('ApiService', '[GEOTAG] Recorded ERPNext audit comment on $cleanName');
+        return true;
+      }
+
+      // Tier 2 Fallback: direct Comment REST resource
+      final restResp = await postWithCsrf(
+        Uri.parse('$baseUrl/api/resource/Comment'),
+        {
+          'doctype': 'Comment',
+          'comment_type': 'Comment',
+          'reference_doctype': 'HCP Profile Submission',
+          'reference_name': cleanName,
+          'content': content,
+        },
+      );
+      if (restResp.statusCode == 200 || restResp.statusCode == 201) {
+        AppLogger.d('ApiService', '[GEOTAG] Recorded ERPNext audit comment (REST) on $cleanName');
+        return true;
+      }
+
+      // Tier 3 Fallback: frappe.client.insert
+      final rpcResp = await postWithCsrf(
+        Uri.parse('$baseUrl/api/method/frappe.client.insert'),
+        {
+          'doc': {
+            'doctype': 'Comment',
+            'comment_type': 'Comment',
+            'reference_doctype': 'HCP Profile Submission',
+            'reference_name': cleanName,
+            'content': content,
+          },
+        },
+      );
+      return rpcResp.statusCode == 200 || rpcResp.statusCode == 201;
+    } catch (e) {
+      AppLogger.d('ApiService', '[GEOTAG] Non-blocking audit comment notice ($cleanName): $e');
+      return false;
+    }
+  }
+
   /// Clean HTML formatting and tags from Frappe rich text comments
   static String cleanCommentHtml(String raw) {
     return raw
@@ -10042,7 +10195,12 @@ class ApiService extends ChangeNotifier {
               if (c is Map) {
                 final map = Map<String, dynamic>.from(c);
                 final rawContent = map['content']?.toString() ?? '';
-                map['content'] = cleanCommentHtml(rawContent);
+                final cleanedContent = cleanCommentHtml(rawContent);
+                if (SubmissionGeotag.isGeotagAuditComment(rawContent) ||
+                    SubmissionGeotag.isGeotagAuditComment(cleanedContent)) {
+                  continue; // Strictly hide silent ERPNext geotag audit comments from mobile app
+                }
+                map['content'] = cleanedContent;
 
                 // Resolve friendly author name from docinfo user_info or comment_by
                 final owner = map['owner']?.toString() ?? '';
@@ -10093,11 +10251,21 @@ class ApiService extends ChangeNotifier {
       if (resp.statusCode == 200) {
         final body = jsonDecode(resp.body);
         final List<dynamic> data = body['data'] ?? [];
-        return data.map((c) {
-          final m = Map<String, dynamic>.from(c as Map);
-          m['content'] = cleanCommentHtml(m['content']?.toString() ?? '');
-          return m;
-        }).toList();
+        final List<Map<String, dynamic>> filtered = [];
+        for (final c in data) {
+          if (c is Map) {
+            final m = Map<String, dynamic>.from(c);
+            final rawContent = m['content']?.toString() ?? '';
+            final cleanedContent = cleanCommentHtml(rawContent);
+            if (SubmissionGeotag.isGeotagAuditComment(rawContent) ||
+                SubmissionGeotag.isGeotagAuditComment(cleanedContent)) {
+              continue; // Strictly hide silent ERPNext geotag audit comments from mobile app
+            }
+            m['content'] = cleanedContent;
+            filtered.add(m);
+          }
+        }
+        return filtered;
       }
     } catch (e) {
       AppLogger.d('ApiService', '[COMMENT] Fetch via resource/Comment fallback error: $e');

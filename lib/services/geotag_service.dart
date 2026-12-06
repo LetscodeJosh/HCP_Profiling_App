@@ -100,7 +100,89 @@ class SubmissionGeotag {
 
   static const String erpNextHtmlStartMarker = '<!--GEOTAG_VERIFICATION_START-->';
   static const String erpNextHtmlEndMarker = '<!--GEOTAG_VERIFICATION_END-->';
+  static const String erpNextAuditTag = '[HCP_GEOTAG_VERIFIED]';
   static const HtmlEscape _htmlEscaper = HtmlEscape(HtmlEscapeMode.element);
+
+  bool get hasValidCoordinates =>
+      latitude.isFinite &&
+      longitude.isFinite &&
+      latitude.abs() <= 90 &&
+      longitude.abs() <= 180 &&
+      !(latitude == 0 && longitude == 0);
+
+  static String _sanitizeAuditToken(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\r\n|<>]+'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Generates a Frappe-sanitizer-proof structured audit comment stored on ERPNext `Comment`
+  /// (never overwritten by the `HCP Profile Submission` Python controller and filtered out of mobile UI).
+  String toErpNextAuditComment() {
+    if (!hasValidCoordinates) return '';
+    final loc = _sanitizeAuditToken(displayLocation);
+    final coords = formattedCoordinates;
+    final acc = (accuracyMeters != null && accuracyMeters!.isFinite && accuracyMeters! >= 0)
+        ? '±${accuracyMeters!.round()}m'
+        : 'N/A';
+    final captured = _sanitizeAuditToken(capturedAt);
+    final src = _sanitizeAuditToken(source.isNotEmpty ? source : 'gps_online');
+    return '$erpNextAuditTag | Location: $loc | Coordinates: $coords | Accuracy: $acc | Captured: $captured | Source: $src';
+  }
+
+  /// Returns true if a Frappe `Comment.content` string is an internal geotag audit record.
+  static bool isGeotagAuditComment(String raw) {
+    return raw.contains(erpNextAuditTag) || raw.contains('HCP_GEOTAG_META');
+  }
+
+  /// Parses a `[HCP_GEOTAG_VERIFIED]` audit comment back into a [SubmissionGeotag].
+  static SubmissionGeotag? fromAuditComment(String raw) {
+    if (!isGeotagAuditComment(raw)) return null;
+    final clean = raw
+        .replaceAll(RegExp(r'<[^>]*>'), ' ')
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll(r'&#39;', "'")
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+
+    final coordMatch = RegExp(
+      r'Coordinates:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)',
+      caseSensitive: false,
+    ).firstMatch(clean);
+    if (coordMatch == null) return null;
+    final lat = double.tryParse(coordMatch.group(1) ?? '');
+    final lng = double.tryParse(coordMatch.group(2) ?? '');
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) return null;
+    if (lat.abs() > 90 || lng.abs() > 180 || (lat == 0 && lng == 0)) return null;
+
+    String? extractField(String key) {
+      final m = RegExp('$key:\\s*([^|]+)', caseSensitive: false).firstMatch(clean);
+      final val = m?.group(1)?.trim() ?? '';
+      return val.isNotEmpty ? val : null;
+    }
+
+    final rawLoc = extractField('Location');
+    final parsedAddr = (rawLoc != null && !rawLoc.contains('(Offline GPS Pin)')) ? rawLoc : null;
+    final rawAcc = extractField('Accuracy') ?? '';
+    final accMatch = RegExp(r'(\d+(?:\.\d+)?)').firstMatch(rawAcc);
+    final acc = accMatch != null ? double.tryParse(accMatch.group(1)!) : null;
+    final captured = extractField('Captured') ?? DateTime.now().toIso8601String();
+    final src = extractField('Source') ?? 'gps_online';
+
+    return SubmissionGeotag(
+      latitude: lat,
+      longitude: lng,
+      accuracyMeters: acc,
+      address: parsedAddr,
+      capturedAt: captured,
+      source: src,
+    );
+  }
 
   /// Generates an HTML-escaped Geotag Verification Card + interactive OpenStreetMap pin map
   /// strictly for ERPNext Desk (`HCP Profile Submission.change_summary_html`).
@@ -203,7 +285,7 @@ class SubmissionGeotag {
     final map = Map<String, dynamic>.from(raw);
     final lat = _parseDouble(map['latitude'] ?? map['lat'] ?? map['geotag_latitude']);
     final lng = _parseDouble(map['longitude'] ?? map['lng'] ?? map['lon'] ?? map['geotag_longitude']);
-    if (lat == null || lng == null) return null;
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) return null;
     if (lat.abs() > 90 || lng.abs() > 180) return null;
     if (lat == 0 && lng == 0) return null;
 
@@ -240,7 +322,47 @@ class GeotagService {
   static Future<SubmissionGeotag?> Function({required bool isOffline})? captureOverrideForTesting;
 
   @visibleForTesting
+  static Future<SubmissionGeotag?> Function({required bool isOffline})? lastKnownOverrideForTesting;
+
+  @visibleForTesting
   static Future<Map<String, String>?> Function(double lat, double lng)? reverseGeocodeOverrideForTesting;
+
+  /// Ultra-fast (<50ms) non-prompting lookup of the device's cached last-known GPS fix.
+  /// Never requests OS permissions or calls reverse geocoding so offline/indoor submits capture instantly.
+  static Future<SubmissionGeotag?> captureLastKnownGeotag({
+    required bool isOffline,
+  }) async {
+    if (lastKnownOverrideForTesting != null) {
+      return lastKnownOverrideForTesting!(isOffline: isOffline);
+    }
+    try {
+      final platform = GeolocatorPlatform.instance;
+      final permission = await platform.checkPermission();
+      if (permission != LocationPermission.whileInUse &&
+          permission != LocationPermission.always) {
+        return null;
+      }
+      final pos = await platform.getLastKnownPosition();
+      if (pos == null ||
+          !pos.latitude.isFinite ||
+          !pos.longitude.isFinite ||
+          pos.latitude.abs() > 90 ||
+          pos.longitude.abs() > 180 ||
+          (pos.latitude == 0 && pos.longitude == 0)) {
+        return null;
+      }
+      return SubmissionGeotag(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        accuracyMeters: (pos.accuracy.isFinite && pos.accuracy >= 0) ? pos.accuracy : null,
+        capturedAt: DateTime.now().toIso8601String(),
+        source: isOffline ? 'gps_offline' : 'gps_last_known',
+      );
+    } catch (e) {
+      AppLogger.d('GeotagService', 'Last-known GPS lookup skipped: $e');
+      return null;
+    }
+  }
 
   /// Silently captures device GPS coordinates and resolves human-readable location when online.
   /// Returns `null` cleanly if GPS hardware or permissions are unavailable.
@@ -272,9 +394,9 @@ class GeotagService {
       if (serviceEnabled) {
         try {
           pos = await platform.getCurrentPosition(
-            locationSettings: const LocationSettings(
-              accuracy: LocationAccuracy.high,
-              timeLimit: Duration(seconds: 6),
+            locationSettings: LocationSettings(
+              accuracy: isOffline ? LocationAccuracy.medium : LocationAccuracy.high,
+              timeLimit: Duration(seconds: isOffline ? 3 : 6),
             ),
           );
         } catch (e) {
@@ -293,7 +415,14 @@ class GeotagService {
         }
       }
 
-      if (pos == null) return null;
+      if (pos == null ||
+          !pos.latitude.isFinite ||
+          !pos.longitude.isFinite ||
+          pos.latitude.abs() > 90 ||
+          pos.longitude.abs() > 180 ||
+          (pos.latitude == 0 && pos.longitude == 0)) {
+        return null;
+      }
 
       final capturedAt = DateTime.now().toIso8601String();
       var geotag = SubmissionGeotag(

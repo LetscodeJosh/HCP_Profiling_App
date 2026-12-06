@@ -142,6 +142,7 @@ void main() {
   group('T2 — Silent Step 1 Geotagging (ERPNext DocType Only, Hidden in Mobile App)', () {
     tearDown(() {
       GeotagService.captureOverrideForTesting = null;
+      GeotagService.lastKnownOverrideForTesting = null;
       GeotagService.reverseGeocodeOverrideForTesting = null;
     });
 
@@ -237,9 +238,16 @@ void main() {
       );
 
       HcpProfileSubmission? syncedSub;
+      String? auditSubmissionName;
+      SubmissionGeotag? auditGeotag;
       api.syncSubmissionExecutorForTesting = (sub, isResub, resubAction) async {
         syncedSub = sub;
         return sub.copyWith(name: 'HPS-GEO-LIVE', workflowState: 'Processed', isPendingSync: false);
+      };
+      api.postGeotagAuditOverrideForTesting = (subName, tag) async {
+        auditSubmissionName = subName;
+        auditGeotag = tag;
+        return true;
       };
 
       api.setOfflineModeForTesting(false);
@@ -253,6 +261,11 @@ void main() {
       expect(syncedSub!.geotag!.displayLocation, 'Espana Blvd, Sampaloc, Manila, Metro Manila');
       final decodedChanges = jsonDecode(syncedSub!.changesJson!) as Map<String, dynamic>;
       expect(decodedChanges['geotag']['city'], 'Manila');
+      // Verify ERPNext server-proof Comment audit fired with enriched geotag on the synced doc
+      expect(auditSubmissionName, 'HPS-GEO-LIVE');
+      expect(auditGeotag, isNotNull);
+      expect(auditGeotag!.source, 'gps_online');
+      expect(auditGeotag!.displayLocation, 'Espana Blvd, Sampaloc, Manila, Metro Manila');
       // Verify ERPNext DocType change_summary_html preserves existing summary AND upgrades to verified map card
       expect(syncedSub!.changeSummaryHtml, contains('<h3>Summary of Changes</h3>'));
       expect(syncedSub!.changeSummaryHtml, contains('GPS Verified'));
@@ -260,6 +273,36 @@ void main() {
       expect(syncedSub!.changeSummaryHtml, contains('Espana Blvd, Sampaloc, Manila, Metro Manila'));
       expect(syncedSub!.changeSummaryHtml, contains('https://www.openstreetmap.org/export/embed.html?'));
       expect(syncedSub!.changeSummaryHtml, contains('marker=14.609100%2C120.989500'));
+    });
+
+    test('toErpNextAuditComment survives Frappe Quill HTML wrapping and filters out of mobile comments', () {
+      const tag = SubmissionGeotag(
+        latitude: 14.554729,
+        longitude: 121.024445,
+        accuracyMeters: 14.6,
+        street: 'Ayala | Ave <script>',
+        barangay: 'Bel-Air',
+        city: 'Makati City',
+        province: 'Metro Manila',
+        capturedAt: '2026-12-06T23:27:03',
+        source: 'gps_online',
+      );
+      final audit = tag.toErpNextAuditComment();
+      expect(audit, startsWith('[HCP_GEOTAG_VERIFIED] | Location: '));
+      expect(audit, contains('Coordinates: 14.554729, 121.024445'));
+      expect(audit, contains('Accuracy: ±15m'));
+      expect(audit, isNot(contains('<script>')));
+      expect(SubmissionGeotag.isGeotagAuditComment(audit), isTrue);
+      expect(SubmissionGeotag.isGeotagAuditComment('Incomplete doctor details'), isFalse);
+
+      final wrappedByFrappe = '<div class="ql-editor read-mode"><p>$audit</p></div>';
+      final parsed = SubmissionGeotag.fromAuditComment(wrappedByFrappe);
+      expect(parsed, isNotNull);
+      expect(parsed!.latitude, closeTo(14.554729, 0.000001));
+      expect(parsed.longitude, closeTo(121.024445, 0.000001));
+      expect(parsed.accuracyMeters, 15.0);
+      expect(parsed.source, 'gps_online');
+      expect(parsed.displayLocation, contains('Makati City'));
     });
 
     test('toErpNextHtmlBlock escapes untrusted reverse-geocode HTML, embeds pin map links, and never alters New Doctor detection', () {

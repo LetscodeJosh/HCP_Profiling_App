@@ -368,7 +368,7 @@ class HcpProfileSubmission {
           ? LocationResolver.resolveInstitutionId(institution)
           : resolvedPrimary.workplaceId;
 
-      return DataSanitizer.sanitizePayload({
+      final sanitized = DataSanitizer.sanitizePayload({
         if (name != null) 'name': name,
         'hcp_name': hcpName,
         'hcp_full_name': computedFullName.isNotEmpty ? computedFullName : null,
@@ -423,6 +423,11 @@ class HcpProfileSubmission {
       if (rejectedBy != null) 'rejected_by': rejectedBy,
       if (rejectedInstitutionTag != null) 'rejected_institution_tag': rejectedInstitutionTag,
     });
+    // Preserve geotag verbatim after DataSanitizer (stripped from ERPNext REST fields by allowedDoctypeFields)
+    if (geotag != null) {
+      sanitized['geotag'] = geotag!.toJson();
+    }
+    return sanitized;
   }
 
   // Countermeasure 1: Semantic Locks (Application-level status properties)
