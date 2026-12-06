@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'lookup_models.dart';
 import '../services/data_sanitizer.dart';
+import '../services/geotag_service.dart';
 
 class HcpProfileSubmission {
   final String? name;
@@ -51,9 +52,12 @@ class HcpProfileSubmission {
   final bool isPendingSync;
   final String? localQueueId;
   final String? syncError;
+  final SubmissionGeotag? geotag;
 
   bool get isOfflinePendingSync =>
       isPendingSync || (name != null && name!.startsWith('OFFLINE-'));
+
+  bool get hasGeotag => geotag != null;
 
   bool isWorkplaceRejected([List<Institution>? dynamicInsts]) {
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
@@ -153,6 +157,7 @@ class HcpProfileSubmission {
     this.isPendingSync = false,
     this.localQueueId,
     this.syncError,
+    this.geotag,
   });
 
   factory HcpProfileSubmission.fromJson(Map<String, dynamic> json) {
@@ -250,6 +255,18 @@ class HcpProfileSubmission {
       regionIdOrName: rawReg,
     );
 
+    // Parse optional geotag from top-level fields OR embedded changes_json['geotag']
+    SubmissionGeotag? parsedGeotag = SubmissionGeotag.fromJson(json['geotag']) ??
+        SubmissionGeotag.fromJson(json);
+    if (parsedGeotag == null && rawChangesJson.trim().isNotEmpty) {
+      try {
+        final decodedChanges = jsonDecode(rawChangesJson);
+        if (decodedChanges is Map && decodedChanges['geotag'] is Map) {
+          parsedGeotag = SubmissionGeotag.fromJson(decodedChanges['geotag']);
+        }
+      } catch (_) {}
+    }
+
     return HcpProfileSubmission(
       name: json['name'],
       hcpName: json['hcp_name'] ?? '',
@@ -307,6 +324,7 @@ class HcpProfileSubmission {
           (json['name'] != null && json['name'].toString().startsWith('OFFLINE-')),
       localQueueId: json['local_queue_id']?.toString(),
       syncError: json['sync_error']?.toString(),
+      geotag: parsedGeotag,
     );
   }
 
@@ -464,6 +482,7 @@ class HcpProfileSubmission {
     bool? isPendingSync,
     String? localQueueId,
     String? syncError,
+    SubmissionGeotag? geotag,
   }) {
     return HcpProfileSubmission(
       name: name ?? this.name,
@@ -514,6 +533,7 @@ class HcpProfileSubmission {
       isPendingSync: isPendingSync ?? this.isPendingSync,
       localQueueId: localQueueId ?? this.localQueueId,
       syncError: syncError ?? this.syncError,
+      geotag: geotag ?? this.geotag,
     );
   }
 

@@ -196,23 +196,339 @@ abstract class OfflineSyncStore {
   Future<void> deleteMediaFile(String? path);
 }
 
-/// Production SQLite Offline Sync Store (`pims_mcp_offline.db`).
+/// Internal SQLite record for an offline-enrolled account in `offline_auth_vault`.
+/// Stores ONLY a salted PBKDF2-HMAC-SHA256 password verifier (never plaintext passwords)
+/// alongside the exact role, employee, program, and territory/salesperson snapshots
+/// required for 100% accurate offline role & district isolation.
+class OfflineAuthVaultRecord {
+  final String email;
+  final String serverUrl;
+  final String passwordHash;
+  final String salt;
+  final String kdfAlg;
+  final int kdfIterations;
+  final String? fullName;
+  final String userPosition;
+  final String roleProfile;
+  final List<String> roleNames;
+  final bool isRoleAuthorized;
+  final bool hasSfeRole;
+  final String designation;
+  final String? employeeId;
+  final String? employeeReportsTo;
+  final String? employeeCompany;
+  final String? employeeDepartment;
+  final String? employeeBranch;
+  final String selectedProgram;
+  final List<String> availablePrograms;
+  final List<Map<String, dynamic>> territoryInfos;
+  final List<Map<String, dynamic>> salesPersons;
+  final int failedAttempts;
+  final String? lockedUntil;
+  final String lastOnlineAuthAt;
+  final String? lastOfflineAuthAt;
+  final String updatedAt;
+
+  const OfflineAuthVaultRecord({
+    required this.email,
+    required this.serverUrl,
+    required this.passwordHash,
+    required this.salt,
+    this.kdfAlg = 'PBKDF2-HMAC-SHA256',
+    this.kdfIterations = 100000,
+    this.fullName,
+    required this.userPosition,
+    required this.roleProfile,
+    this.roleNames = const [],
+    this.isRoleAuthorized = true,
+    this.hasSfeRole = false,
+    this.designation = '',
+    this.employeeId,
+    this.employeeReportsTo,
+    this.employeeCompany,
+    this.employeeDepartment,
+    this.employeeBranch,
+    this.selectedProgram = 'COREnergy',
+    this.availablePrograms = const [],
+    this.territoryInfos = const [],
+    this.salesPersons = const [],
+    this.failedAttempts = 0,
+    this.lockedUntil,
+    required this.lastOnlineAuthAt,
+    this.lastOfflineAuthAt,
+    required this.updatedAt,
+  });
+
+  OfflineVaultAccountSummary toRedactedSummary() {
+    return OfflineVaultAccountSummary(
+      email: email,
+      serverUrl: serverUrl,
+      fullName: fullName,
+      userPosition: userPosition,
+      roleProfile: roleProfile,
+      designation: designation,
+      selectedProgram: selectedProgram,
+      lastOnlineAuthAt: lastOnlineAuthAt,
+      lastOfflineAuthAt: lastOfflineAuthAt,
+      failedAttempts: failedAttempts,
+      isLocked: lockedUntil != null &&
+          DateTime.tryParse(lockedUntil!) != null &&
+          DateTime.tryParse(lockedUntil!)!.isAfter(DateTime.now()),
+    );
+  }
+
+  OfflineAuthVaultRecord copyWith({
+    String? passwordHash,
+    String? salt,
+    int? kdfIterations,
+    String? fullName,
+    String? userPosition,
+    String? roleProfile,
+    List<String>? roleNames,
+    bool? isRoleAuthorized,
+    bool? hasSfeRole,
+    String? designation,
+    String? employeeId,
+    String? employeeReportsTo,
+    String? employeeCompany,
+    String? employeeDepartment,
+    String? employeeBranch,
+    String? selectedProgram,
+    List<String>? availablePrograms,
+    List<Map<String, dynamic>>? territoryInfos,
+    List<Map<String, dynamic>>? salesPersons,
+    int? failedAttempts,
+    String? lockedUntil,
+    bool clearLockedUntil = false,
+    String? lastOnlineAuthAt,
+    String? lastOfflineAuthAt,
+    String? updatedAt,
+  }) {
+    return OfflineAuthVaultRecord(
+      email: email,
+      serverUrl: serverUrl,
+      passwordHash: passwordHash ?? this.passwordHash,
+      salt: salt ?? this.salt,
+      kdfAlg: kdfAlg,
+      kdfIterations: kdfIterations ?? this.kdfIterations,
+      fullName: fullName ?? this.fullName,
+      userPosition: userPosition ?? this.userPosition,
+      roleProfile: roleProfile ?? this.roleProfile,
+      roleNames: roleNames ?? this.roleNames,
+      isRoleAuthorized: isRoleAuthorized ?? this.isRoleAuthorized,
+      hasSfeRole: hasSfeRole ?? this.hasSfeRole,
+      designation: designation ?? this.designation,
+      employeeId: employeeId ?? this.employeeId,
+      employeeReportsTo: employeeReportsTo ?? this.employeeReportsTo,
+      employeeCompany: employeeCompany ?? this.employeeCompany,
+      employeeDepartment: employeeDepartment ?? this.employeeDepartment,
+      employeeBranch: employeeBranch ?? this.employeeBranch,
+      selectedProgram: selectedProgram ?? this.selectedProgram,
+      availablePrograms: availablePrograms ?? this.availablePrograms,
+      territoryInfos: territoryInfos ?? this.territoryInfos,
+      salesPersons: salesPersons ?? this.salesPersons,
+      failedAttempts: failedAttempts ?? this.failedAttempts,
+      lockedUntil: clearLockedUntil ? null : (lockedUntil ?? this.lockedUntil),
+      lastOnlineAuthAt: lastOnlineAuthAt ?? this.lastOnlineAuthAt,
+      lastOfflineAuthAt: lastOfflineAuthAt ?? this.lastOfflineAuthAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  Map<String, dynamic> toDbMap() {
+    return {
+      'email': email.trim().toLowerCase(),
+      'server_url': serverUrl.trim().toLowerCase(),
+      'password_hash': passwordHash,
+      'salt': salt,
+      'kdf_alg': kdfAlg,
+      'kdf_iterations': kdfIterations,
+      'full_name': fullName,
+      'user_position': userPosition,
+      'role_profile': roleProfile,
+      'role_names_json': jsonEncode(roleNames),
+      'is_role_authorized': isRoleAuthorized ? 1 : 0,
+      'has_sfe_role': hasSfeRole ? 1 : 0,
+      'designation': designation,
+      'employee_id': employeeId,
+      'employee_reports_to': employeeReportsTo,
+      'employee_company': employeeCompany,
+      'employee_department': employeeDepartment,
+      'employee_branch': employeeBranch,
+      'selected_program': selectedProgram,
+      'available_programs_json': jsonEncode(availablePrograms),
+      'territory_infos_json': jsonEncode(territoryInfos),
+      'sales_persons_json': jsonEncode(salesPersons),
+      'failed_attempts': failedAttempts,
+      'locked_until': lockedUntil,
+      'last_online_auth_at': lastOnlineAuthAt,
+      'last_offline_auth_at': lastOfflineAuthAt,
+      'updated_at': updatedAt,
+    };
+  }
+
+  static List<String> _decodeStringList(dynamic raw) {
+    if (raw == null) return const [];
+    try {
+      final decoded = raw is String ? jsonDecode(raw) : raw;
+      if (decoded is List) {
+        return decoded.map((e) => e.toString()).where((s) => s.isNotEmpty).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  static List<Map<String, dynamic>> _decodeMapList(dynamic raw) {
+    if (raw == null) return const [];
+    try {
+      final decoded = raw is String ? jsonDecode(raw) : raw;
+      if (decoded is List) {
+        return decoded.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+      }
+    } catch (_) {}
+    return const [];
+  }
+
+  factory OfflineAuthVaultRecord.fromDbMap(Map<String, dynamic> map) {
+    return OfflineAuthVaultRecord(
+      email: (map['email'] ?? '').toString().trim().toLowerCase(),
+      serverUrl: (map['server_url'] ?? '').toString().trim().toLowerCase(),
+      passwordHash: (map['password_hash'] ?? '').toString(),
+      salt: (map['salt'] ?? '').toString(),
+      kdfAlg: (map['kdf_alg'] ?? 'PBKDF2-HMAC-SHA256').toString(),
+      kdfIterations: map['kdf_iterations'] is int
+          ? map['kdf_iterations'] as int
+          : int.tryParse('${map['kdf_iterations']}') ?? 100000,
+      fullName: map['full_name']?.toString(),
+      userPosition: (map['user_position'] ?? 'medRep').toString(),
+      roleProfile: (map['role_profile'] ?? '').toString(),
+      roleNames: _decodeStringList(map['role_names_json']),
+      isRoleAuthorized: map['is_role_authorized'] == 1 || map['is_role_authorized'] == true,
+      hasSfeRole: map['has_sfe_role'] == 1 || map['has_sfe_role'] == true,
+      designation: (map['designation'] ?? '').toString(),
+      employeeId: map['employee_id']?.toString(),
+      employeeReportsTo: map['employee_reports_to']?.toString(),
+      employeeCompany: map['employee_company']?.toString(),
+      employeeDepartment: map['employee_department']?.toString(),
+      employeeBranch: map['employee_branch']?.toString(),
+      selectedProgram: (map['selected_program'] ?? 'COREnergy').toString(),
+      availablePrograms: _decodeStringList(map['available_programs_json']),
+      territoryInfos: _decodeMapList(map['territory_infos_json']),
+      salesPersons: _decodeMapList(map['sales_persons_json']),
+      failedAttempts: map['failed_attempts'] is int
+          ? map['failed_attempts'] as int
+          : int.tryParse('${map['failed_attempts']}') ?? 0,
+      lockedUntil: map['locked_until']?.toString(),
+      lastOnlineAuthAt: (map['last_online_auth_at'] ?? '').toString(),
+      lastOfflineAuthAt: map['last_offline_auth_at']?.toString(),
+      updatedAt: (map['updated_at'] ?? '').toString(),
+    );
+  }
+}
+
+/// Strictly redacted vault summary DTO for Manager/Admin-only audit views.
+/// Never contains password hashes, salts, or secrets.
+class OfflineVaultAccountSummary {
+  final String email;
+  final String serverUrl;
+  final String? fullName;
+  final String userPosition;
+  final String roleProfile;
+  final String designation;
+  final String selectedProgram;
+  final String lastOnlineAuthAt;
+  final String? lastOfflineAuthAt;
+  final int failedAttempts;
+  final bool isLocked;
+
+  const OfflineVaultAccountSummary({
+    required this.email,
+    required this.serverUrl,
+    this.fullName,
+    required this.userPosition,
+    required this.roleProfile,
+    required this.designation,
+    required this.selectedProgram,
+    required this.lastOnlineAuthAt,
+    this.lastOfflineAuthAt,
+    required this.failedAttempts,
+    required this.isLocked,
+  });
+}
+
+/// Abstract storage contract for the Offline Login Credential Vault.
+abstract class OfflineAuthVaultStore {
+  Future<void> upsertVaultRecord(OfflineAuthVaultRecord record);
+  Future<OfflineAuthVaultRecord?> getVaultRecord({
+    required String email,
+    required String serverUrl,
+  });
+  Future<void> updateVaultAuthState({
+    required String email,
+    required String serverUrl,
+    required int failedAttempts,
+    String? lockedUntil,
+    bool clearLockedUntil = false,
+    String? lastOfflineAuthAt,
+  });
+  Future<List<OfflineVaultAccountSummary>> listRedactedSummaries({String? serverUrl});
+  Future<void> removeVaultRecord({required String email, required String serverUrl});
+}
+
+/// Production SQLite Offline Sync & Secure Auth Vault Store (`pims_mcp_offline.db`).
 /// Falls back cleanly to a protected JSON file in Application Support on desktop/headless platforms
 /// where native SQLite bindings are unavailable.
-class DbHelper implements OfflineSyncStore {
+class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
   DbHelper._internal();
   static final DbHelper instance = DbHelper._internal();
 
   static const String _dbName = 'pims_mcp_offline.db';
-  static const int _dbVersion = 1;
+  static const int _dbVersion = 2;
   static const String _queueTable = 'offline_queue';
   static const String _idMapTable = 'offline_id_map';
+  static const String _authVaultTable = 'offline_auth_vault';
 
   Database? _db;
   bool _useJsonFallback = false;
   List<OfflineQueueItem> _fallbackQueue = [];
   final Map<String, Map<String, String>> _fallbackIdMaps = {}; // owner -> {localId: serverId}
+  final Map<String, OfflineAuthVaultRecord> _fallbackAuthVault = {}; // "email::serverUrl" -> record
   bool _fallbackLoaded = false;
+
+  static Future<void> _createAuthVaultTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_authVaultTable (
+        email TEXT NOT NULL,
+        server_url TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        salt TEXT NOT NULL,
+        kdf_alg TEXT NOT NULL DEFAULT 'PBKDF2-HMAC-SHA256',
+        kdf_iterations INTEGER NOT NULL DEFAULT 100000,
+        full_name TEXT,
+        user_position TEXT NOT NULL,
+        role_profile TEXT NOT NULL,
+        role_names_json TEXT NOT NULL DEFAULT '[]',
+        is_role_authorized INTEGER NOT NULL DEFAULT 1,
+        has_sfe_role INTEGER NOT NULL DEFAULT 0,
+        designation TEXT NOT NULL DEFAULT '',
+        employee_id TEXT,
+        employee_reports_to TEXT,
+        employee_company TEXT,
+        employee_department TEXT,
+        employee_branch TEXT,
+        selected_program TEXT NOT NULL DEFAULT 'COREnergy',
+        available_programs_json TEXT NOT NULL DEFAULT '[]',
+        territory_infos_json TEXT NOT NULL DEFAULT '[]',
+        sales_persons_json TEXT NOT NULL DEFAULT '[]',
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
+        locked_until TEXT,
+        last_online_auth_at TEXT NOT NULL,
+        last_offline_auth_at TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (email, server_url)
+      )
+    ''');
+  }
 
   Future<Database?> _getDatabase() async {
     if (_useJsonFallback) return null;
@@ -225,7 +541,7 @@ class DbHelper implements OfflineSyncStore {
         version: _dbVersion,
         onCreate: (db, version) async {
           await db.execute('''
-            CREATE TABLE $_queueTable (
+            CREATE TABLE IF NOT EXISTS $_queueTable (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               local_id TEXT NOT NULL UNIQUE,
               owner_user TEXT NOT NULL,
@@ -242,17 +558,23 @@ class DbHelper implements OfflineSyncStore {
             )
           ''');
           await db.execute('''
-            CREATE INDEX idx_offline_queue_owner_prio
+            CREATE INDEX IF NOT EXISTS idx_offline_queue_owner_prio
             ON $_queueTable (owner_user, priority, id)
           ''');
           await db.execute('''
-            CREATE TABLE $_idMapTable (
+            CREATE TABLE IF NOT EXISTS $_idMapTable (
               local_id TEXT PRIMARY KEY,
               server_id TEXT NOT NULL,
               owner_user TEXT NOT NULL,
               created_at TEXT NOT NULL
             )
           ''');
+          await _createAuthVaultTable(db);
+        },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await _createAuthVaultTable(db);
+          }
         },
       );
       return _db;
@@ -297,6 +619,15 @@ class DbHelper implements OfflineSyncStore {
               }
             });
           }
+          final rawVault = decoded['auth_vault'];
+          if (rawVault is List) {
+            for (final v in rawVault.whereType<Map>()) {
+              final rec = OfflineAuthVaultRecord.fromDbMap(Map<String, dynamic>.from(v));
+              if (rec.email.isNotEmpty) {
+                _fallbackAuthVault['${rec.email}::${rec.serverUrl}'] = rec;
+              }
+            }
+          }
         }
       }
     } catch (e) {
@@ -311,6 +642,7 @@ class DbHelper implements OfflineSyncStore {
       await file.writeAsString(jsonEncode({
         'queue': _fallbackQueue.map((e) => e.toDbMap()).toList(),
         'id_maps': _fallbackIdMaps,
+        'auth_vault': _fallbackAuthVault.values.map((e) => e.toDbMap()).toList(),
       }));
     } catch (e) {
       AppLogger.w('DbHelper', 'Fallback queue persist error: $e');
@@ -558,6 +890,202 @@ class DbHelper implements OfflineSyncStore {
     } catch (e) {
       AppLogger.d('DbHelper', 'Non-blocking offline media delete notice: $e');
     }
+  }
+
+  // =========================================================================
+  // OfflineAuthVaultStore Implementation (SQLite v2 `offline_auth_vault`)
+  // =========================================================================
+
+  String _vaultKey(String email, String serverUrl) =>
+      '${email.trim().toLowerCase()}::${serverUrl.trim().toLowerCase()}';
+
+  @override
+  Future<void> upsertVaultRecord(OfflineAuthVaultRecord record) async {
+    final db = await _getDatabase();
+    if (db != null) {
+      await db.insert(
+        _authVaultTable,
+        record.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      return;
+    }
+    await _loadJsonFallback();
+    _fallbackAuthVault[_vaultKey(record.email, record.serverUrl)] = record;
+    await _persistJsonFallback();
+  }
+
+  @override
+  Future<OfflineAuthVaultRecord?> getVaultRecord({
+    required String email,
+    required String serverUrl,
+  }) async {
+    final normEmail = email.trim().toLowerCase();
+    final normUrl = serverUrl.trim().toLowerCase();
+    if (normEmail.isEmpty) return null;
+    final db = await _getDatabase();
+    if (db != null) {
+      final rows = await db.query(
+        _authVaultTable,
+        where: 'email = ? AND server_url = ?',
+        whereArgs: [normEmail, normUrl],
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+      return OfflineAuthVaultRecord.fromDbMap(rows.first);
+    }
+    await _loadJsonFallback();
+    return _fallbackAuthVault[_vaultKey(normEmail, normUrl)];
+  }
+
+  @override
+  Future<void> updateVaultAuthState({
+    required String email,
+    required String serverUrl,
+    required int failedAttempts,
+    String? lockedUntil,
+    bool clearLockedUntil = false,
+    String? lastOfflineAuthAt,
+  }) async {
+    final normEmail = email.trim().toLowerCase();
+    final normUrl = serverUrl.trim().toLowerCase();
+    final nowIso = DateTime.now().toIso8601String();
+    final db = await _getDatabase();
+    if (db != null) {
+      final values = <String, dynamic>{
+        'failed_attempts': failedAttempts,
+        'updated_at': nowIso,
+      };
+      if (clearLockedUntil) {
+        values['locked_until'] = null;
+      } else if (lockedUntil != null) {
+        values['locked_until'] = lockedUntil;
+      }
+      if (lastOfflineAuthAt != null) {
+        values['last_offline_auth_at'] = lastOfflineAuthAt;
+      }
+      await db.update(
+        _authVaultTable,
+        values,
+        where: 'email = ? AND server_url = ?',
+        whereArgs: [normEmail, normUrl],
+      );
+      return;
+    }
+    await _loadJsonFallback();
+    final key = _vaultKey(normEmail, normUrl);
+    final existing = _fallbackAuthVault[key];
+    if (existing != null) {
+      _fallbackAuthVault[key] = existing.copyWith(
+        failedAttempts: failedAttempts,
+        lockedUntil: lockedUntil,
+        clearLockedUntil: clearLockedUntil,
+        lastOfflineAuthAt: lastOfflineAuthAt,
+        updatedAt: nowIso,
+      );
+      await _persistJsonFallback();
+    }
+  }
+
+  @override
+  Future<List<OfflineVaultAccountSummary>> listRedactedSummaries({String? serverUrl}) async {
+    final normUrl = (serverUrl ?? '').trim().toLowerCase();
+    final db = await _getDatabase();
+    if (db != null) {
+      final rows = normUrl.isNotEmpty
+          ? await db.query(
+              _authVaultTable,
+              where: 'server_url = ?',
+              whereArgs: [normUrl],
+              orderBy: 'updated_at DESC',
+            )
+          : await db.query(_authVaultTable, orderBy: 'updated_at DESC');
+      return rows.map((r) => OfflineAuthVaultRecord.fromDbMap(r).toRedactedSummary()).toList();
+    }
+    await _loadJsonFallback();
+    final records = normUrl.isNotEmpty
+        ? _fallbackAuthVault.values.where((r) => r.serverUrl == normUrl).toList()
+        : _fallbackAuthVault.values.toList();
+    records.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return records.map((r) => r.toRedactedSummary()).toList();
+  }
+
+  @override
+  Future<void> removeVaultRecord({required String email, required String serverUrl}) async {
+    final normEmail = email.trim().toLowerCase();
+    final normUrl = serverUrl.trim().toLowerCase();
+    final db = await _getDatabase();
+    if (db != null) {
+      await db.delete(
+        _authVaultTable,
+        where: 'email = ? AND server_url = ?',
+        whereArgs: [normEmail, normUrl],
+      );
+      return;
+    }
+    await _loadJsonFallback();
+    _fallbackAuthVault.remove(_vaultKey(normEmail, normUrl));
+    await _persistJsonFallback();
+  }
+}
+
+/// Deterministic in-memory `OfflineAuthVaultStore` for unit & widget tests.
+@visibleForTesting
+class InMemoryOfflineAuthVaultStore implements OfflineAuthVaultStore {
+  final Map<String, OfflineAuthVaultRecord> _records = {};
+
+  Map<String, OfflineAuthVaultRecord> get rawRecords => Map.unmodifiable(_records);
+
+  String _key(String email, String serverUrl) =>
+      '${email.trim().toLowerCase()}::${serverUrl.trim().toLowerCase()}';
+
+  @override
+  Future<void> upsertVaultRecord(OfflineAuthVaultRecord record) async {
+    _records[_key(record.email, record.serverUrl)] = record;
+  }
+
+  @override
+  Future<OfflineAuthVaultRecord?> getVaultRecord({
+    required String email,
+    required String serverUrl,
+  }) async {
+    return _records[_key(email, serverUrl)];
+  }
+
+  @override
+  Future<void> updateVaultAuthState({
+    required String email,
+    required String serverUrl,
+    required int failedAttempts,
+    String? lockedUntil,
+    bool clearLockedUntil = false,
+    String? lastOfflineAuthAt,
+  }) async {
+    final k = _key(email, serverUrl);
+    final existing = _records[k];
+    if (existing != null) {
+      _records[k] = existing.copyWith(
+        failedAttempts: failedAttempts,
+        lockedUntil: lockedUntil,
+        clearLockedUntil: clearLockedUntil,
+        lastOfflineAuthAt: lastOfflineAuthAt,
+        updatedAt: DateTime.now().toIso8601String(),
+      );
+    }
+  }
+
+  @override
+  Future<List<OfflineVaultAccountSummary>> listRedactedSummaries({String? serverUrl}) async {
+    final normUrl = (serverUrl ?? '').trim().toLowerCase();
+    final items = normUrl.isNotEmpty
+        ? _records.values.where((r) => r.serverUrl == normUrl).toList()
+        : _records.values.toList();
+    return items.map((r) => r.toRedactedSummary()).toList();
+  }
+
+  @override
+  Future<void> removeVaultRecord({required String email, required String serverUrl}) async {
+    _records.remove(_key(email, serverUrl));
   }
 }
 

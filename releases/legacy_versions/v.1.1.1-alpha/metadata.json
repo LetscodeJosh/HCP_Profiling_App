@@ -1,0 +1,15 @@
+{
+  "version": "v.1.1.1-alpha",
+  "versionName": "1.1.1",
+  "buildNumber": 8,
+  "releaseDate": "2026-12-06",
+  "environment": "staging",
+  "branch": "staging",
+  "apkFile": "HCP_Profiling_V.1.1.1-alpha.apk",
+  "highlights": [
+    "Fixed Existing HCP offline sync status so synced Existing Doctor profiles accurately show as Processed instead of Draft",
+    "Added automatic silent GPS location tagging on Step 1 doctor consent confirmation with an interactive pin map and specific address in HCP Profile Submissions",
+    "Cleaned up Step 2 buttons (removed redundant + signs and unified button colors) and centered the HCP Dashboard header title",
+    "Added secure offline sign-in backed by hashed SQLite device storage after first online login, hidden from MedReps and DSMs with Manager-only audit control"
+  ]
+}

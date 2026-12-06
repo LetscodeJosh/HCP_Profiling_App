@@ -5,6 +5,24 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.1.1-alpha] - 2026-12-06
+### Staging Bug Fix, Field Geotagging, UI Polish & Offline Login Release (`versionName: 1.1.1`, `versionCode: 8`)
+- **Offline Sync Status Fix for Existing HCPs (`ApiService`, `DataSanitizer`)**:
+  - Fixed Existing HCP offline sync displaying as `Draft` instead of `Processed` upon internet reconnection while keeping New HCP (`Pending Approval`) and the offline queue untouched.
+  - Preserved exact `application_status` (`Applied` / `Not Applied`) casing in `DataSanitizer`, strengthened `ensureCsrfToken()` (`/app` + `/` fallback) and `apply_workflow` CSRF/409 retry handling, added post-transition verification & scalar `set_value` recovery, and explicitly enforced `Existing HCP` -> `Processed` / `Applied` during `_executeSyncOfflineQueue()`.
+- **Automatic Silent Geotagging & Interactive Pin Map (`GeotagService`, `GeotagPinMapCard`, `HcpWizardScreen`, `SubmissionHistoryScreen`, `HcpProfileSubmission`, `ApiService`)**:
+  - Automatically and silently captures GPS coordinates (`latitude`, `longitude`, accuracy, timestamp) and specific street/barangay/city/province location the moment the MedRep checks the Step 1 privacy consent confirmation box — with zero disruptive prompts and zero impact on offline profiling.
+  - Persists geotag metadata cleanly on `HCP Profile Submission` (`changes_json['geotag']` & `change_summary_html`), automatically reverse-geocodes offline GPS pins when internet reconnects, and displays a compact dark-themed interactive pin map (`FlutterMap` + `MarkerLayer` with zoom/recenter controls) alongside coordinates and address in **HCP Profile Submissions**.
+- **Step 2 Button & Dashboard Header Polish (`HcpWizardScreen`, `HcpDashboardScreen`)**:
+  - Removed redundant `+` text prefixes from Step 2 action buttons (`Add Specialization`, `Add Institution`, `Propose New Institution`, `Add Contact/Email`) and unified all Step 2 button themes (including `Propose New Institution`) to consistent `#0B192C` fill with white text/icons.
+  - Removed top-left `"HCP Nexus"` text on `HcpDashboardScreen` and centered **`"HCP Dashboard"`** in the AppBar to match every other screen header.
+- **Secure SQLite Offline Login Credential Vault (`OfflineAuthCrypto`, `DbHelper`, `ApiService`, `LoginScreen`, `AppLogger`)**:
+  - Added encrypted/hashed local SQLite credential verification (`offline_auth_vault` in `pims_mcp_offline.db` v2 using salted RFC 8018 PBKDF2-HMAC-SHA256 — zero plaintext passwords stored at rest or logged).
+  - First-time sign-in authenticates online against ERPNext `User` DocType and securely enrolls the user + role/territory snapshot on-device so subsequent logins succeed seamlessly even with no internet connection, with 5-attempt lockout protection and automatic live ERPNext session upgrade upon reconnect.
+  - Enforced strict RBAC: ordinary users (MedRep and DSM) cannot view or access stored credential records; only authorized Managers, SFE, and Administrators can inspect redacted metadata or revoke device access.
+
+---
+
 ## [v.1.1.0-alpha] - 2026-12-05
 ### Staging Feature Release (`versionName: 1.1.0`, `versionCode: 7`) — Full Offline Profiling & Zero-Leftover Auto-Sync + Restored `HCP Dashboard`
 - **Full Offline Profiling & Zero-Leftover Offline Sync (`DbHelper`, `ApiService`, `LocationResolver`, `HcpWizardScreen`, `ProposeInstitutionDialog`, `SubmissionHistoryScreen`)**:

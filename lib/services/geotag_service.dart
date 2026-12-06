@@ -1,0 +1,350 @@
+import 'dart:convert';
+import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'app_logger.dart';
+
+/// Immutable geotag metadata captured silently when Step 1 privacy consent is confirmed.
+/// Persisted inside `HCP Profile Submission` (`changes_json['geotag']` & `change_summary_html`)
+/// so ERPNext v15 accepts it without requiring custom schema migrations and survives offline sync.
+class SubmissionGeotag {
+  final double latitude;
+  final double longitude;
+  final double? accuracyMeters;
+  final String? address;
+  final String? street;
+  final String? barangay;
+  final String? city;
+  final String? province;
+  final String capturedAt;
+  final String source; // 'gps_online', 'gps_offline', 'gps_last_known'
+
+  const SubmissionGeotag({
+    required this.latitude,
+    required this.longitude,
+    this.accuracyMeters,
+    this.address,
+    this.street,
+    this.barangay,
+    this.city,
+    this.province,
+    required this.capturedAt,
+    this.source = 'gps_online',
+  });
+
+  String get formattedCoordinates =>
+      '${latitude.toStringAsFixed(6)}, ${longitude.toStringAsFixed(6)}';
+
+  bool get isOfflineUnresolved {
+    final addr = (address ?? '').trim();
+    final isFallbackLabel = addr.isEmpty || addr.contains('(Offline GPS Pin)');
+    final hasStructuredAddress =
+        (street ?? '').trim().isNotEmpty ||
+        (barangay ?? '').trim().isNotEmpty ||
+        (city ?? '').trim().isNotEmpty ||
+        (province ?? '').trim().isNotEmpty;
+    return isFallbackLabel && !hasStructuredAddress;
+  }
+
+  /// Clean, human-readable location summary prioritizing specific street/barangay/city/province.
+  String get displayLocation {
+    final parts = <String>[
+      if ((street ?? '').trim().isNotEmpty) street!.trim(),
+      if ((barangay ?? '').trim().isNotEmpty) barangay!.trim(),
+      if ((city ?? '').trim().isNotEmpty) city!.trim(),
+      if ((province ?? '').trim().isNotEmpty) province!.trim(),
+    ];
+    if (parts.isNotEmpty) {
+      // Deduplicate consecutive identical segments (case-insensitive)
+      final deduped = <String>[];
+      for (final p in parts) {
+        if (!deduped.any((d) => d.toLowerCase() == p.toLowerCase())) {
+          deduped.add(p);
+        }
+      }
+      return deduped.join(', ');
+    }
+    if ((address ?? '').trim().isNotEmpty) {
+      return address!.trim();
+    }
+    final latDir = latitude >= 0 ? 'N' : 'S';
+    final lngDir = longitude >= 0 ? 'E' : 'W';
+    return 'GPS ${latitude.abs().toStringAsFixed(5)}° $latDir, ${longitude.abs().toStringAsFixed(5)}° $lngDir (Offline GPS Pin)';
+  }
+
+  SubmissionGeotag copyWith({
+    double? latitude,
+    double? longitude,
+    double? accuracyMeters,
+    String? address,
+    String? street,
+    String? barangay,
+    String? city,
+    String? province,
+    String? capturedAt,
+    String? source,
+  }) {
+    return SubmissionGeotag(
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
+      accuracyMeters: accuracyMeters ?? this.accuracyMeters,
+      address: address ?? this.address,
+      street: street ?? this.street,
+      barangay: barangay ?? this.barangay,
+      city: city ?? this.city,
+      province: province ?? this.province,
+      capturedAt: capturedAt ?? this.capturedAt,
+      source: source ?? this.source,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'latitude': latitude,
+      'longitude': longitude,
+      if (accuracyMeters != null) 'accuracy_meters': accuracyMeters,
+      if ((address ?? '').trim().isNotEmpty) 'address': address!.trim(),
+      if ((street ?? '').trim().isNotEmpty) 'street': street!.trim(),
+      if ((barangay ?? '').trim().isNotEmpty) 'barangay': barangay!.trim(),
+      if ((city ?? '').trim().isNotEmpty) 'city': city!.trim(),
+      if ((province ?? '').trim().isNotEmpty) 'province': province!.trim(),
+      'display_location': displayLocation,
+      'captured_at': capturedAt,
+      'source': source,
+    };
+  }
+
+  static double? _parseDouble(dynamic raw) {
+    if (raw == null) return null;
+    if (raw is num) return raw.toDouble();
+    return double.tryParse(raw.toString().trim());
+  }
+
+  static SubmissionGeotag? fromJson(dynamic raw) {
+    if (raw is! Map) return null;
+    final map = Map<String, dynamic>.from(raw);
+    final lat = _parseDouble(map['latitude'] ?? map['lat'] ?? map['geotag_latitude']);
+    final lng = _parseDouble(map['longitude'] ?? map['lng'] ?? map['lon'] ?? map['geotag_longitude']);
+    if (lat == null || lng == null) return null;
+    if (lat.abs() > 90 || lng.abs() > 180) return null;
+    if (lat == 0 && lng == 0) return null;
+
+    String? nonEmpty(dynamic v) {
+      final s = (v ?? '').toString().trim();
+      return s.isNotEmpty ? s : null;
+    }
+
+    final fallbackDisplay = nonEmpty(map['display_location']);
+    final parsedAddress = nonEmpty(map['address'] ?? map['geotag_address']) ??
+        ((fallbackDisplay != null && !fallbackDisplay.contains('(Offline GPS Pin)'))
+            ? fallbackDisplay
+            : null);
+
+    return SubmissionGeotag(
+      latitude: lat,
+      longitude: lng,
+      accuracyMeters: _parseDouble(map['accuracy_meters'] ?? map['accuracy']),
+      address: parsedAddress,
+      street: nonEmpty(map['street']),
+      barangay: nonEmpty(map['barangay']),
+      city: nonEmpty(map['city']),
+      province: nonEmpty(map['province']),
+      capturedAt: nonEmpty(map['captured_at'] ?? map['timestamp']) ?? DateTime.now().toIso8601String(),
+      source: nonEmpty(map['source']) ?? 'gps_online',
+    );
+  }
+}
+
+/// Silent background geotagging & reverse-geocoding helper for Step 1 consent confirmation.
+/// Never displays dialogs, snackbars, or settings redirects and never blocks profiling.
+class GeotagService {
+  @visibleForTesting
+  static Future<SubmissionGeotag?> Function({required bool isOffline})? captureOverrideForTesting;
+
+  @visibleForTesting
+  static Future<Map<String, String>?> Function(double lat, double lng)? reverseGeocodeOverrideForTesting;
+
+  /// Silently captures device GPS coordinates and resolves human-readable location when online.
+  /// Returns `null` cleanly if GPS hardware or permissions are unavailable.
+  static Future<SubmissionGeotag?> captureCurrentGeotag({
+    required bool isOffline,
+    http.Client? httpClient,
+  }) async {
+    if (captureOverrideForTesting != null) {
+      return captureOverrideForTesting!(isOffline: isOffline);
+    }
+
+    try {
+      final platform = GeolocatorPlatform.instance;
+      LocationPermission permission = await platform.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await platform.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever ||
+          permission == LocationPermission.unableToDetermine) {
+        AppLogger.d('GeotagService', 'Location permission not granted ($permission); skipping geotag silently.');
+        return null;
+      }
+
+      Position? pos;
+      String source = isOffline ? 'gps_offline' : 'gps_online';
+
+      final serviceEnabled = await platform.isLocationServiceEnabled();
+      if (serviceEnabled) {
+        try {
+          pos = await platform.getCurrentPosition(
+            locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.high,
+              timeLimit: Duration(seconds: 6),
+            ),
+          );
+        } catch (e) {
+          AppLogger.d('GeotagService', 'Live GPS fix notice (trying last known): $e');
+        }
+      }
+
+      if (pos == null) {
+        try {
+          pos = await platform.getLastKnownPosition();
+          if (pos != null) {
+            source = isOffline ? 'gps_offline' : 'gps_last_known';
+          }
+        } catch (e) {
+          AppLogger.d('GeotagService', 'Last-known GPS unavailable: $e');
+        }
+      }
+
+      if (pos == null) return null;
+
+      final capturedAt = DateTime.now().toIso8601String();
+      var geotag = SubmissionGeotag(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        accuracyMeters: pos.accuracy >= 0 ? pos.accuracy : null,
+        capturedAt: capturedAt,
+        source: source,
+      );
+
+      if (!isOffline) {
+        final resolved = await reverseGeocode(
+          pos.latitude,
+          pos.longitude,
+          httpClient: httpClient,
+        );
+        if (resolved != null) {
+          geotag = geotag.copyWith(
+            address: resolved['address'],
+            street: resolved['street'],
+            barangay: resolved['barangay'],
+            city: resolved['city'],
+            province: resolved['province'],
+            source: 'gps_online',
+          );
+        }
+      }
+
+      return geotag;
+    } catch (e) {
+      AppLogger.d('GeotagService', 'Silent geotag capture skipped: $e');
+      return null;
+    }
+  }
+
+  /// Resolves latitude/longitude into street, barangay, city, province, and full address via HTTPS Nominatim.
+  /// Returns `null` silently on offline/timeout/error without throwing.
+  static Future<Map<String, String>?> reverseGeocode(
+    double latitude,
+    double longitude, {
+    http.Client? httpClient,
+  }) async {
+    if (reverseGeocodeOverrideForTesting != null) {
+      return reverseGeocodeOverrideForTesting!(latitude, longitude);
+    }
+    final client = httpClient ?? http.Client();
+    final shouldClose = httpClient == null;
+    try {
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/reverse'
+        '?format=jsonv2&lat=${latitude.toStringAsFixed(6)}&lon=${longitude.toStringAsFixed(6)}'
+        '&addressdetails=1&zoom=18',
+      );
+      final resp = await client
+          .get(
+            uri,
+            headers: const {
+              'Accept': 'application/json',
+              'User-Agent': 'HCPNexus/1.1.1 (PIMS Field Verification)',
+            },
+          )
+          .timeout(const Duration(seconds: 4));
+
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        if (body is Map<String, dynamic>) {
+          final addr = body['address'] is Map
+              ? Map<String, dynamic>.from(body['address'] as Map)
+              : const <String, dynamic>{};
+
+          String pick(List<String> keys) {
+            for (final k in keys) {
+              final v = (addr[k] ?? '').toString().trim();
+              if (v.isNotEmpty) return v;
+            }
+            return '';
+          }
+
+          final houseNum = pick(const ['house_number']);
+          final road = pick(const ['road', 'pedestrian', 'footway', 'highway']);
+          final building = pick(const ['hospital', 'clinic', 'amenity', 'building']);
+          final streetParts = [
+            if (building.isNotEmpty) building,
+            if (houseNum.isNotEmpty && road.isNotEmpty) '$houseNum $road' else if (road.isNotEmpty) road,
+          ];
+          final street = streetParts.join(', ');
+          final barangay = pick(const ['quarter', 'suburb', 'neighbourhood', 'village', 'hamlet']);
+          final city = pick(const ['city', 'town', 'municipality', 'city_district']);
+          final province = pick(const ['province', 'state', 'county', 'region']);
+          final displayName = (body['display_name'] ?? '').toString().trim();
+
+          return {
+            if (displayName.isNotEmpty) 'address': displayName,
+            if (street.isNotEmpty) 'street': street,
+            if (barangay.isNotEmpty) 'barangay': barangay,
+            if (city.isNotEmpty) 'city': city,
+            if (province.isNotEmpty) 'province': province,
+          };
+        }
+      }
+    } catch (e) {
+      AppLogger.d('GeotagService', 'Reverse geocode skipped: $e');
+    } finally {
+      if (shouldClose) {
+        client.close();
+      }
+    }
+    return null;
+  }
+
+  /// Enriches an offline-captured GPS pin with a human-readable address once internet reconnects.
+  static Future<SubmissionGeotag> enrichAddressIfNeeded(
+    SubmissionGeotag tag, {
+    http.Client? httpClient,
+  }) async {
+    if (!tag.isOfflineUnresolved) return tag;
+    final resolved = await reverseGeocode(
+      tag.latitude,
+      tag.longitude,
+      httpClient: httpClient,
+    );
+    if (resolved == null) return tag;
+    return tag.copyWith(
+      address: resolved['address'],
+      street: resolved['street'],
+      barangay: resolved['barangay'],
+      city: resolved['city'],
+      province: resolved['province'],
+      source: 'gps_online',
+    );
+  }
+}

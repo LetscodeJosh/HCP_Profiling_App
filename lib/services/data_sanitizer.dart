@@ -175,6 +175,7 @@ class DataSanitizer {
             k == 'account_or_program' ||
             k == 'profile_action' ||
             k == 'workflow_state' ||
+            k == 'application_status' ||
             k == 'survey_template';
         final bool isPreservedValue = lowerVal.startsWith('data:image') ||
             lowerVal.startsWith('http://') ||

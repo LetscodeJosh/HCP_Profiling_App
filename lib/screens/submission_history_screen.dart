@@ -6,6 +6,7 @@ import '../models/lookup_models.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
 import '../services/api_service.dart';
+import '../widgets/geotag_pin_map.dart';
 import 'components/app_drawer.dart';
 import 'components/user_initials_avatar.dart';
 import 'hcp_wizard_screen.dart';
@@ -1442,6 +1443,34 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                         ),
                       ),
                     ],
+                    const SizedBox(height: 16),
+                    if (submission.hasGeotag)
+                      GeotagPinMapCard(
+                        geotag: submission.geotag!,
+                        allowNetworkTiles: !apiService.isOffline,
+                      )
+                    else
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF27272A),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFF3F3F46)),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(Icons.location_off_rounded, color: Color(0xFF71717A), size: 16),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'No profiling geotag recorded for this submission.',
+                                style: TextStyle(color: Color(0xFFA1A1AA), fontSize: 12),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 );
               },
@@ -1740,6 +1769,12 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
             _buildReadonlyField('Workflow State', submission.workflowState ?? 'Pending Approval'),
             const SizedBox(height: 12),
             _buildReadonlyField('Application Status', submission.applicationStatus ?? 'Not Applied'),
+            if (submission.hasGeotag) ...[
+              const SizedBox(height: 12),
+              _buildReadonlyField('Profiling Location (Geotag)', submission.geotag!.displayLocation),
+              const SizedBox(height: 12),
+              _buildReadonlyField('GPS Coordinates (Lat, Lng)', submission.geotag!.formattedCoordinates),
+            ],
           ],
         );
 

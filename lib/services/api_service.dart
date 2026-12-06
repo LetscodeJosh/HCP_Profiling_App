@@ -15,6 +15,8 @@ import 'biometric_service.dart';
 import 'notification_service.dart';
 import 'app_logger.dart';
 import 'db_helper.dart';
+import 'geotag_service.dart';
+import 'offline_auth_crypto.dart';
 import 'territory_web_server.dart';
 
 enum UserPosition {
@@ -84,6 +86,25 @@ class ApiService extends ChangeNotifier {
   bool get canManageAllDoctypes => isAdmin || isSfe;
   bool get canCreateOrEditDoctor => isAdmin || isSfe;
   bool get canCreateOrEditDoctorAccount => isAdmin || isSfe;
+
+  /// Identifies District Sales Managers / District Managers who act as field supervisors.
+  bool get isDsmUser {
+    final des = _userDesignation.toLowerCase().trim();
+    final rp = _userRoleProfile.toLowerCase().trim();
+    return des.contains('district sales manager') ||
+        des.contains('district manager') ||
+        des == 'dsm' ||
+        des == 'dm' ||
+        rp == 'dsm' ||
+        rp.contains('district sales manager') ||
+        rp.contains('district manager');
+  }
+
+  /// Strict RBAC gate for the SQLite Offline Login Credential Vault.
+  /// Ordinary field users (MedRep and DSM) are strictly denied access to vault metadata/revocation.
+  /// Only privileged Managers (non-DSM), SFE Specialists, and System Administrators are authorized.
+  bool get canAccessOfflineAuthVault =>
+      isAuthenticated && (isAdmin || isSfe || (isManager && !isDsmUser));
 
   String get userPositionTitle {
     if (isSfe) return 'SFE';
@@ -448,6 +469,15 @@ class ApiService extends ChangeNotifier {
   bool get isOffline => _isOffline;
 
   OfflineSyncStore _offlineStore = DbHelper.instance;
+  OfflineAuthVaultStore _authVaultStore = DbHelper.instance;
+  bool _isOfflineAuthenticated = false;
+  List<String> _lastKnownRoleNames = const [];
+  String? _volatileReauthUsername;
+  String? _volatileReauthPassword;
+
+  static const int _maxOfflineFailedAttempts = 5;
+  static const Duration _offlineLockoutDuration = Duration(seconds: 60);
+
   int _pendingOfflineSyncCount = 0;
   int get pendingOfflineSyncCount => _pendingOfflineSyncCount;
   bool _isSyncingOfflineQueue = false;
@@ -478,6 +508,132 @@ class ApiService extends ChangeNotifier {
   @visibleForTesting
   void setOfflineStoreForTesting(OfflineSyncStore store) {
     _offlineStore = store;
+  }
+
+  @visibleForTesting
+  void setAuthVaultStoreForTesting(OfflineAuthVaultStore store) {
+    _authVaultStore = store;
+  }
+
+  @visibleForTesting
+  bool get hasVolatileReauthCredentialsForTesting =>
+      _volatileReauthUsername != null || _volatileReauthPassword != null;
+
+  @visibleForTesting
+  Future<String?> Function(String username, String password)?
+      volatileSessionUpgradeOverrideForTesting;
+
+  void _clearVolatileReauthCredentials() {
+    _volatileReauthUsername = null;
+    _volatileReauthPassword = null;
+  }
+
+  /// Manager/Admin-only redacted listing of accounts enrolled in this device's SQLite offline auth vault.
+  /// Throws [StateError] if called by MedRep, DSM, or unauthenticated sessions.
+  Future<List<OfflineVaultAccountSummary>> listAuthorizedOfflineVaultAccounts() async {
+    if (!canAccessOfflineAuthVault) {
+      throw StateError(
+        'Access Denied: Only authorized Managers and Administrators can view offline vault metadata.',
+      );
+    }
+    return _authVaultStore.listRedactedSummaries(
+      serverUrl: _baseUrl.trim().toLowerCase(),
+    );
+  }
+
+  /// Manager/Admin-only revocation of an enrolled offline credential record on this device.
+  /// Throws [StateError] if called by MedRep, DSM, or unauthenticated sessions.
+  Future<void> revokeOfflineVaultAccount(String email) async {
+    if (!canAccessOfflineAuthVault) {
+      throw StateError(
+        'Access Denied: Only authorized Managers and Administrators can revoke offline vault credentials.',
+      );
+    }
+    final normalized = email.trim().toLowerCase();
+    if (normalized.isEmpty) return;
+    await _authVaultStore.removeVaultRecord(
+      email: normalized,
+      serverUrl: _baseUrl.trim().toLowerCase(),
+    );
+  }
+
+  /// Securely enrolls or refreshes the currently authenticated user in the local SQLite offline vault
+  /// using a salted PBKDF2-HMAC-SHA256 verifier (never storing plaintext passwords at rest).
+  Future<void> enrollUserInOfflineVault({
+    required String username,
+    required String password,
+  }) async {
+    final normalizedEmail = username.trim().toLowerCase();
+    if (normalizedEmail.isEmpty || password.isEmpty || !_isRoleAuthorized) {
+      return;
+    }
+    try {
+      final derived = await OfflineAuthCrypto.hashPassword(password);
+      final nowIso = DateTime.now().toIso8601String();
+      final record = OfflineAuthVaultRecord(
+        email: normalizedEmail,
+        serverUrl: _baseUrl.trim().toLowerCase(),
+        passwordHash: derived.hashBase64,
+        salt: derived.saltBase64,
+        kdfAlg: OfflineAuthCrypto.algorithmName,
+        kdfIterations: derived.iterations,
+        fullName: loggedInFullName,
+        userPosition: _userPosition.name,
+        roleProfile: _userRoleProfile,
+        roleNames: List<String>.from(_lastKnownRoleNames),
+        isRoleAuthorized: _isRoleAuthorized,
+        hasSfeRole: _hasSfeRole,
+        designation: _userDesignation,
+        employeeId: employeeId,
+        employeeReportsTo: employeeReportsTo,
+        employeeCompany: employeeCompany,
+        employeeDepartment: employeeDepartment,
+        employeeBranch: employeeBranch,
+        selectedProgram: selectedProgram,
+        availablePrograms: List<String>.from(availablePrograms),
+        territoryInfos: _territoryInfos.map((t) => t.toJson()).toList(),
+        salesPersons: _salesPersons.map((m) => Map<String, dynamic>.from(m)).toList(),
+        failedAttempts: 0,
+        lockedUntil: null,
+        lastOnlineAuthAt: nowIso,
+        updatedAt: nowIso,
+      );
+      await _authVaultStore.upsertVaultRecord(record);
+      AppLogger.i('ApiService', 'Enrolled verified user in SQLite offline auth vault.');
+    } catch (e) {
+      AppLogger.w('ApiService', 'Non-blocking offline vault enrollment notice: $e');
+    }
+  }
+
+  /// Updates the non-credential routing snapshot (territories, sales persons, programs)
+  /// on an already-enrolled offline vault record after live caches finish loading.
+  Future<void> _refreshOfflineVaultRoutingSnapshot() async {
+    final email = (loggedInEmail ?? '').trim().toLowerCase();
+    if (email.isEmpty || !_isRoleAuthorized || !hasLiveServerSession) return;
+    try {
+      final existing = await _authVaultStore.getVaultRecord(
+        email: email,
+        serverUrl: _baseUrl.trim().toLowerCase(),
+      );
+      if (existing == null) return;
+      final updated = existing.copyWith(
+        fullName: loggedInFullName ?? existing.fullName,
+        selectedProgram: selectedProgram,
+        availablePrograms: availablePrograms.isNotEmpty
+            ? List<String>.from(availablePrograms)
+            : existing.availablePrograms,
+        territoryInfos: _territoryInfos.isNotEmpty
+            ? _territoryInfos.map((t) => t.toJson()).toList()
+            : existing.territoryInfos,
+        salesPersons: _salesPersons.isNotEmpty
+            ? _salesPersons.map((m) => Map<String, dynamic>.from(m)).toList()
+            : existing.salesPersons,
+        updatedAt: DateTime.now().toIso8601String(),
+      );
+      await _authVaultStore.upsertVaultRecord(updated);
+    } catch (e) {
+      AppLogger.d('ApiService', 'Non-blocking offline vault routing snapshot notice: $e');
+    }
   }
 
   @visibleForTesting
@@ -603,7 +759,7 @@ class ApiService extends ChangeNotifier {
   /// Warms all profiling lookup caches right after online login so turning off internet
   /// mid-session never blocks Steps 1–4 of doctor profiling.
   Future<void> primeOfflineCaches() async {
-    if (_isOffline || !isAuthenticated) return;
+    if (_isOffline || !hasLiveServerSession) return;
     try {
       await Future.wait([
         fetchInstitutions().catchError((_) => <Institution>[]),
@@ -615,7 +771,10 @@ class ApiService extends ChangeNotifier {
         fetchPrograms().catchError((_) => <String>[]),
         fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
         fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]),
+        fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
+        fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
       ]);
+      await _refreshOfflineVaultRoutingSnapshot();
       AppLogger.i('ApiService', 'Offline profiling caches primed cleanly after login.');
     } catch (e) {
       AppLogger.d('ApiService', 'Non-blocking primeOfflineCaches notice: $e');
@@ -638,6 +797,10 @@ class ApiService extends ChangeNotifier {
       try {
         final wasOffline = _isOffline;
         final online = await checkOnlineStatus();
+        // Upgrade offline-vault session to a live ERPNext sid automatically upon reconnect
+        if (online && isOfflineSession && !_syncRequiresReauth) {
+          unawaited(_upgradeOfflineSessionOnReconnect());
+        }
         // Flush pending offline queue immediately on offline->online transition or while items remain
         if (online &&
             isAuthenticated &&
@@ -646,7 +809,7 @@ class ApiService extends ChangeNotifier {
           unawaited(syncOfflineQueue());
         }
         // Every 15 seconds, silently synchronize Institution Directory & SFE Web App approvals
-        if (online && isAuthenticated && timer.tick % 3 == 0) {
+        if (online && hasLiveServerSession && timer.tick % 3 == 0) {
           unawaited(fetchInstitutions().catchError((_) => <Institution>[]));
         }
       } catch (e) {
@@ -655,10 +818,28 @@ class ApiService extends ChangeNotifier {
     });
   }
 
+  /// Automatically exchanges an offline-authenticated session for a live ERPNext `sid`
+  /// when connectivity resumes, wiping volatile in-memory credentials immediately after.
+  Future<void> _upgradeOfflineSessionOnReconnect() async {
+    if (_isOffline || !isOfflineSession) return;
+    try {
+      final upgraded = await _ensureActiveSessionForSync();
+      if (upgraded && hasLiveServerSession) {
+        unawaited(primeOfflineCaches());
+        if (_pendingOfflineSyncCount > 0) {
+          unawaited(syncOfflineQueue());
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Reconnect session upgrade deferred: $e');
+    }
+  }
+
   @override
   void dispose() {
     _isDisposed = true;
     _autoSyncTimer?.cancel();
+    _clearVolatileReauthCredentials();
     super.dispose();
   }
 
@@ -864,6 +1045,8 @@ class ApiService extends ChangeNotifier {
       _baseUrl = url;
       _sessionCookie = null;
       _csrfToken = null;
+      _isOfflineAuthenticated = false;
+      _clearVolatileReauthCredentials();
       await _purgeAllEnvironmentCaches();
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -955,7 +1138,9 @@ class ApiService extends ChangeNotifier {
     toJson: (item) => item.toJson(),
   );
 
-  bool get isAuthenticated => _sessionCookie != null;
+  bool get hasLiveServerSession => _sessionCookie != null && _sessionCookie!.isNotEmpty;
+  bool get isOfflineSession => _isOfflineAuthenticated && !hasLiveServerSession;
+  bool get isAuthenticated => hasLiveServerSession || _isOfflineAuthenticated;
 
   String? _csrfToken;
 
@@ -985,17 +1170,19 @@ class ApiService extends ChangeNotifier {
       return null;
     }
     try {
-      final appUrl = Uri.parse('$baseUrl/app');
-      final appRes = await http.get(appUrl, headers: {
-        'Cookie': _sessionCookie!,
-        'Accept': 'text/html,application/xhtml+xml',
-      }).timeout(const Duration(seconds: 15));
-      if (appRes.statusCode == 200) {
-        final html = appRes.body;
-        final csrfMatch = RegExp(r'frappe\.csrf_token\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(html);
-        if (csrfMatch != null) {
-          _csrfToken = csrfMatch.group(1);
-          return _csrfToken;
+      for (final path in const ['/app', '/']) {
+        final appUrl = Uri.parse('$baseUrl$path');
+        final appRes = await http.get(appUrl, headers: {
+          'Cookie': _sessionCookie!,
+          'Accept': 'text/html,application/xhtml+xml',
+        }).timeout(const Duration(seconds: 15));
+        if (appRes.statusCode == 200) {
+          final html = appRes.body;
+          final csrfMatch = RegExp(r'frappe\.csrf_token\s*=\s*["\x27]([^"\x27]+)["\x27]').firstMatch(html);
+          if (csrfMatch != null && (csrfMatch.group(1) ?? '').isNotEmpty) {
+            _csrfToken = csrfMatch.group(1);
+            return _csrfToken;
+          }
         }
       }
     } catch (e) {
@@ -1012,23 +1199,152 @@ class ApiService extends ChangeNotifier {
     return '$baseUrl$path';
   }
 
-  /// Authenticate against ERPNext v15
-  Future<bool> login(String username, String password) async {
-    if (_isOffline) {
-      final inputUser = username.trim().toLowerCase();
-      if (inputUser.isEmpty || password.isEmpty) {
-        loginErrorMessage = 'Username and password are required for offline authentication.';
+  /// Offline authentication against the local SQLite PBKDF2-HMAC-SHA256 credential vault.
+  /// First-time sign-in requires internet so ERPNext `User` DocType verifies & enrolls the account.
+  Future<bool> _loginViaOfflineVault(String username, String password) async {
+    final inputUser = username.trim().toLowerCase();
+    if (inputUser.isEmpty || password.isEmpty) {
+      loginErrorMessage = 'Username and password are required for offline authentication.';
+      return false;
+    }
+
+    final normalizedServer = _baseUrl.trim().toLowerCase();
+    final record = await _authVaultStore.getVaultRecord(
+      email: inputUser,
+      serverUrl: normalizedServer,
+    );
+
+    if (record != null) {
+      // 1. Enforce brute-force lockout window (5 failed attempts -> 60s cooldown)
+      if (record.lockedUntil != null && record.lockedUntil!.isNotEmpty) {
+        final lockedUntilDt = DateTime.tryParse(record.lockedUntil!);
+        if (lockedUntilDt != null && DateTime.now().isBefore(lockedUntilDt)) {
+          final remaining = lockedUntilDt.difference(DateTime.now()).inSeconds.clamp(1, 60);
+          loginErrorMessage =
+              'Account temporarily locked due to consecutive failed offline login attempts. Please wait ${remaining}s before trying again.';
+          return false;
+        }
+      }
+
+      // 2. Enforce authorized role gate stored from live ERPNext verification
+      if (!record.isRoleAuthorized) {
+        loginErrorMessage =
+            'Access Restricted: Your account is not authorized to access this application.';
         return false;
       }
+
+      // 3. Constant-time PBKDF2-HMAC-SHA256 verification (zero plaintext password stored)
+      final verified = await OfflineAuthCrypto.verifyPassword(
+        password: password,
+        expectedHashBase64: record.passwordHash,
+        saltBase64: record.salt,
+        iterations: record.kdfIterations,
+      );
+
+      if (!verified) {
+        final nextAttempts = record.failedAttempts + 1;
+        if (nextAttempts >= _maxOfflineFailedAttempts) {
+          final lockUntil = DateTime.now().add(_offlineLockoutDuration).toIso8601String();
+          await _authVaultStore.updateVaultAuthState(
+            email: inputUser,
+            serverUrl: normalizedServer,
+            failedAttempts: nextAttempts,
+            lockedUntil: lockUntil,
+          );
+          loginErrorMessage =
+              'Account temporarily locked due to consecutive failed offline login attempts. Please wait 60s before trying again.';
+        } else {
+          await _authVaultStore.updateVaultAuthState(
+            email: inputUser,
+            serverUrl: normalizedServer,
+            failedAttempts: nextAttempts,
+          );
+          loginErrorMessage = 'Offline authentication failed: Incorrect password for this device.';
+        }
+        return false;
+      }
+
+      // 4. Verified! Reset failure counters & restore full user + role + routing context
+      final nowIso = DateTime.now().toIso8601String();
+      await _authVaultStore.updateVaultAuthState(
+        email: inputUser,
+        serverUrl: normalizedServer,
+        failedAttempts: 0,
+        clearLockedUntil: true,
+        lastOfflineAuthAt: nowIso,
+      );
+
+      loggedInEmail = record.email;
+      loggedInFullName = record.fullName;
+      employeeId = record.employeeId;
+      employeeReportsTo = record.employeeReportsTo;
+      employeeCompany = record.employeeCompany;
+      employeeDepartment = record.employeeDepartment;
+      employeeBranch = record.employeeBranch;
+      _userRoleProfile = record.roleProfile;
+      _userDesignation = record.designation;
+      _hasSfeRole = record.hasSfeRole;
+      _lastKnownRoleNames = List<String>.unmodifiable(record.roleNames);
+
+      if (record.availablePrograms.isNotEmpty) {
+        final mergedPrograms = {...availablePrograms, ...record.availablePrograms}.toList()..sort();
+        availablePrograms = mergedPrograms;
+      }
+      if (record.selectedProgram.isNotEmpty) {
+        selectedProgram = record.selectedProgram;
+      }
+      if (record.territoryInfos.isNotEmpty) {
+        _territoryInfos = record.territoryInfos.map(TerritoryInfo.fromJson).toList();
+      }
+      if (record.salesPersons.isNotEmpty) {
+        _salesPersons = record.salesPersons.map((m) => Map<String, dynamic>.from(m)).toList();
+      }
+
+      _applyPositionFromRoleProfile(
+        roleProfile: record.roleProfile,
+        roleNames: record.roleNames,
+        email: record.email,
+        designation: record.designation,
+      );
+
+      if (!_isRoleAuthorized) {
+        logout();
+        loginErrorMessage =
+            'Access Restricted: Your account is not authorized to access this application.';
+        return false;
+      }
+
+      await _ensureUserCacheIsolation(loggedInEmail!);
+      NotificationService.saveLastActiveUser(loggedInEmail!);
+      NotificationService.checkAndNotifyPendingRejections(
+        _cachedInstitutions,
+        userEmail: loggedInEmail,
+      );
+
+      _sessionCookie = null;
+      _csrfToken = null;
+      _isOfflineAuthenticated = true;
+      // Hold credentials strictly in volatile RAM until reconnect upgrades to a live ERPNext sid
+      _volatileReauthUsername = record.email;
+      _volatileReauthPassword = password;
+
+      loginErrorMessage = null;
+      _syncRequiresReauth = false;
+      _hasShownPendingApprovalPopup = false;
+      await refreshPendingOfflineQueueState();
+      notifyListeners();
+      AppLogger.i('ApiService', 'Authenticated user offline via SQLite PBKDF2 vault.');
+      return true;
+    }
+
+    // Legacy compatibility bridge for users enrolled via Biometrics prior to v.1.1.1-alpha
+    try {
       final savedCreds = await BiometricService.getSavedCredentials();
       if (savedCreds != null) {
         final savedUser = (savedCreds['username'] ?? '').trim().toLowerCase();
         final savedPass = savedCreds['password'] ?? '';
         if (savedUser == inputUser && savedPass == password) {
           loggedInEmail = savedCreds['username']!.trim();
-          await _ensureUserCacheIsolation(loggedInEmail!);
-          NotificationService.saveLastActiveUser(loggedInEmail!);
-          NotificationService.checkAndNotifyPendingRejections(_cachedInstitutions, userEmail: loggedInEmail);
           if (savedCreds['full_name'] != null && savedCreds['full_name']!.isNotEmpty) {
             loggedInFullName = savedCreds['full_name']!;
           }
@@ -1056,26 +1372,43 @@ class ApiService extends ChangeNotifier {
             email: loggedInEmail ?? '',
             designation: _userDesignation,
           );
-          await fetchAvailablePrograms();
+          if (!_isRoleAuthorized) {
+            logout();
+            loginErrorMessage =
+                'Access Restricted: Your account is not authorized to access this application.';
+            return false;
+          }
+          await _ensureUserCacheIsolation(loggedInEmail!);
+          NotificationService.saveLastActiveUser(loggedInEmail!);
+          NotificationService.checkAndNotifyPendingRejections(
+            _cachedInstitutions,
+            userEmail: loggedInEmail,
+          );
+          _sessionCookie = null;
+          _csrfToken = null;
+          _isOfflineAuthenticated = true;
+          _volatileReauthUsername = loggedInEmail;
+          _volatileReauthPassword = password;
           loginErrorMessage = null;
           _syncRequiresReauth = false;
           _hasShownPendingApprovalPopup = false;
+          await enrollUserInOfflineVault(username: loggedInEmail!, password: password);
           await refreshPendingOfflineQueueState();
-          // Prime all profiling caches in background so full offline profiling works immediately
-          unawaited(primeOfflineCaches());
-          // Automatically flush any queued offline submissions/institutions saved by this user
-          if (_pendingOfflineSyncCount > 0) {
-            unawaited(syncOfflineQueue());
-          }
+          notifyListeners();
           return true;
-        } else {
-          loginErrorMessage = 'Offline authentication failed: Invalid credentials for this device.';
-          return false;
         }
-      } else {
-        loginErrorMessage = 'Offline login unavailable: No authorized session enrolled on this device. Please connect to internet to authenticate.';
-        return false;
       }
+    } catch (_) {}
+
+    loginErrorMessage =
+        'First-time sign-in requires an internet connection. Please connect to the internet once to securely verify and store your account on this device.';
+    return false;
+  }
+
+  /// Authenticate against ERPNext v15 (or verified local SQLite vault when offline)
+  Future<bool> login(String username, String password) async {
+    if (_isOffline) {
+      return _loginViaOfflineVault(username, password);
     }
     loginErrorMessage = null;
     final url = Uri.parse('$baseUrl/api/method/login');
@@ -1097,9 +1430,6 @@ class ApiService extends ChangeNotifier {
         if (body['message'] == 'Logged In') {
           // Store username as the logged-in email
           loggedInEmail = username.trim();
-          await _ensureUserCacheIsolation(loggedInEmail!);
-          NotificationService.saveLastActiveUser(loggedInEmail!);
-          NotificationService.checkAndNotifyPendingRejections(_cachedInstitutions, userEmail: loggedInEmail);
           if (body['full_name'] != null && body['full_name'].toString().isNotEmpty) {
             loggedInFullName = body['full_name'].toString();
           } else if (body['user_fullname'] != null && body['user_fullname'].toString().isNotEmpty) {
@@ -1132,6 +1462,21 @@ class ApiService extends ChangeNotifier {
             loginErrorMessage = 'Access Restricted: Your account ($unauthDesig, Role Profile: "$unauthProfile") is not authorized to access this application. Only System Manager, Sales Manager, Sales User, and Sales Force Effectiveness roles are permitted.';
             return false;
           }
+
+          // Enforce user cache isolation ONLY after role authorization succeeds
+          await _ensureUserCacheIsolation(loggedInEmail!);
+          NotificationService.saveLastActiveUser(loggedInEmail!);
+          NotificationService.checkAndNotifyPendingRejections(_cachedInstitutions, userEmail: loggedInEmail);
+
+          _isOfflineAuthenticated = false;
+          _clearVolatileReauthCredentials();
+
+          // Enroll / refresh verified account securely in SQLite PBKDF2 offline auth vault
+          await enrollUserInOfflineVault(
+            username: loggedInEmail ?? username,
+            password: password,
+          );
+
           loginErrorMessage = null;
           _syncRequiresReauth = false;
           _hasShownPendingApprovalPopup = false;
@@ -1166,6 +1511,12 @@ class ApiService extends ChangeNotifier {
       }
       return false;
     } catch (e) {
+      if (isConnectivityError(e)) {
+        AppLogger.i('ApiService', 'Network unreachable during login; attempting SQLite offline auth vault.');
+        _isOffline = true;
+        notifyListeners();
+        return _loginViaOfflineVault(username, password);
+      }
       AppLogger.d('ApiService', 'Login error: $e');
       loginErrorMessage = 'Unable to reach the server. Please check your internet connection.';
       return false;
@@ -1552,6 +1903,9 @@ class ApiService extends ChangeNotifier {
     final lowerDepartment = (employeeDepartment ?? '').toLowerCase().trim();
     final lowerBranch = (employeeBranch ?? '').toLowerCase().trim();
     final normalizedRoles = roleNames.map((r) => r.toLowerCase().trim()).toList();
+    if (normalizedRoles.isNotEmpty) {
+      _lastKnownRoleNames = List<String>.unmodifiable(normalizedRoles);
+    }
 
     final bool detectedSfe =
         normalizedRoles.any((r) => r == 'sales force effectiveness' || r == 'sfe' || r.contains('sales force effectiveness')) ||
@@ -1711,6 +2065,9 @@ class ApiService extends ChangeNotifier {
     final wasOffline = _isOffline;
     _sessionCookie = null;
     _csrfToken = null;
+    _isOfflineAuthenticated = false;
+    _lastKnownRoleNames = const [];
+    _clearVolatileReauthCredentials();
     loggedInEmail = null;
     loggedInFullName = null;
     _userRoleProfile = '';
@@ -6659,79 +7016,199 @@ class ApiService extends ChangeNotifier {
             : 'Not Applied';
         final int targetDocstatus = (targetWfState == 'Approved') ? 1 : 0;
 
-        try {
-          final wfResp = await http.post(
-            wfUrl,
-            headers: _headers,
-            body: jsonEncode({
-              'doc': fullDocParam,
-              'action': actionToApply,
-            }),
-          ).timeout(const Duration(seconds: 15));
-          if (wfResp.statusCode != 200) {
-            AppLogger.d('ApiService', 'apply_workflow response non-200: ${wfResp.statusCode} - ${wfResp.body}');
+        bool workflowApplied = false;
+        Future<http.Response> postWithCsrfRetry(Uri targetUri, Map<String, dynamic> bodyMap) async {
+          var resp = await http
+              .post(targetUri, headers: _headers, body: jsonEncode(bodyMap))
+              .timeout(const Duration(seconds: 15));
+          if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+            _csrfToken = null;
+            await ensureCsrfToken();
+            resp = await http
+                .post(targetUri, headers: _headers, body: jsonEncode(bodyMap))
+                .timeout(const Duration(seconds: 15));
           }
-        } catch (e) {
-          AppLogger.d('ApiService', 'apply_workflow error: $e');
+          return resp;
         }
 
-        // Direct state alignment via frappe.client.set_value to ensure ERPNext Desk is immediately 100% aligned
-        // This guarantees IT Managers reviewing in ERPNext Desk see Processed + Applied for Existing HCP immediately
+        Future<http.Response> putWithCsrfRetry(Uri targetUri, Map<String, dynamic> bodyMap) async {
+          var resp = await http
+              .put(targetUri, headers: _headers, body: jsonEncode(bodyMap))
+              .timeout(const Duration(seconds: 15));
+          if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+            _csrfToken = null;
+            await ensureCsrfToken();
+            resp = await http
+                .put(targetUri, headers: _headers, body: jsonEncode(bodyMap))
+                .timeout(const Duration(seconds: 15));
+          }
+          return resp;
+        }
+
+        try {
+          await ensureCsrfToken();
+          var wfResp = await postWithCsrfRetry(wfUrl, {
+            'doc': fullDocParam,
+            'action': actionToApply,
+          });
+          // Retry once on HTTP 409 TimestampMismatchError with fresh server doc
+          if (wfResp.statusCode == 409 || wfResp.body.contains('TimestampMismatchError')) {
+            final retryGet = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 15));
+            if (retryGet.statusCode == 200) {
+              final gb = jsonDecode(retryGet.body);
+              if (gb['data'] is Map) {
+                final freshDocParam = {
+                  ...Map<String, dynamic>.from(gb['data'] as Map),
+                  'doctype': 'HCP Profile Submission',
+                  'name': createdName,
+                  'profile_action': effectiveProfileAction,
+                };
+                wfResp = await postWithCsrfRetry(wfUrl, {
+                  'doc': freshDocParam,
+                  'action': actionToApply,
+                });
+              }
+            }
+          }
+          if (wfResp.statusCode == 200) {
+            try {
+              final wfBody = jsonDecode(wfResp.body);
+              final wfMsg = wfBody is Map ? (wfBody['message'] ?? wfBody['data']) : null;
+              final appliedState = wfMsg is Map ? (wfMsg['workflow_state'] ?? '').toString().trim() : '';
+              if (appliedState.isEmpty || appliedState.toLowerCase() == targetWfState.toLowerCase()) {
+                workflowApplied = true;
+              }
+            } catch (_) {
+              workflowApplied = true;
+            }
+          } else {
+            AppLogger.w('ApiService', 'apply_workflow ($actionToApply) non-200: ${wfResp.statusCode} - ${wfResp.body}');
+          }
+        } catch (e) {
+          AppLogger.w('ApiService', 'apply_workflow ($actionToApply) error: $e');
+        }
+
+        // Direct state alignment via frappe.client.set_value (omit docstatus when 0 to avoid Frappe role/hook rejections)
         final submittedSig = (payload['consent_signature'] ?? '').toString().trim();
         final serverSigMissing = liveDoc['consent_signature'] == null ||
             liveDoc['consent_signature'].toString().trim().isEmpty;
+        final Map<String, dynamic> stateFields = {
+          'workflow_state': targetWfState,
+          'status': targetWfState,
+          'application_status': targetAppStatus,
+          'profile_action': effectiveProfileAction,
+          if (targetDocstatus != 0) 'docstatus': targetDocstatus,
+          if (submittedSig.isNotEmpty && serverSigMissing) 'consent_signature': submittedSig,
+        };
+
+        final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
         try {
-          final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
-          await http.post(
-            setValUrl,
-            headers: _headers,
-            body: jsonEncode({
-              'doctype': 'HCP Profile Submission',
-              'name': createdName,
-              'fieldname': {
-                'workflow_state': targetWfState,
-                'status': targetWfState,
-                'application_status': targetAppStatus,
-                'profile_action': effectiveProfileAction,
-                'docstatus': targetDocstatus,
-                if (submittedSig.isNotEmpty && serverSigMissing)
-                  'consent_signature': submittedSig,
-              },
-            }),
-          ).timeout(const Duration(seconds: 15));
+          final svResp = await postWithCsrfRetry(setValUrl, {
+            'doctype': 'HCP Profile Submission',
+            'name': createdName,
+            'fieldname': stateFields,
+          });
+          if (svResp.statusCode == 200) {
+            workflowApplied = true;
+          } else {
+            AppLogger.w('ApiService', 'State alignment set_value non-200: ${svResp.statusCode}');
+          }
         } catch (e) {
           AppLogger.d('ApiService', 'State alignment set_value error: $e');
         }
 
-        // Automatic non-destructive masterlist merge & HCP Account sync for Existing HCP
+        // Fallback REST PUT if apply_workflow and set_value did not confirm alignment
+        if (!workflowApplied) {
+          try {
+            final putResp = await putWithCsrfRetry(updateUrl, stateFields);
+            if (putResp.statusCode == 200) {
+              workflowApplied = true;
+            } else {
+              AppLogger.w('ApiService', 'State alignment PUT non-200: ${putResp.statusCode}');
+            }
+          } catch (e) {
+            AppLogger.d('ApiService', 'State alignment PUT error: $e');
+          }
+        }
+
+        // Re-fetch authoritative state from ERPNext and recover immediately if server remained in Draft
+        Map<String, dynamic>? confirmedServerData;
+        Future<Map<String, dynamic>?> fetchAuthoritativeDoc() async {
+          try {
+            final freshResp = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 15));
+            if (freshResp.statusCode == 200) {
+              final freshBody = jsonDecode(freshResp.body);
+              if (freshBody is Map && freshBody['data'] is Map) {
+                return Map<String, dynamic>.from(freshBody['data'] as Map);
+              }
+            }
+          } catch (_) {}
+          return null;
+        }
+
+        confirmedServerData = await fetchAuthoritativeDoc();
+        if (confirmedServerData != null && targetWfState != 'Draft') {
+          final liveState = (confirmedServerData['workflow_state'] ?? confirmedServerData['status'] ?? '')
+              .toString()
+              .trim()
+              .toLowerCase();
+          if (liveState.isEmpty || liveState == 'draft') {
+            AppLogger.w(
+              'ApiService',
+              '[SUBMISSION] $createdName remained Draft after initial transition (expected $targetWfState); running recovery PUT + scalar set_value.',
+            );
+            try {
+              await putWithCsrfRetry(updateUrl, stateFields);
+            } catch (_) {}
+            for (final entry in {
+              'workflow_state': targetWfState,
+              'status': targetWfState,
+              'application_status': targetAppStatus,
+              'profile_action': effectiveProfileAction,
+            }.entries) {
+              try {
+                await postWithCsrfRetry(setValUrl, {
+                  'doctype': 'HCP Profile Submission',
+                  'name': createdName,
+                  'fieldname': entry.key,
+                  'value': entry.value,
+                });
+              } catch (_) {}
+            }
+            confirmedServerData = await fetchAuthoritativeDoc() ?? confirmedServerData;
+          }
+        }
+
+        // Automatic non-destructive masterlist merge & HCP Account sync for Existing HCP (using post-transition snapshot)
         if (actionToApply == 'Submit for Processing' || targetWfState == 'Processed') {
           try {
-            await processExistingSubmission(HcpProfileSubmission.fromJson(liveDoc.isNotEmpty ? liveDoc : fullDocParam));
+            final mergeSnapshot = confirmedServerData ?? (liveDoc.isNotEmpty ? liveDoc : fullDocParam);
+            await processExistingSubmission(HcpProfileSubmission.fromJson(mergeSnapshot));
           } catch (e) {
             AppLogger.d('ApiService', '[SUBMISSION] Existing HCP auto-merge notice: $e');
           }
         }
 
-        // Re-fetch the final clean state from ERPNext to return accurate data
-        // No redundant frappe.client.save call, preventing dirty/Not Saved state in ERPNext Desk
-        try {
-          final freshResp = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 15));
-          if (freshResp.statusCode == 200) {
-            final freshBody = jsonDecode(freshResp.body);
-            final rawData = Map<String, dynamic>.from(freshBody['data']);
-            rawData['workflow_state'] = rawData['workflow_state'] ?? targetWfState;
-            rawData['status'] = rawData['status'] ?? targetWfState;
-            rawData['application_status'] = rawData['application_status'] ?? targetAppStatus;
-            rawData['profile_action'] = rawData['profile_action'] ?? effectiveProfileAction;
-            if ((rawData['consent_signature'] == null || rawData['consent_signature'].toString().trim().isEmpty) &&
-                submittedSig.isNotEmpty) {
-              rawData['consent_signature'] = submittedSig;
-            }
-            final freshSub = HcpProfileSubmission.fromJson(rawData);
-            await _updateSubmissionInLocalCache(freshSub);
-            return freshSub;
+        if (confirmedServerData != null) {
+          final rawData = Map<String, dynamic>.from(confirmedServerData);
+          final currentWf = (rawData['workflow_state'] ?? '').toString().trim();
+          final currentSt = (rawData['status'] ?? '').toString().trim();
+          if (currentWf.isEmpty || (currentWf.toLowerCase() == 'draft' && targetWfState != 'Draft' && workflowApplied)) {
+            rawData['workflow_state'] = targetWfState;
           }
-        } catch (_) {}
+          if (currentSt.isEmpty || (currentSt.toLowerCase() == 'draft' && targetWfState != 'Draft' && workflowApplied)) {
+            rawData['status'] = targetWfState;
+          }
+          rawData['application_status'] = rawData['application_status'] ?? targetAppStatus;
+          rawData['profile_action'] = rawData['profile_action'] ?? effectiveProfileAction;
+          if ((rawData['consent_signature'] == null || rawData['consent_signature'].toString().trim().isEmpty) &&
+              submittedSig.isNotEmpty) {
+            rawData['consent_signature'] = submittedSig;
+          }
+          final freshSub = HcpProfileSubmission.fromJson(rawData);
+          await _updateSubmissionInLocalCache(freshSub);
+          return freshSub;
+        }
       }
 
       final fallbackData = Map<String, dynamic>.from(createdData ?? payload);
@@ -6755,20 +7232,30 @@ class ApiService extends ChangeNotifier {
     if (sub.isOfflinePendingSync || (sub.name ?? '').startsWith('OFFLINE-')) {
       return;
     }
+    if (sub.name != null && sub.name!.isNotEmpty) {
+      _cachedSubmissions.removeWhere((s) => s.name == sub.name);
+      _cachedSubmissions.insert(0, sub);
+    }
     try {
       final cache = await _readFromCache('submissions_cache.json');
-      if (cache != null) {
-        final List<dynamic> dataList = jsonDecode(cache);
-        dataList.removeWhere((item) =>
-            item is Map && (item['name'] ?? '').toString().startsWith('OFFLINE-'));
-        final index = dataList.indexWhere((item) => (item is Map && item['name'] == sub.name));
-        if (index >= 0) {
-          dataList[index] = sub.toJson();
-        } else {
-          dataList.insert(0, sub.toJson());
-        }
-        await _writeToCache('submissions_cache.json', jsonEncode(dataList));
+      final List<dynamic> dataList = cache != null ? List<dynamic>.from(jsonDecode(cache) as List) : <dynamic>[];
+      dataList.removeWhere((item) =>
+          item is Map && (item['name'] ?? '').toString().startsWith('OFFLINE-'));
+      final serialized = sub.toJson();
+      if (sub.workflowState != null && sub.workflowState!.isNotEmpty) {
+        serialized['workflow_state'] = sub.workflowState;
+        serialized['status'] = sub.status ?? sub.workflowState;
       }
+      if (sub.applicationStatus != null && sub.applicationStatus!.isNotEmpty) {
+        serialized['application_status'] = sub.applicationStatus;
+      }
+      final index = dataList.indexWhere((item) => (item is Map && item['name'] == sub.name));
+      if (index >= 0) {
+        dataList[index] = serialized;
+      } else {
+        dataList.insert(0, serialized);
+      }
+      await _writeToCache('submissions_cache.json', jsonEncode(dataList));
     } catch (_) {}
   }
 
@@ -7001,6 +7488,14 @@ class ApiService extends ChangeNotifier {
       return ensureSessionOverrideForTesting!();
     }
     if (_sessionCookie == null || _sessionCookie!.isEmpty) {
+      final upgraded = await _attemptVolatileSessionUpgrade();
+      if (upgraded) {
+        _csrfToken = null;
+        if (volatileSessionUpgradeOverrideForTesting == null) {
+          await ensureCsrfToken();
+        }
+        return true;
+      }
       final restored = await _attemptBiometricSessionRenewal();
       if (!restored) return false;
     }
@@ -7018,10 +7513,13 @@ class ApiService extends ChangeNotifier {
         }
       }
       if (probe.statusCode == 401 || probe.statusCode == 403 || probe.statusCode == 200) {
-        final renewed = await _attemptBiometricSessionRenewal();
+        final renewed = await _attemptVolatileSessionUpgrade() ||
+            await _attemptBiometricSessionRenewal();
         if (renewed) {
           _csrfToken = null;
-          await ensureCsrfToken();
+          if (volatileSessionUpgradeOverrideForTesting == null) {
+            await ensureCsrfToken();
+          }
           return true;
         }
         return false;
@@ -7030,6 +7528,71 @@ class ApiService extends ChangeNotifier {
       if (isConnectivityError(e)) {
         rethrow;
       }
+    }
+    return false;
+  }
+
+  /// Exchanges volatile RAM-only credentials from an offline vault sign-in for a live ERPNext `sid`
+  /// on reconnect, immediately wiping the in-memory credentials once verified or rejected.
+  Future<bool> _attemptVolatileSessionUpgrade() async {
+    final usr = _volatileReauthUsername?.trim() ?? '';
+    final pwd = _volatileReauthPassword ?? '';
+    if (usr.isEmpty || pwd.isEmpty) return false;
+    if (_effectiveOfflineOwner.isNotEmpty && usr.toLowerCase() != _effectiveOfflineOwner) {
+      _clearVolatileReauthCredentials();
+      return false;
+    }
+
+    if (volatileSessionUpgradeOverrideForTesting != null) {
+      final sid = await volatileSessionUpgradeOverrideForTesting!(usr, pwd);
+      if (sid != null && sid.isNotEmpty) {
+        _sessionCookie = sid;
+        _isOfflineAuthenticated = false;
+        _clearVolatileReauthCredentials();
+        notifyListeners();
+        return true;
+      }
+      _clearVolatileReauthCredentials();
+      return false;
+    }
+
+    try {
+      final resp = await http
+          .post(
+            Uri.parse('$baseUrl/api/method/login'),
+            headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+            body: jsonEncode({'usr': usr, 'pwd': pwd}),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        if (body['message'] == 'Logged In') {
+          final rawCookie = resp.headers['set-cookie'];
+          if (rawCookie != null) {
+            final sid = rawCookie.split(';').firstWhere(
+                  (c) => c.trim().startsWith('sid='),
+                  orElse: () => '',
+                );
+            if (sid.isNotEmpty) {
+              _sessionCookie = sid;
+              _isOfflineAuthenticated = false;
+              _clearVolatileReauthCredentials();
+              notifyListeners();
+              AppLogger.i('ApiService', 'Upgraded offline vault session to live ERPNext session.');
+              return true;
+            }
+          }
+        }
+      } else if (resp.statusCode == 401 || resp.statusCode == 403) {
+        // Server password changed while offline — wipe RAM credentials and pause sync cleanly
+        _clearVolatileReauthCredentials();
+        return false;
+      }
+    } catch (e) {
+      if (isConnectivityError(e)) {
+        rethrow;
+      }
+      AppLogger.d('ApiService', 'Volatile session upgrade notice: $e');
     }
     return false;
   }
@@ -7282,11 +7845,34 @@ class ApiService extends ChangeNotifier {
             // Strip local placeholder name before sending to ERPNext
             final isResub = item.actionType == OfflineActionType.resubmitSubmission ||
                 item.payload['is_resubmission'] == true;
+            final bool isExistingDoctor = item.payload['is_existing_doctor'] == true ||
+                (remappedSubMap['profile_action'] ?? '').toString().trim().toLowerCase() == 'existing hcp';
             final existingSubName = item.payload['existing_submission_name']?.toString();
-            final resubAction = item.payload['resub_action']?.toString();
+            final rawResubAction = item.payload['resub_action']?.toString();
+            final effectiveResubAction = (rawResubAction != null && rawResubAction.trim().isNotEmpty)
+                ? rawResubAction.trim()
+                : (isExistingDoctor ? 'Submit for Processing' : 'Submit for Approval');
 
             if (!isResub && (remappedSubMap['name'] ?? '').toString().startsWith('OFFLINE-')) {
               remappedSubMap.remove('name');
+            }
+            // Enforce exact ERPNext workflow target matching online mode before deserializing:
+            // Existing HCP -> Processed / Applied; New HCP -> Pending Approval / Not Applied
+            if (!isResub) {
+              if (isExistingDoctor) {
+                remappedSubMap['profile_action'] = 'Existing HCP';
+                remappedSubMap['workflow_state'] = 'Processed';
+                remappedSubMap['status'] = 'Processed';
+                remappedSubMap['application_status'] = 'Applied';
+              } else {
+                remappedSubMap['profile_action'] = 'New HCP';
+                final currentWf = (remappedSubMap['workflow_state'] ?? '').toString().trim();
+                if (currentWf.isEmpty || currentWf.toLowerCase() == 'draft') {
+                  remappedSubMap['workflow_state'] = 'Pending Approval';
+                  remappedSubMap['status'] = 'Pending Approval';
+                }
+                remappedSubMap['application_status'] = 'Not Applied';
+              }
             }
             remappedSubMap.remove('is_pending_sync');
             remappedSubMap.remove('local_queue_id');
@@ -7324,16 +7910,56 @@ class ApiService extends ChangeNotifier {
               }
             }
 
+            // Enrich any offline-captured GPS geotag with a resolved street/city/province address now that internet is live
+            final rawChangesJsonStr = (remappedSubMap['changes_json'] ?? '').toString().trim();
+            if (rawChangesJsonStr.isNotEmpty) {
+              try {
+                final decodedChanges = jsonDecode(rawChangesJsonStr);
+                if (decodedChanges is Map && decodedChanges['geotag'] is Map) {
+                  final offlineTag = SubmissionGeotag.fromJson(decodedChanges['geotag']);
+                  if (offlineTag != null && offlineTag.isOfflineUnresolved) {
+                    final enrichedTag = await GeotagService.enrichAddressIfNeeded(offlineTag);
+                    if (!enrichedTag.isOfflineUnresolved) {
+                      final mutableChanges = Map<String, dynamic>.from(decodedChanges);
+                      mutableChanges['geotag'] = enrichedTag.toJson();
+                      remappedSubMap['changes_json'] = jsonEncode(mutableChanges);
+                      final existingHtml = (remappedSubMap['change_summary_html'] ?? '').toString();
+                      if (existingHtml.contains('(Offline GPS Pin)')) {
+                        remappedSubMap['change_summary_html'] = existingHtml.replaceAll(
+                          offlineTag.displayLocation,
+                          enrichedTag.displayLocation,
+                        );
+                      }
+                    }
+                  }
+                }
+              } catch (_) {}
+            }
+
             final subToSync = HcpProfileSubmission.fromJson(remappedSubMap);
-            final HcpProfileSubmission syncedDoc;
+            HcpProfileSubmission syncedDoc;
             if (syncSubmissionExecutorForTesting != null) {
-              syncedDoc = await syncSubmissionExecutorForTesting!(subToSync, isResub, resubAction);
+              syncedDoc = await syncSubmissionExecutorForTesting!(
+                subToSync,
+                isResub,
+                isResub ? effectiveResubAction : rawResubAction,
+              );
             } else if (isResub && existingSubName != null && existingSubName.isNotEmpty) {
               final updated = await updateSubmission(existingSubName, subToSync);
-              await applyWorkflowAction(updated, resubAction ?? 'Submit for Approval');
-              syncedDoc = updated;
+              syncedDoc = await applyWorkflowAction(updated, effectiveResubAction);
             } else {
               syncedDoc = await createSubmission(subToSync);
+              // Safety verification: if ERPNext ever returned Draft for an Existing HCP, apply Submit for Processing in place (no duplicate)
+              if (isExistingDoctor &&
+                  syncedDoc.name != null &&
+                  syncedDoc.name!.isNotEmpty &&
+                  !syncedDoc.name!.startsWith('OFFLINE-') &&
+                  (syncedDoc.workflowState ?? '').trim().toLowerCase() != 'processed') {
+                syncedDoc = await applyWorkflowAction(
+                  syncedDoc.copyWith(profileAction: 'Existing HCP'),
+                  'Submit for Processing',
+                );
+              }
             }
 
             // ZERO-LEFTOVER CLEANUP: remove SQLite row + temp photo files + any local placeholder
@@ -7968,64 +8594,124 @@ class ApiService extends ChangeNotifier {
         } catch (_) {}
       }
 
+    await ensureCsrfToken();
+    bool wfTransitionConfirmed = false;
     try {
-      await http.post(
-        wfUrl,
-        headers: _headers,
-        body: jsonEncode({
-          'doc': docWorkflowPayload,
-          'action': effectiveAction,
-        }),
-      );
+      var wfResp = await http
+          .post(
+            wfUrl,
+            headers: _headers,
+            body: jsonEncode({
+              'doc': docWorkflowPayload,
+              'action': effectiveAction,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (wfResp.statusCode == 400 && wfResp.body.contains('CSRFTokenError')) {
+        _csrfToken = null;
+        await ensureCsrfToken();
+        wfResp = await http
+            .post(
+              wfUrl,
+              headers: _headers,
+              body: jsonEncode({
+                'doc': docWorkflowPayload,
+                'action': effectiveAction,
+              }),
+            )
+            .timeout(const Duration(seconds: 15));
+      }
+      if (wfResp.statusCode == 200) {
+        wfTransitionConfirmed = true;
+      }
     } catch (_) {}
 
-    // Seal state fields directly via frappe.client.set_value to ensure ERPNext Desk is 100% aligned
+    // Seal state fields directly via frappe.client.set_value & REST PUT fallback to ensure ERPNext Desk is 100% aligned
     final targetAppStatus = (targetState == 'Processed' || targetState == 'Approved')
         ? 'Applied'
         : 'Not Applied';
     if (targetState.isNotEmpty) {
+      final Map<String, dynamic> sealFields = {
+        'profile_action': effectiveActionProfile,
+        'workflow_state': targetState,
+        'status': targetState,
+        'application_status': targetAppStatus,
+        if (targetDocStatus != 0) 'docstatus': targetDocStatus,
+      };
+      final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
       try {
-        final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
-        await http.post(
-          setValUrl,
-          headers: _headers,
-          body: jsonEncode({
-            'doctype': 'HCP Profile Submission',
-            'name': subName,
-            'fieldname': {
-              'profile_action': effectiveActionProfile,
-              'workflow_state': targetState,
-              'status': targetState,
-              'application_status': targetAppStatus,
-              'docstatus': targetDocStatus,
-            },
-          }),
-        );
+        var svResp = await http
+            .post(
+              setValUrl,
+              headers: _headers,
+              body: jsonEncode({
+                'doctype': 'HCP Profile Submission',
+                'name': subName,
+                'fieldname': sealFields,
+              }),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (svResp.statusCode == 400 && svResp.body.contains('CSRFTokenError')) {
+          _csrfToken = null;
+          await ensureCsrfToken();
+          svResp = await http
+              .post(
+                setValUrl,
+                headers: _headers,
+                body: jsonEncode({
+                  'doctype': 'HCP Profile Submission',
+                  'name': subName,
+                  'fieldname': sealFields,
+                }),
+              )
+              .timeout(const Duration(seconds: 15));
+        }
+        if (svResp.statusCode == 200) {
+          wfTransitionConfirmed = true;
+        }
       } catch (_) {}
-    }
 
-    // Update local cache
-    try {
-      final cache = await _readFromCache('submissions_cache.json');
-      if (cache != null) {
-        final List<dynamic> dataList = jsonDecode(cache);
-        final index = dataList.indexWhere((item) => (item is Map && item['name'] == subName));
-        if (index >= 0) {
-          dataList[index]['workflow_state'] = targetState;
-          dataList[index]['status'] = targetState;
-          dataList[index]['application_status'] = targetAppStatus;
-          dataList[index]['docstatus'] = targetDocStatus;
-          await _writeToCache('submissions_cache.json', jsonEncode(dataList));
+      if (!wfTransitionConfirmed) {
+        try {
+          final putUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(subName)}');
+          await http
+              .put(putUrl, headers: _headers, body: jsonEncode(sealFields))
+              .timeout(const Duration(seconds: 15));
+        } catch (_) {}
+        for (final entry in {
+          'workflow_state': targetState,
+          'status': targetState,
+          'application_status': targetAppStatus,
+          'profile_action': effectiveActionProfile,
+        }.entries) {
+          try {
+            await http
+                .post(
+                  setValUrl,
+                  headers: _headers,
+                  body: jsonEncode({
+                    'doctype': 'HCP Profile Submission',
+                    'name': subName,
+                    'fieldname': entry.key,
+                    'value': entry.value,
+                  }),
+                )
+                .timeout(const Duration(seconds: 15));
+          } catch (_) {}
         }
       }
-    } catch (_) {}
+    }
 
-    return liveSubmission.copyWith(
+    // Update local cache & in-memory cache
+    final transitioned = liveSubmission.copyWith(
+      profileAction: effectiveActionProfile,
       workflowState: targetState,
       status: targetState,
       applicationStatus: targetAppStatus,
       docstatus: targetDocStatus,
     );
+    await _updateSubmissionInLocalCache(transitioned);
+    return transitioned;
     } finally {
       _inFlightSubmissions.remove(subName);
     }
@@ -8612,6 +9298,8 @@ class ApiService extends ChangeNotifier {
             .where((w) => w.hcpWorkplace != null && w.hcpWorkplace!.isNotEmpty)
             .map((w) => HcpAccountWorkplace(
                   hcpWorkplace: LocationResolver.resolveInstitutionId(w.hcpWorkplace),
+                  cityMunicipality: w.cityMunicipality,
+                  provinceName: w.provinceName,
                   address: w.workplaceName,
                   isPrimary: true,
                   preferred: true,

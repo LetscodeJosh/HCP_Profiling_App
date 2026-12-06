@@ -13,6 +13,7 @@ import '../models/lookup_models.dart';
 import '../services/api_service.dart';
 import '../services/app_logger.dart';
 import '../services/data_sanitizer.dart';
+import '../services/geotag_service.dart';
 import 'doctor_account_screen.dart';
 import 'components/propose_institution_dialog.dart';
 import 'components/remap_institution_dialog.dart';
@@ -45,6 +46,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   final ValueNotifier<List<Offset>> _signaturePoints = ValueNotifier<List<Offset>>([]);
   XFile? _consentPhotoFile;
   Uint8List? _consentPhotoBytes;
+  // Silent background geotagging captured automatically when Step 1 confirmation checkbox is ticked
+  SubmissionGeotag? _capturedGeotag;
+  Future<SubmissionGeotag?>? _pendingGeotagFuture;
+  int _geotagGeneration = 0;
 
   // Step 2: Doctor Info State
   Hcp? _selectedDoctor;
@@ -116,6 +121,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       final bool isNew = sub.profileAction == 'New HCP' || sub.hcpName.isEmpty;
       _isCreatingNewDoctor = isNew;
       _consentGiven = true;
+      _capturedGeotag = sub.geotag;
       _selectedHcpType = sub.hcpType ?? 'HCP-TYPE-01';
       _selectedPractice = sub.hcpPractice ?? 'Dispensing';
       if (sub.accountOrProgram != null && sub.accountOrProgram!.isNotEmpty) {
@@ -194,8 +200,24 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     _loadLookups();
   }
 
+  void _triggerSilentGeotagCapture() {
+    final int gen = ++_geotagGeneration;
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final fut = GeotagService.captureCurrentGeotag(isOffline: apiService.isOffline);
+    _pendingGeotagFuture = fut;
+    unawaited(
+      fut.then((tag) {
+        if (!mounted || !_consentGiven || gen != _geotagGeneration) return;
+        if (tag != null) {
+          _capturedGeotag = tag;
+        }
+      }).catchError((_) {}),
+    );
+  }
+
   @override
   void dispose() {
+    _geotagGeneration++;
     _doctorSearchDebounce?.cancel();
     super.dispose();
   }
@@ -1378,6 +1400,20 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final String effectiveProfileAction = isExistingDoctor ? 'Existing HCP' : 'New HCP';
     final String effectiveHcpId = isExistingDoctor ? (matchedDoctor.name ?? '') : '';
 
+    // Wait briefly (max 1.5s) if silent Step 1 geotagging is still completing in background
+    SubmissionGeotag? effectiveGeotag = _capturedGeotag ?? widget.existingSubmission?.geotag;
+    if (effectiveGeotag == null && _pendingGeotagFuture != null) {
+      try {
+        effectiveGeotag = await _pendingGeotagFuture!.timeout(
+          const Duration(milliseconds: 1500),
+          onTimeout: () => null,
+        );
+        if (effectiveGeotag != null) {
+          _capturedGeotag = effectiveGeotag;
+        }
+      } catch (_) {}
+    }
+
     final structuredChanges = {
       'submission': '',
       'hcp': effectiveHcpId,
@@ -1385,6 +1421,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       'generated_on': DateTime.now().toIso8601String(),
       'generated_by': apiService.loggedInEmail ?? 'jptan@profinsights.biz',
       'version': 1,
+      if (effectiveGeotag != null) 'geotag': effectiveGeotag.toJson(),
       'changes': isNewDoctor
           ? <String, dynamic>{}
           : {
@@ -1502,6 +1539,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         }
         sb.write('</div>');
       }
+    }
+    if (effectiveGeotag != null) {
+      sb.write(
+        '<div style="margin-top:8px; font-size:12px; color:#334155;">'
+        '<b>Profiling Location (Geotag):</b> ${effectiveGeotag.displayLocation} '
+        '(${effectiveGeotag.formattedCoordinates})</div>',
+      );
     }
     final changeSummaryHtmlStr = sb.toString();
 
@@ -1663,6 +1707,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         changeSummaryHtml: changeSummaryHtmlStr,
         changesJson: changesJsonStr,
         docstatus: widget.isResubmission ? 0 : targetDocstatus,
+        geotag: effectiveGeotag,
       );
 
       final bool isResub = widget.isResubmission && widget.existingSubmission?.name != null;
@@ -2059,11 +2104,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0B192C),
                           foregroundColor: Colors.white,
+                          elevation: 0,
                           padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        icon: const Icon(Icons.add_business_rounded, size: 16, color: Color(0xFF38BDF8)),
-                        label: const Text('+ Propose New Institution', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                        icon: const Icon(Icons.add_business_rounded, size: 16, color: Colors.white),
+                        label: const Text('Propose New Institution', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
                         onPressed: () async {
                           final doctorFullName = '${_firstNameController.text} ${_lastNameController.text}'.trim();
                           final newInst = await ProposeInstitutionDialog.show(
@@ -2105,10 +2151,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: const Color(0xFF0B192C),
                                     foregroundColor: Colors.white,
+                                    elevation: 0,
                                     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                                     padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                                   ),
-                                  icon: const Icon(Icons.add_business_rounded, size: 16, color: Color(0xFF38BDF8)),
+                                  icon: const Icon(Icons.add_business_rounded, size: 16, color: Colors.white),
                                   label: const Text('Propose New Institution', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5)),
                                   onPressed: () async {
                                     final doctorFullName = '${_firstNameController.text} ${_lastNameController.text}'.trim();
@@ -3544,9 +3591,17 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 activeColor: const Color(0xFF0066FF),
                 checkColor: Colors.white,
                 onChanged: (val) {
+                  final checked = val ?? false;
                   setState(() {
-                    _consentGiven = val ?? false;
+                    _consentGiven = checked;
                   });
+                  if (checked) {
+                    _triggerSilentGeotagCapture();
+                  } else {
+                    _geotagGeneration++;
+                    _capturedGeotag = null;
+                    _pendingGeotagFuture = null;
+                  }
                 },
               ),
               const Expanded(
@@ -3954,7 +4009,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                 ),
                                 const SizedBox(height: 6),
                                 const Text(
-                                  'This doctor does not exist in the HCP masterlist yet. To register a new doctor, close this search modal and tap "+ Add New Doctor" in Step 2.',
+                                  'This doctor does not exist in the HCP masterlist yet. To register a new doctor, close this search modal and tap "Add New Doctor" in Step 2.',
                                   textAlign: TextAlign.center,
                                   style: TextStyle(color: Color(0xFF64748B), fontSize: 12, height: 1.4),
                                 ),
@@ -5234,11 +5289,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0B192C),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        icon: const Icon(Icons.add, size: 14, color: Colors.white),
-                        label: const Text('+ Add Specialization', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                        icon: const Icon(Icons.add, size: 15, color: Colors.white),
+                        label: const Text('Add Specialization', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                         onPressed: _showAddSpecialtySelector,
                       ),
                     ),
@@ -5605,28 +5662,32 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       ),
                     ),
                     const SizedBox(height: 8),
-                    Row(
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
                       children: [
                         ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
                             backgroundColor: const Color(0xFF0B192C),
+                            foregroundColor: Colors.white,
+                            elevation: 0,
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           ),
-                          icon: const Icon(Icons.add, size: 14, color: Colors.white),
-                          label: const Text('+ Add Institution', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                          icon: const Icon(Icons.add, size: 15, color: Colors.white),
+                          label: const Text('Add Institution', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                           onPressed: _showAddWorkplaceSelector,
                         ),
-                        const SizedBox(width: 8),
                         ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF1E3E62),
+                            backgroundColor: const Color(0xFF0B192C),
                             foregroundColor: Colors.white,
+                            elevation: 0,
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           ),
-                          icon: const Icon(Icons.add_business_rounded, size: 14, color: Color(0xFF38BDF8)),
-                          label: const Text('+ Propose New Institution', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                          icon: const Icon(Icons.add_business_rounded, size: 15, color: Colors.white),
+                          label: const Text('Propose New Institution', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                           onPressed: () async {
                             final doctorFullName = '${_firstNameController.text} ${_lastNameController.text}'.trim();
                             final newInst = await ProposeInstitutionDialog.show(
@@ -5786,11 +5847,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       child: ElevatedButton.icon(
                         style: ElevatedButton.styleFrom(
                           backgroundColor: const Color(0xFF0B192C),
+                          foregroundColor: Colors.white,
+                          elevation: 0,
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                         ),
-                        icon: const Icon(Icons.add, size: 14, color: Colors.white),
-                        label: const Text('+ Add Contact/Email', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                        icon: const Icon(Icons.add, size: 15, color: Colors.white),
+                        label: const Text('Add Contact/Email', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                         onPressed: _showAddContactSelector,
                       ),
                     ),

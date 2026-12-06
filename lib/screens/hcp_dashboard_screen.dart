@@ -817,28 +817,24 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
     return Scaffold(
       backgroundColor: const Color(0xFFF4F6F9),
       appBar: AppBar(
+        centerTitle: true,
         backgroundColor: const Color(0xFF0B192C),
         foregroundColor: Colors.white,
         elevation: 0,
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'HCP Nexus',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.white,
-                fontSize: 17,
-              ),
-            ),
-            Text(
-              'HCP Dashboard',
-              style: TextStyle(
-                color: Color(0xFF94A3B8),
-                fontSize: 11,
-              ),
-            ),
-          ],
+        title: const Text(
+          'HCP Dashboard',
+          style: TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.bold,
+            fontSize: 18,
+          ),
+        ),
+        bottom: PreferredSize(
+          preferredSize: const Size.fromHeight(1.0),
+          child: Container(
+            color: Colors.white.withOpacity(0.3),
+            height: 1.0,
+          ),
         ),
         actions: [
           Padding(

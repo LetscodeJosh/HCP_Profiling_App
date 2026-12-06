@@ -60,12 +60,12 @@ class AppLogger {
 
   /// Sensitive keywords that are sanitized automatically (query/form, JSON, and header formats).
   static final RegExp _sensitivePattern = RegExp(
-    r'(password|pwd|secret|token|api_secret|usr_pwd|sid)=[^&,\s;"]+',
+    r'(password|password_hash|pwd|secret|token|api_secret|usr_pwd|sid|salt|kdf_salt|cookie|set-cookie|pbkdf2)=[^&,\s;"]+',
     caseSensitive: false,
   );
 
   static final RegExp _sensitiveJsonPattern = RegExp(
-    r'"(password|pwd|secret|token|api_secret|usr_pwd|sid|csrf_token)"\s*:\s*"[^"]*"',
+    r'"(password|password_hash|pwd|secret|token|api_secret|usr_pwd|sid|csrf_token|salt|kdf_salt|cookie|set-cookie|pbkdf2)"\s*:\s*"[^"]*"',
     caseSensitive: false,
   );
 
@@ -74,6 +74,22 @@ class AppLogger {
     caseSensitive: false,
   );
 
+  static String _redactSensitiveText(String raw) {
+    var sanitized = raw.replaceAllMapped(
+      _sensitivePattern,
+      (match) => '${match.group(1)}=[REDACTED]',
+    );
+    sanitized = sanitized.replaceAllMapped(
+      _sensitiveJsonPattern,
+      (match) => '"${match.group(1)}":"[REDACTED]"',
+    );
+    sanitized = sanitized.replaceAllMapped(
+      _sensitiveAuthHeaderPattern,
+      (match) => '${match.group(1)} [REDACTED]',
+    );
+    return sanitized;
+  }
+
   static void log(
     LogLevel level,
     String tag,
@@ -81,26 +97,16 @@ class AppLogger {
     Object? error,
     StackTrace? stackTrace,
   }) {
-    // Sanitize message from sensitive credentials across query, JSON, and header formats
-    var sanitizedMessage = message.replaceAllMapped(
-      _sensitivePattern,
-      (match) => '${match.group(1)}=[REDACTED]',
-    );
-    sanitizedMessage = sanitizedMessage.replaceAllMapped(
-      _sensitiveJsonPattern,
-      (match) => '"${match.group(1)}":"[REDACTED]"',
-    );
-    sanitizedMessage = sanitizedMessage.replaceAllMapped(
-      _sensitiveAuthHeaderPattern,
-      (match) => '${match.group(1)} [REDACTED]',
-    );
+    // Sanitize both message and error from sensitive credentials across query, JSON, and header formats
+    final sanitizedMessage = _redactSensitiveText(message);
+    final Object? sanitizedError = error != null ? _redactSensitiveText(error.toString()) : null;
 
     final entry = LogEntry(
       timestamp: DateTime.now(),
       level: level,
       tag: tag,
       message: sanitizedMessage,
-      error: error,
+      error: sanitizedError,
       stackTrace: stackTrace,
     );
 
@@ -113,8 +119,8 @@ class AppLogger {
     // In debug mode or if diagnostics enabled: output formatted string
     if (kDebugMode || enableDiagnosticsInRelease || level == LogLevel.warning || level == LogLevel.error) {
       debugPrint(entry.toString());
-      if (error != null && level == LogLevel.error) {
-        debugPrint('  Details: $error');
+      if (sanitizedError != null && level == LogLevel.error) {
+        debugPrint('  Details: $sanitizedError');
       }
     }
   }

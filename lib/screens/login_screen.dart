@@ -362,6 +362,36 @@ class _LoginScreenState extends State<LoginScreen> {
                                   letterSpacing: 1.8,
                                 ),
                               ),
+                              Consumer<ApiService>(
+                                builder: (context, api, _) {
+                                  if (!api.isOffline) return const SizedBox.shrink();
+                                  return Container(
+                                    margin: const EdgeInsets.only(top: 14),
+                                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF0B192C).withOpacity(0.92),
+                                      borderRadius: BorderRadius.circular(10),
+                                      border: Border.all(color: const Color(0xFF38BDF8).withOpacity(0.5)),
+                                    ),
+                                    child: const Row(
+                                      children: [
+                                        Icon(Icons.cloud_off_rounded, color: Color(0xFF38BDF8), size: 16),
+                                        SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            'Offline Mode — Sign in with your previously verified account on this device.',
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11.5,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                               const SizedBox(height: 30),
 
                               // Username Field
