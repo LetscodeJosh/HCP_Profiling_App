@@ -6,13 +6,13 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 ---
 
 ## [v.1.1.1-alpha] - 2026-12-06
-### Staging Bug Fix, Field Geotagging, UI Polish & Offline Login Release (`versionName: 1.1.1`, `versionCode: 8`)
+### Staging Bug Fix, Field Geotagging, UI Polish & Offline Login Release (`versionName: 1.1.1`, `versionCode: 9`)
 - **Offline Sync Status Fix for Existing HCPs (`ApiService`, `DataSanitizer`)**:
   - Fixed Existing HCP offline sync displaying as `Draft` instead of `Processed` upon internet reconnection while keeping New HCP (`Pending Approval`) and the offline queue untouched.
   - Preserved exact `application_status` (`Applied` / `Not Applied`) casing in `DataSanitizer`, strengthened `ensureCsrfToken()` (`/app` + `/` fallback) and `apply_workflow` CSRF/409 retry handling, added post-transition verification & scalar `set_value` recovery, and explicitly enforced `Existing HCP` -> `Processed` / `Applied` during `_executeSyncOfflineQueue()`.
 - **Automatic Silent Geotagging — ERPNext `HCP Profile Submission` DocType Only (`GeotagService`, `HcpWizardScreen`, `SubmissionHistoryScreen`, `HcpProfileSubmission`, `ApiService`)**:
-  - Automatically and silently captures GPS coordinates (`latitude`, `longitude`, accuracy, timestamp) and specific street/barangay/city/province location the moment the MedRep checks the Step 1 privacy consent confirmation box — completely hidden from MedReps and DSMs across every screen in the mobile app (wizard, `HCP Profile Submissions` tabs, and `Changes JSON` preview).
-  - Persists geotag metadata exclusively into the ERPNext `HCP Profile Submission` DocType (`changes_json['geotag']` & HTML-escaped `change_summary_html` verification card with embedded OpenStreetMap pin map + OpenStreetMap/Google Maps links) without altering any existing DocType fields or summary sections, and automatically reverse-geocodes offline GPS pins when internet reconnects.
+  - Automatically and silently captures instant last-known GPS (`<50ms`) + live GPS coordinates (`latitude`, `longitude`, accuracy, timestamp) and specific street/barangay/city/province location the moment the MedRep checks the Step 1 privacy consent confirmation box — completely hidden from MedReps and DSMs across every screen and tab in the mobile app.
+  - Persists geotag metadata permanently via ERPNext's native `Comment` timeline (`[HCP_GEOTAG_VERIFIED]`, surviving server-side `changes_json`/`change_summary_html` regeneration) and renders an interactive OpenStreetMap pin map exclusively inside ERPNext `HCP Profile Submission` (`HCP Profile Submission-Client`) while filtering geotag audit comments out of mobile app views/rejections and enriching offline GPS pins on reconnect.
 - **Step 2 Button & Dashboard Header Polish (`HcpWizardScreen`, `HcpDashboardScreen`)**:
   - Removed redundant `+` text prefixes from Step 2 action buttons (`Add Specialization`, `Add Institution`, `Propose New Institution`, `Add Contact/Email`) and unified all Step 2 button themes (including `Propose New Institution`) to consistent `#0B192C` fill with white text/icons.
   - Removed top-left `"HCP Nexus"` text on `HcpDashboardScreen` and centered **`"HCP Dashboard"`** in the AppBar to match every other screen header.

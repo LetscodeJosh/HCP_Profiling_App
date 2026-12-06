@@ -1,6 +1,6 @@
-# HCP Nexus App — Release Notes (`v.1.1.1-alpha` / Build 8)
+# HCP Nexus App — Release Notes (`v.1.1.1-alpha` / Build 9)
 
-- **Version:** `v.1.1.1-alpha` (`versionName: 1.1.1`, `versionCode: 8`)
+- **Version:** `v.1.1.1-alpha` (`versionName: 1.1.1`, `versionCode: 9`)
 - **Release Date:** December 6, 2026
 - **Branch / Environment:** `staging`
 - **Android APK:** `HCP_Profiling_V.1.1.1-alpha.apk`
@@ -20,5 +20,5 @@
 
 ## Verification Summary
 - Static Analysis (`flutter analyze --no-fatal-infos`): **0 errors, 0 warnings**
-- Automated Tests (`flutter test --no-pub`): **137/137 passed**
+- Automated Tests (`flutter test --no-pub`): **138/138 passed**
 - Architectural Tech-Debt Audit (`.github/scripts/audit_tech_debt.py`): **5/5 PASS — GRADE A+**
