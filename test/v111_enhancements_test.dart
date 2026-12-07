@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:hcp_profiling/app_config.dart';
 import 'package:hcp_profiling/models/hcp_account.dart';
 import 'package:hcp_profiling/models/lookup_models.dart';
 import 'package:hcp_profiling/models/submission.dart';
@@ -652,6 +653,22 @@ void main() {
       expect(exported, isNot(contains('leak123')));
       expect(exported, isNot(contains('MyRawPassword')));
       expect(exported, contains('[REDACTED]'));
+    });
+
+    test('AppConfig.resolveEnvironment maps dev, staging, prod overrides and fallback cleanly', () {
+      expect(AppConfig.resolveEnvironment('dev'), Environment.development);
+      expect(AppConfig.resolveEnvironment('development'), Environment.development);
+      expect(AppConfig.resolveEnvironment('staging'), Environment.staging);
+      expect(AppConfig.resolveEnvironment('stg'), Environment.staging);
+      expect(AppConfig.resolveEnvironment('prod'), Environment.production);
+      expect(AppConfig.resolveEnvironment('production'), Environment.production);
+      expect(
+        AppConfig.resolveEnvironment('', fallback: Environment.staging),
+        Environment.staging,
+      );
+      expect(AppConfig.devServerUrl, 'https://dev.pmii-marketing.com');
+      expect(AppConfig.stagingServerUrl, 'https://staging.pmii-marketing.com');
+      expect(AppConfig.prodServerUrl, 'https://hris.pmii-marketing.com');
     });
   });
 }
