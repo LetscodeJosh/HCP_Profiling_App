@@ -5,8 +5,22 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.1.2-alpha] - 2026-12-07
+### Staging Patch & TestFlight Build (`versionName: 1.1.2`, `versionCode: 9`) — Server-Proof Geotag Audit Timeline, Instant Offline GPS & Dedicated SQLite DB
+- **Server-Proof Geotag Audit Persistence (`ApiService`, `GeotagService`, `HcpProfileSubmission`)**:
+  - Persisted silent Step 1 geotag records via ERPNext's native `Comment` timeline (`[HCP_GEOTAG_VERIFIED]`) right after `createSubmission()` / `updateSubmission()` so ERPNext's backend Python controller overwriting `changes_json` and `change_summary_html` never erases geotag coordinates or pin map display.
+  - Filtered `[HCP_GEOTAG_VERIFIED]` comments strictly out of `fetchSubmissions()` and `fetchSubmissionComments()` so geotagging stays 100% hidden inside the mobile app for MedReps and DSMs and never appears as rejection remarks.
+  - Updated staging Client Script (`HCP Profile Submission-Client`) non-destructively to read `[HCP_GEOTAG_VERIFIED]` from `docinfo.comments` / `Comment` and mount the interactive OpenStreetMap pin map directly at the top of the `HCP Profile Submission` form.
+- **Instant Offline/Indoor GPS Capture (`GeotagService`, `HcpWizardScreen`)**:
+  - Added `<50ms` non-prompting `captureLastKnownGeotag()` on Step 1 consent alongside live GPS refinement (`LocationAccuracy.medium` + 3s timeout offline) and preserved top-level `geotag` across offline SQLite serialization and reconnect reverse-geocoding enrichment.
+- **Dedicated SQLite Database Naming (`DbHelper`)**:
+  - Renamed local SQLite database strictly to `pims_hcpnexus_offline.db`.
+  - Note: `.apk` and `.aab` binary generation deferred for this build per request.
+
+---
+
 ## [v.1.1.1-alpha] - 2026-12-06
-### Staging Bug Fix, Field Geotagging, UI Polish & Offline Login Release (`versionName: 1.1.1`, `versionCode: 9`)
+### Staging Bug Fix, Field Geotagging, UI Polish & Offline Login Release (`versionName: 1.1.1`, `versionCode: 8`)
 - **Offline Sync Status Fix for Existing HCPs (`ApiService`, `DataSanitizer`)**:
   - Fixed Existing HCP offline sync displaying as `Draft` instead of `Processed` upon internet reconnection while keeping New HCP (`Pending Approval`) and the offline queue untouched.
   - Preserved exact `application_status` (`Applied` / `Not Applied`) casing in `DataSanitizer`, strengthened `ensureCsrfToken()` (`/app` + `/` fallback) and `apply_workflow` CSRF/409 retry handling, added post-transition verification & scalar `set_value` recovery, and explicitly enforced `Existing HCP` -> `Processed` / `Applied` during `_executeSyncOfflineQueue()`.

@@ -1,0 +1,15 @@
+{
+  "version": "v.1.1.2-alpha",
+  "versionName": "1.1.2",
+  "buildNumber": 9,
+  "releaseDate": "2026-12-07",
+  "environment": "staging",
+  "branch": "staging",
+  "binariesDeferred": true,
+  "highlights": [
+    "Server-proof silent geotag persistence via ERPNext Comment audit timeline ([HCP_GEOTAG_VERIFIED]) surviving server-side changes_json and change_summary_html rebuilds",
+    "Instant offline/indoor GPS fallback (<50ms last-known fix + background live GPS refinement) with automatic address enrichment on reconnect",
+    "100% hidden geotagging across every mobile screen, tab, and comment reader for MedReps and DSMs; interactive OpenStreetMap pin map displayed exclusively in ERPNext HCP Profile Submission",
+    "Renamed local SQLite offline queue and credential vault database strictly to pims_hcpnexus_offline.db"
+  ]
+}

@@ -1,6 +1,6 @@
-# HCP Nexus App — Release Notes (`v.1.1.1-alpha` / Build 9)
+# HCP Nexus App — Release Notes (`v.1.1.1-alpha` / Build 8)
 
-- **Version:** `v.1.1.1-alpha` (`versionName: 1.1.1`, `versionCode: 9`)
+- **Version:** `v.1.1.1-alpha` (`versionName: 1.1.1`, `versionCode: 8`)
 - **Release Date:** December 6, 2026
 - **Branch / Environment:** `staging`
 - **Android APK:** `HCP_Profiling_V.1.1.1-alpha.apk`
