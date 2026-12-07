@@ -150,16 +150,37 @@
 4. **Peak-Hour Reliability Gate**:
    * Every change must pass static analysis (`flutter analyze --no-fatal-infos` with 0 errors and 0 warnings), automated tests (`flutter test --no-pub`), and the technical-debt audit (`.github/scripts/audit_tech_debt.py` Grade A+) before deployment or release.
 
-## 🔀 Mandatory Branch Promotion & Environment Workflow (`dev` -> `staging` -> `prod`)
-1. **Strict Three-Tier Promotion Pipeline**:
-   * **`dev` (Fixing & Feature Development)**: All bug fixes, UI refinements, and new features MUST be implemented and verified on `dev` first (`AppConfig.defaultEnvironment = Environment.development` -> `https://dev.pmii-marketing.com`).
-   * **`staging` (Testing / UAT / TestFlight)**: Receives tested merges from `dev` (`dev` -> `staging`). Must strictly target `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`) for UAT and TestFlight validation.
-   * **`prod` (Production Release)**: Promoted **ONLY** after explicit UAT sign-off on `staging` (`staging` -> `prod`). Must strictly target `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), use a clean non-alpha release version (e.g., `v.1.1.2`), build final signed release binaries, and mirror required non-destructive ERPNext Client Scripts (`HCP Profile Submission-Client`) on production ERPNext.
-2. **Per-Branch Server Target Invariant**:
-   * Never let a `dev` -> `staging` merge overwrite `staging`'s `Environment.staging` default, and never let a `staging` -> `prod` merge overwrite `prod`'s `Environment.production` default.
-   * Builds may also explicitly specify `--dart-define=APP_ENV=dev|staging|prod` via `AppConfig` without editing code.
-3. **Zero-Disruption Continuity Guarantee**:
-   * Never tamper with or disable active working functionality during any branch merge or promotion. Every promotion must pass `flutter analyze --no-fatal-infos` (0 errors, 0 warnings) and `flutter test --no-pub` (100% passing).
+## 🔀 Mandatory Multi-App Git Flow, Beta Tagging & Rollback Workflow (`dev` -> `release/*` -> `staging-*` -> `prod-*`)
+1. **Strict Branch Hierarchy & Naming Standard**:
+   * **`dev` (Shared Development)**: Single shared development branch for both General HCP and Dental HCP (`AppConfig.defaultEnvironment = Environment.development` -> `https://dev.pmii-marketing.com`). All feature branches start from the latest `dev` (`git checkout dev && git pull --ff-only origin dev`) and merge back into `dev` once verified.
+   * **Feature Branches (`feature/*`)**:
+     * `feature/general-*` — General HCP-specific features/fixes
+     * `feature/dental-*` — Dental HCP-specific features/fixes
+     * `feature/shared-*` — Shared architecture, API, sync, or UI improvements
+     * Always stage explicit files (`git add <files>`) rather than blind `git add .` so untracked local artifacts are never committed.
+   * **Release Candidate Branches (`release/*`)**:
+     * `release/general/<X.Y.Z>` — Cut from approved `dev` for General HCP beta testing (e.g., `release/general/1.2.0`).
+     * `release/dental/<X.Y.Z>` — Cut from approved `dev` for Dental HCP beta testing (e.g., `release/dental/1.0.0`).
+   * **Staging / UAT Branches (`staging-general`, `staging-dental`, and legacy `staging`)**:
+     * Receive tested release candidates from `release/<app>/<version>` (or `dev`). Must strictly target `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`) for UAT & TestFlight builds.
+   * **Production Branches (`prod-general`, `prod-dental`, and legacy `prod`)**:
+     * Promoted **ONLY** after explicit UAT / Developer 2 sign-off on `staging-*`. Must strictly target `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), strip `-alpha`/`-beta` suffixes, build final signed release binaries, and mirror required non-destructive ERPNext Client Scripts (`HCP Profile Submission-Client`) on production ERPNext.
+2. **Two Separate Products, One Shared Codebase (Zero Impact on General HCP)**:
+   * **General HCP (`AppVariant.general`, `com.pims.hcpnexus`, version track `1.1.2` -> `1.2.0`)**: Universal / all-program product; zero Dental filtering runs so all active General HCP UAT workflows remain 100% untouched.
+   * **Dental HCP (`AppVariant.dental`, `com.pims.hcpnexus.dental`, version track `1.0.0`)**: Dedicated program-scoped product (e.g., INova Dental) filtering `HCP`, `Institution`, and `Specialization` (`specialty_group == "Dental Medicine"` + Dental tags) cleanly via Flutter product flavors/variants without duplicating codebase logic.
+3. **Beta & Production Tagging + Back-Merge Standard**:
+   * Tag every beta build on the `release/*` / `staging-*` candidate before distributing to testers and push the tag (`git tag v1.2.0-beta.1 && git push origin v1.2.0-beta.1`, or variant-prefixed `dental-v1.0.0-beta.1` / `general-v1.2.0-beta.1`).
+   * If testers report bugs during beta testing, fix them on the active `release/<app>/<version>` branch, merge to `staging-<app>`, and cut the next sequential beta tag (`v1.2.0-beta.2`, etc.).
+   * Once promoted to `prod-<app>`, tag the final immutable production commit (`v1.2.0` / `general-v1.2.0` / `dental-v1.0.0`) and **back-merge `release/<app>/<version>` into `dev`** (preserving `dev`'s `Environment.development` default) so beta bugfixes are never lost in future releases.
+4. **Safe Instant Rollback Protocol (Returning to a Previous Stable Release)**:
+   * **NEVER force-push or rewrite shared `staging-*` or `prod-*` branch history.**
+   * If a newly released build exhibits a regression and must revert to a previous known-good release tag (`<stable-tag>`):
+     1. Identify the last stable tag (`git tag -l`).
+     2. Either cut an emergency recovery branch directly from that tag (`git checkout -b hotfix/rollback-<stable-tag> <stable-tag>`) OR apply a clean forward revert on `prod-<app>` (`git revert --no-commit <bad-range> && git commit`) preserving the server environment target.
+     3. Increment the store build number (`versionCode` / `CFBundleVersion`) and publish the clean rollback build so Play Store / App Store Connect / TestFlight accepts it immediately without version conflicts.
+5. **Per-Branch Server Target & Zero-Disruption Continuity Invariant**:
+   * Never let a `dev` -> `staging-*` merge overwrite `Environment.staging`, and never let a `staging-*` -> `prod-*` merge overwrite `Environment.production`. Builds may also specify `--dart-define=APP_ENV=dev|staging|prod` via `AppConfig`.
+   * Never tamper with or disable active working functionality during any branch merge, flavor setup, or promotion. Every promotion must pass `flutter analyze --no-fatal-infos` (0 errors, 0 warnings) and `flutter test --no-pub` (100% passing).
 
 
 
