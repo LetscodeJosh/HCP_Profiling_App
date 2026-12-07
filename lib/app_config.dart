@@ -12,10 +12,35 @@ class AppConfig {
   static AppMode mode = AppMode.hcp;
 
   // ===========================================================================
-  // 🚀 SERVER ENVIRONMENT SWITCH (SINGLE-LINE TOGGLE)
-  // Set to Environment.development, Environment.staging, or Environment.production
+  // 🚀 SERVER ENVIRONMENT SWITCH (BRANCH DEFAULT + OPTIONAL --dart-define=APP_ENV)
+  // Branch targets:
+  //   dev     -> Environment.development (https://dev.pmii-marketing.com)
+  //   staging -> Environment.staging     (https://staging.pmii-marketing.com)
+  //   prod    -> Environment.production  (https://hris.pmii-marketing.com)
   // ===========================================================================
-  static Environment environment = Environment.staging;
+  static const Environment defaultEnvironment = Environment.development;
+  static const String _envOverride = String.fromEnvironment('APP_ENV', defaultValue: '');
+
+  static Environment resolveEnvironment(
+    String rawOverride, {
+    Environment fallback = defaultEnvironment,
+  }) {
+    switch (rawOverride.trim().toLowerCase()) {
+      case 'dev':
+      case 'development':
+        return Environment.development;
+      case 'staging':
+      case 'stg':
+        return Environment.staging;
+      case 'prod':
+      case 'production':
+        return Environment.production;
+      default:
+        return fallback;
+    }
+  }
+
+  static Environment environment = resolveEnvironment(_envOverride);
 
   // Development Server URL
   static const String devServerUrl = 'https://dev.pmii-marketing.com';
@@ -38,4 +63,3 @@ class AppConfig {
     }
   }
 }
-

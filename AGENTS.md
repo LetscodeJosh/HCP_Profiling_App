@@ -150,4 +150,16 @@
 4. **Peak-Hour Reliability Gate**:
    * Every change must pass static analysis (`flutter analyze --no-fatal-infos` with 0 errors and 0 warnings), automated tests (`flutter test --no-pub`), and the technical-debt audit (`.github/scripts/audit_tech_debt.py` Grade A+) before deployment or release.
 
+## 🔀 Mandatory Branch Promotion & Environment Workflow (`dev` -> `staging` -> `prod`)
+1. **Strict Three-Tier Promotion Pipeline**:
+   * **`dev` (Fixing & Feature Development)**: All bug fixes, UI refinements, and new features MUST be implemented and verified on `dev` first (`AppConfig.defaultEnvironment = Environment.development` -> `https://dev.pmii-marketing.com`).
+   * **`staging` (Testing / UAT / TestFlight)**: Receives tested merges from `dev` (`dev` -> `staging`). Must strictly target `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`) for UAT and TestFlight validation.
+   * **`prod` (Production Release)**: Promoted **ONLY** after explicit UAT sign-off on `staging` (`staging` -> `prod`). Must strictly target `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), use a clean non-alpha release version (e.g., `v.1.1.2`), build final signed release binaries, and mirror required non-destructive ERPNext Client Scripts (`HCP Profile Submission-Client`) on production ERPNext.
+2. **Per-Branch Server Target Invariant**:
+   * Never let a `dev` -> `staging` merge overwrite `staging`'s `Environment.staging` default, and never let a `staging` -> `prod` merge overwrite `prod`'s `Environment.production` default.
+   * Builds may also explicitly specify `--dart-define=APP_ENV=dev|staging|prod` via `AppConfig` without editing code.
+3. **Zero-Disruption Continuity Guarantee**:
+   * Never tamper with or disable active working functionality during any branch merge or promotion. Every promotion must pass `flutter analyze --no-fatal-infos` (0 errors, 0 warnings) and `flutter test --no-pub` (100% passing).
+
+
 
