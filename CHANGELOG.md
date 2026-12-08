@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.5] - 2026-12-09
+### Dental Staging Beta Clean Rollback (`versionName: 1.2.0`, `versionCode: 19`, `staging-dental`) — Safely Reverted `feature/shared-dental-data-filter` (`7398c9c`)
+- **What's New (Summary)**: Safely rolled back the Dental data filtering update (`v.1.2.0-beta.4`) on `staging-dental` back to the verified `v.1.2.0-beta.3` baseline while keeping the streamlined Dental Privacy Consent form, Step 2 PRC Number beside doctor names, optional Middle Name, and PRC Number display in HCP Account 100% intact.
+- **Safe Forward Revert (Zero History Rewrite)**:
+  - Reverted merge commit `7398c9c`, removing `lib/services/dental_data_filter.dart`, `test/dental_data_filter_test.dart`, and Dental filter hooks in `lib/services/api_service.dart`.
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Incremented build number monotonically to Build `19` (`1.2.0+19`) for conflict-free TestFlight / Play Store upload and published annotated tag `dental-v1.2.0-beta.5` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.4] - 2026-12-08
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 17`, `staging-dental`) — Dental-Only Data Filtering Active (`HCP`, `Dental Clinic` Institutions & `SPEC-00115` / Dental Specializations)
 - **What's New (Summary)**: The **HCP Nexus Dental App** now shows only Dental-related data across Doctors, Institutions, and Specializations — including newly imported Dental HCPs (`SPEC-00115` / `No Specialty` and `NO REGION`), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations.
