@@ -8,6 +8,7 @@ import '../models/lookup_models.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
 import '../services/api_service.dart';
+import '../services/hcp_practice_resolver.dart';
 import 'components/app_drawer.dart';
 import 'components/user_initials_avatar.dart';
 import 'hcp_wizard_screen.dart';
@@ -36,6 +37,8 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   final TextEditingController _doctorNameFilterCtrl = TextEditingController();
   final TextEditingController _typeFilterCtrl = TextEditingController();
   String _practiceFilter = 'All';
+  List<String> _hcpPracticeOptions =
+      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   String _statusFilter = 'All';
   String _programFilter = 'All';
   bool _onlyMySubmissions = false;
@@ -92,11 +95,18 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         apiService.fetchSubmissions(),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
+        apiService
+            .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
+            .catchError((_) => apiService.cachedHcpPracticeOptions),
       ]);
       final items = results[0] as List<HcpProfileSubmission>;
+      final practiceOpts = results[3] as List<String>;
       if (!mounted) return;
       setState(() {
         _submissions = items;
+        _hcpPracticeOptions = practiceOpts.isNotEmpty
+            ? practiceOpts
+            : apiService.cachedHcpPracticeOptions;
         _isLoading = false;
         // Prune any selected items that no longer exist or are not pending approval
         _selectedSubmissionNames.removeWhere((id) =>
@@ -2907,14 +2917,24 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     ),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
-                        value: _practiceFilter,
+                        value: _practiceFilter == 'All'
+                            ? 'All'
+                            : (HcpPracticeResolver.matchDropdownValue(
+                                  HcpPracticeResolver.ensureOptionPresent(
+                                    _hcpPracticeOptions,
+                                    _practiceFilter,
+                                  ),
+                                  _practiceFilter,
+                                ) ??
+                                'All'),
                         dropdownColor: const Color(0xFF0F172A),
                         style: const TextStyle(color: Colors.white, fontSize: 12),
-                        items: const [
-                          DropdownMenuItem(value: 'All', child: Text('Practice: All')),
-                          DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
-                          DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
-                          DropdownMenuItem(value: 'Both', child: Text('Both')),
+                        items: [
+                          const DropdownMenuItem(value: 'All', child: Text('Practice: All')),
+                          ...HcpPracticeResolver.ensureOptionPresent(
+                            _hcpPracticeOptions,
+                            _practiceFilter == 'All' ? null : _practiceFilter,
+                          ).map((p) => DropdownMenuItem<String>(value: p, child: Text(p))),
                         ],
                         onChanged: (val) {
                           if (val != null) setState(() => _practiceFilter = val);

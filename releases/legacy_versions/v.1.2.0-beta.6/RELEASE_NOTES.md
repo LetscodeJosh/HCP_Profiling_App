@@ -1,15 +1,15 @@
-# Release Notes — `v.1.2.0-beta.6` (Build 21, `staging-dental`)
+# Release Notes — `v.1.2.0-beta.6` (Build 23, `prod-dental`)
 
-**One-Line Summary**: Activated all three modular Dental filters—Dental Clinic institutions, Dental Medicine specializations, and Dental Medicine dentists—across the HCP Nexus Dental App.
+**One-Line Summary**: Fixed HCP Profile Submission failures by connecting HCP Practice dynamically to live ERPNext options (including Pending and Not Applicable) instead of hardcoded values.
 
 ## What's New
-- **Dental Clinic Institutions Only**: Institution listings automatically show Dental Clinics, with an Institution Type filter in the directory.
-- **Dental Medicine Specializations Only**: Specialization lists now focus strictly on Dental Medicine groups and restore previously hidden parent dental specialties (such as General Dentistry and Orthodontics).
-- **Dentist Masterlist Filtering**: HCP Masterlist now dynamically loads Dental Medicine dentists plus newly imported unprofiled dentists, adds a Specialty drill-down dropdown, and makes newly imported dentists visible to Dental field reps right away.
-- **All Prior Beta Refinements Preserved**: Streamlined Step 1 consent, Step 2 PRC Number placement, optional Middle Name, and HCP Account PRC Number display remain untouched.
+- **Dynamic HCP Practice Options from ERPNext**: The app now loads HCP Practice options directly from ERPNext (`Dispensing`, `Prescribing`, `Both`, `Pending`, `Not Applicable`, and any new options added in ERPNext Form Builder) with automatic offline caching.
+- **Fixed HCP Profile Submission Failures**: Removed hardcoded 3-option submission restrictions so dentists tagged with `Not Applicable` or `Pending` open, edit, and submit cleanly without errors.
+- **Consistent Dropdowns Everywhere**: Updated HCP Profiling Wizard, HCP Masterlist, HCP Accounts, and Submission History filters to use live ERPNext practice options.
+- **No Automatic APK Builds**: Updated repository policy (`AGENTS.md`) so `.apk`/`.aab` files are only built when explicitly requested.
 
 ## Release Details
-- **Branch**: `staging-dental` (`AppVariant.dental`, `Environment.staging` -> `https://staging.pmii-marketing.com`)
-- **Version**: `v.1.2.0-beta.6` (`1.2.0+21`)
-- **Git Tag**: `dental-v1.2.0-beta.6`
-- **APK/AAB Build**: Deferred (`binariesDeferred: true` — no `.aab`/`.apk` built per request)
+- **Branch**: `prod-dental` (`AppVariant.dental`, `Environment.production` -> `https://hris.pmii-marketing.com`)
+- **Version**: `v.1.2.0-beta.6` (`1.2.0+23`)
+- **Git Tag**: `prod-dental-v1.2.0-beta.6`
+- **APK/AAB Build**: Deferred (`binariesDeferred: true` — no `.apk` built)

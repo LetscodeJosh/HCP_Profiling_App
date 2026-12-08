@@ -16,6 +16,7 @@ import '../services/api_service.dart';
 import '../services/app_logger.dart';
 import '../services/data_sanitizer.dart';
 import '../services/geotag_service.dart';
+import '../services/hcp_practice_resolver.dart';
 import 'doctor_account_screen.dart';
 import 'components/propose_institution_dialog.dart';
 import 'components/remap_institution_dialog.dart';
@@ -72,6 +73,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   String _initialPrcNumber = '';
   String? _selectedHcpType;
   String _selectedPractice = 'Dispensing';
+  List<String> _hcpPracticeOptions =
+      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   final List<SubmissionSpecialty> _selectedSpecialties = [];
   final List<SubmissionWorkplace> _selectedWorkplaces = [];
   final List<SubmissionContact> _contacts = [];
@@ -702,6 +705,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       final insts = await apiService.fetchInstitutions().catchError((_) => <Institution>[]);
       final specs = await apiService.fetchSpecializations().catchError((_) => <Specialization>[]);
       final types = await apiService.fetchHcpTypes().catchError((_) => <HcpType>[]);
+      final practiceOptions = await apiService
+          .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
+          .catchError((_) => apiService.cachedHcpPracticeOptions);
       final templates = await apiService.fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]);
       final programs = await apiService.fetchPrograms().catchError((_) => <String>[]);
 
@@ -719,6 +725,18 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         _institutions = insts.isNotEmpty ? insts : apiService.actualInstitutions;
         _specializations = specs;
         _hcpTypes = types;
+        _hcpPracticeOptions = practiceOptions.isNotEmpty
+            ? practiceOptions
+            : apiService.cachedHcpPracticeOptions;
+        final matchedPractice = HcpPracticeResolver.matchDropdownValue(
+          _hcpPracticeOptions,
+          _selectedPractice,
+        );
+        if (matchedPractice != null) {
+          _selectedPractice = matchedPractice;
+        } else if (_selectedPractice.trim().isEmpty && _hcpPracticeOptions.isNotEmpty) {
+          _selectedPractice = _hcpPracticeOptions.first;
+        }
         _allSurveyTemplates = templates;
         _programs = programs;
 
@@ -5961,26 +5979,38 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       },
                     ),
                     const SizedBox(height: 12),
-                    DropdownButtonFormField<String>(
-                      value: _selectedPractice,
-                      dropdownColor: Colors.white,
-                      style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
-                      decoration: InputDecoration(
-                        labelText: 'HCP Practice *',
-                        labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
-                        filled: true,
-                        fillColor: Colors.white,
-                        isDense: isMobile,
-                        enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFCBD5E1)), borderRadius: BorderRadius.circular(8)),
-                        focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2), borderRadius: BorderRadius.circular(8)),
-                      ),
-                      items: const [
-                        DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
-                        DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
-                        DropdownMenuItem(value: 'Both', child: Text('Both')),
-                      ],
-                      onChanged: (val) {
-                        if (val != null) setState(() => _selectedPractice = val);
+                    Builder(
+                      builder: (_) {
+                        final practiceItems = HcpPracticeResolver.ensureOptionPresent(
+                          _hcpPracticeOptions,
+                          _selectedPractice,
+                        );
+                        final safePractice = HcpPracticeResolver.matchDropdownValue(
+                              practiceItems,
+                              _selectedPractice,
+                            ) ??
+                            (practiceItems.isNotEmpty ? practiceItems.first : null);
+                        return DropdownButtonFormField<String>(
+                          key: const Key('wizard_step2_hcp_practice'),
+                          value: safePractice,
+                          dropdownColor: Colors.white,
+                          style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                          decoration: InputDecoration(
+                            labelText: 'HCP Practice *',
+                            labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                            filled: true,
+                            fillColor: Colors.white,
+                            isDense: isMobile,
+                            enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFCBD5E1)), borderRadius: BorderRadius.circular(8)),
+                            focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2), borderRadius: BorderRadius.circular(8)),
+                          ),
+                          items: practiceItems
+                              .map((p) => DropdownMenuItem<String>(value: p, child: Text(p)))
+                              .toList(),
+                          onChanged: (val) {
+                            if (val != null) setState(() => _selectedPractice = val);
+                          },
+                        );
                       },
                     ),
                   ],

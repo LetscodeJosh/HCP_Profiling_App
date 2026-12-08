@@ -17,6 +17,7 @@ import 'app_logger.dart';
 import 'db_helper.dart';
 import 'geotag_service.dart';
 import 'hcp_dental_filter.dart';
+import 'hcp_practice_resolver.dart';
 import 'institution_filter.dart';
 import 'offline_auth_crypto.dart';
 import 'specialization_filter.dart';
@@ -771,6 +772,7 @@ class ApiService extends ChangeNotifier {
         fetchDoctors().catchError((_) => <Hcp>[]),
         fetchSpecializations().catchError((_) => <Specialization>[]),
         fetchHcpTypes().catchError((_) => <HcpType>[]),
+        fetchHcpPracticeOptions().catchError((_) => HcpPracticeResolver.defaultFallbackOptions),
         fetchPsgcLocations().catchError((_) => <PsgcLocation>[]),
         fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]),
         fetchPrograms().catchError((_) => <String>[]),
@@ -5709,13 +5711,13 @@ class ApiService extends ChangeNotifier {
         payload['hcp_type'] = rawType.isNotEmpty ? rawType : 'HCP-TYPE-01';
       }
 
-      // Map hcp_practice field
+      // Map hcp_practice field dynamically (never reject valid ERPNext options like Pending / Not Applicable)
       final rawPractice = (payload['hcp_practice'] ?? hcp.hcpPractice ?? '').toString().trim();
-      if (rawPractice == 'Dispensing' || rawPractice == 'Prescribing' || rawPractice == 'Both') {
-        payload['hcp_practice'] = rawPractice;
-      } else {
-        payload['hcp_practice'] = 'Prescribing';
-      }
+      payload['hcp_practice'] = HcpPracticeResolver.resolveValidPractice(
+        rawPractice,
+        allowedOptions: _cachedPracticeOptionsByDoctype['HCP'] ?? _cachedHcpPracticeOptions,
+        fallback: 'Prescribing',
+      );
 
       // Handle doctor photo upload if base64
       if (payload['hcp_photo'] != null) {
@@ -6021,10 +6023,14 @@ class ApiService extends ChangeNotifier {
         payload['hcp_type'] = rawType;
       }
 
-      // Ensure hcp_practice is valid
+      // Preserve exact live ERPNext hcp_practice Select value (e.g. Dispensing, Prescribing, Both, Pending, Not Applicable)
       final rawPractice = (payload['hcp_practice'] ?? hcp.hcpPractice).toString().trim();
-      if (rawPractice == 'Dispensing' || rawPractice == 'Prescribing' || rawPractice == 'Both') {
-        payload['hcp_practice'] = rawPractice;
+      if (rawPractice.isNotEmpty) {
+        payload['hcp_practice'] = HcpPracticeResolver.resolveValidPractice(
+          rawPractice,
+          allowedOptions: _cachedPracticeOptionsByDoctype['HCP'] ?? _cachedHcpPracticeOptions,
+          fallback: 'Prescribing',
+        );
       }
 
       // Handle doctor photo upload if base64
@@ -7231,7 +7237,11 @@ class ApiService extends ChangeNotifier {
       payload['hcp_type'] = ht.isNotEmpty ? LocationResolver.resolveHcpTypeId(ht) : 'HCP-TYPE-01';
 
       final hp = (payload['hcp_practice'] ?? submission.hcpPractice ?? '').toString().trim();
-      payload['hcp_practice'] = (hp == 'Dispensing' || hp == 'Prescribing' || hp == 'Both') ? hp : 'Dispensing';
+      payload['hcp_practice'] = HcpPracticeResolver.resolveValidPractice(
+        hp,
+        allowedOptions: _cachedPracticeOptionsByDoctype['HCP Profile Submission'] ?? _cachedHcpPracticeOptions,
+        fallback: 'Dispensing',
+      );
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
@@ -10992,6 +11002,150 @@ class ApiService extends ChangeNotifier {
     }
 
     return readCachedTemplates();
+  }
+
+  List<String> _cachedHcpPracticeOptions =
+      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
+  final Map<String, List<String>> _cachedPracticeOptionsByDoctype = {};
+
+  /// Live cached `HCP Practice` (`hcp_practice`) Select options fetched from ERPNext.
+  List<String> get cachedHcpPracticeOptions =>
+      List.unmodifiable(_cachedHcpPracticeOptions);
+
+  Future<List<String>> _fetchSingleDoctypePracticeOptions(String doctype) async {
+    // Tier 1: frappe.desk.form.load.getdoctype — accessible to ALL roles (including MedRep)
+    // and includes Customize Form / Property Setter option overrides live from ERPNext.
+    try {
+      final url = Uri.parse(
+        '$baseUrl/api/method/frappe.desk.form.load.getdoctype?doctype=${Uri.encodeQueryComponent(doctype)}',
+      );
+      final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        if (body is Map<String, dynamic>) {
+          final parsed = HcpPracticeResolver.extractPracticeOptionsFromGetDoctype(
+            body,
+            doctype: doctype,
+          );
+          if (parsed.isNotEmpty) return parsed;
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'getdoctype hcp_practice fetch error ($doctype): $e');
+    }
+
+    // Tier 2: Direct DocType Resource metadata fallback
+    try {
+      final url = Uri.parse(
+        '$baseUrl/api/resource/DocType/${Uri.encodeComponent(doctype)}',
+      );
+      final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        if (body is Map<String, dynamic>) {
+          final parsed = HcpPracticeResolver.extractPracticeOptionsFromDocTypeResource(body);
+          if (parsed.isNotEmpty) return parsed;
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'DocType resource hcp_practice fetch error ($doctype): $e');
+    }
+
+    return const [];
+  }
+
+  /// Dynamically fetches `HCP Practice` (`hcp_practice`) Select field options
+  /// directly from ERPNext DocType metadata (`HCP Profile Submission` and `HCP`)
+  /// with disk caching (`hcp_practices_cache.json`) and offline resilience.
+  Future<List<String>> fetchHcpPracticeOptions({String? doctype}) async {
+    const String cacheFile = 'hcp_practices_cache.json';
+
+    List<String>? readFromDiskMap(String rawJson) {
+      try {
+        final decoded = jsonDecode(rawJson);
+        if (decoded is Map) {
+          if (doctype != null && decoded[doctype] is List) {
+            final dtList = HcpPracticeResolver.parseSelectOptions(decoded[doctype]);
+            if (dtList.isNotEmpty) return dtList;
+          }
+          if (decoded['merged'] is List) {
+            final merged = HcpPracticeResolver.parseSelectOptions(decoded['merged']);
+            if (merged.isNotEmpty) return merged;
+          }
+        } else if (decoded is List) {
+          final list = HcpPracticeResolver.parseSelectOptions(decoded);
+          if (list.isNotEmpty) return list;
+        }
+      } catch (_) {}
+      return null;
+    }
+
+    if (!isAuthenticated) {
+      if (doctype != null && (_cachedPracticeOptionsByDoctype[doctype]?.isNotEmpty ?? false)) {
+        return List<String>.from(_cachedPracticeOptionsByDoctype[doctype]!);
+      }
+      return List<String>.from(_cachedHcpPracticeOptions);
+    }
+
+    if (_isOffline) {
+      final cached = await _readFromCache(cacheFile);
+      if (cached != null) {
+        final fromDisk = readFromDiskMap(cached);
+        if (fromDisk != null && fromDisk.isNotEmpty) {
+          _cachedHcpPracticeOptions = fromDisk;
+          return fromDisk;
+        }
+      }
+      if (doctype != null && (_cachedPracticeOptionsByDoctype[doctype]?.isNotEmpty ?? false)) {
+        return List<String>.from(_cachedPracticeOptionsByDoctype[doctype]!);
+      }
+      return List<String>.from(_cachedHcpPracticeOptions);
+    }
+
+    final results = await Future.wait([
+      _fetchSingleDoctypePracticeOptions('HCP Profile Submission'),
+      _fetchSingleDoctypePracticeOptions('HCP'),
+    ]);
+    final subOpts = results[0];
+    final hcpOpts = results[1];
+    final merged = HcpPracticeResolver.mergeOptions([subOpts, hcpOpts]);
+
+    if (subOpts.isNotEmpty) {
+      _cachedPracticeOptionsByDoctype['HCP Profile Submission'] = subOpts;
+    }
+    if (hcpOpts.isNotEmpty) {
+      _cachedPracticeOptionsByDoctype['HCP'] = hcpOpts;
+    }
+
+    if (merged.isNotEmpty) {
+      _cachedHcpPracticeOptions = merged;
+      await _writeToCache(
+        cacheFile,
+        jsonEncode({
+          'HCP Profile Submission': subOpts,
+          'HCP': hcpOpts,
+          'merged': merged,
+        }),
+      );
+      if (doctype != null) {
+        final specific = _cachedPracticeOptionsByDoctype[doctype];
+        if (specific != null && specific.isNotEmpty) {
+          return List<String>.from(specific);
+        }
+      }
+      return List<String>.from(merged);
+    }
+
+    // Network fallback -> disk cache -> resilient defaults
+    final cached = await _readFromCache(cacheFile);
+    if (cached != null) {
+      final fromDisk = readFromDiskMap(cached);
+      if (fromDisk != null && fromDisk.isNotEmpty) {
+        _cachedHcpPracticeOptions = fromDisk;
+        return fromDisk;
+      }
+    }
+    return List<String>.from(_cachedHcpPracticeOptions);
   }
 
   /// Retrieve list of HCP Types (used as Link values for hcp_type field) with cache & local fallback

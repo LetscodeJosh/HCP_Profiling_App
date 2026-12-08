@@ -5,6 +5,21 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.6] - 2026-12-09 (prod-dental, Build 23)
+### Dental Production Release Fix (`versionName: 1.2.0`, `versionCode: 23`, `prod-dental`) — Dynamic ERPNext `HCP Practice` Options (Zero Hardcoding)
+- **What's New (Summary)**: Fixed **HCP Profile Submission** failures by connecting **HCP Practice** (`hcp_practice`) dynamically to live ERPNext DocType options (`Dispensing`, `Prescribing`, `Both`, `Pending`, `Not Applicable`, and any future Form Builder additions) instead of a hardcoded 3-option list.
+- **Dynamic ERPNext `HCP Practice` Loading (`HcpPracticeResolver` & `ApiService.fetchHcpPracticeOptions`)**:
+  - Fetches live `Select` field options directly from ERPNext via `frappe.desk.form.load.getdoctype` (accessible to all roles including MedReps, with Customize Form / Property Setter overrides merged automatically) and `/api/resource/DocType/<dt>` fallback, cached to `hcp_practices_cache.json` for offline resilience.
+  - Removed hardcoded 3-value payload rejections in `createSubmission()`, `createDoctor()`, and `updateDoctor()` so `Pending`, `Not Applicable`, and any future ERPNext practice option submit cleanly without failing or being silently overwritten.
+  - Preserved exact ERPNext `Select` casing in `Hcp.fromJson` instead of Title-Casing it.
+- **Dynamic UI Dropdowns Across All Screens**:
+  - Connected `HcpWizardScreen`, `DoctorMasterlistScreen` (Add Doctor dialog + filter bar), `DoctorAccountScreen`, and `SubmissionHistoryScreen` directly to live ERPNext `HCP Practice` options with safe missing-value guards so existing dentists with `Not Applicable` or `Pending` never crash dropdowns.
+- **Repository Policy (`AGENTS.md`)**:
+  - Removed mandatory automatic `.apk` builds from `AGENTS.md` in favor of explicit on-demand binary generation (`binariesDeferred: true` by default).
+- **Production Config & Tag**: Preserved `AppVariant.dental` + `Environment.production` (`https://hris.pmii-marketing.com`), bumped to Build `23` (`1.2.0+23`), and pushed immutable tag `prod-dental-v1.2.0-beta.6` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0] - 2026-12-09
 ### Dental Production GA Release (`versionName: 1.2.0`, `versionCode: 22`, `prod-dental`) — Promoted from `staging-dental` (`v.1.2.0-beta.6`)
 - **What's New (Summary)**: Official Production GA promotion of the **HCP Nexus Dental App** (`v.1.2.0`, Build `22`) targeting Live Production (`https://hris.pmii-marketing.com`), delivering Betadine URT Dental Privacy Consent, streamlined Step 1–2 PRC Number workflows, and all three modular Dental filters (`Dental Clinic` institutions, `Dental Medicine` specializations, and dynamic `Dental Medicine` HCP Masterlist filtering).
