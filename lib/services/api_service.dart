@@ -16,7 +16,10 @@ import 'notification_service.dart';
 import 'app_logger.dart';
 import 'db_helper.dart';
 import 'geotag_service.dart';
+import 'hcp_dental_filter.dart';
+import 'institution_filter.dart';
 import 'offline_auth_crypto.dart';
+import 'specialization_filter.dart';
 import 'territory_web_server.dart';
 
 enum UserPosition {
@@ -2187,13 +2190,17 @@ class ApiService extends ChangeNotifier {
   bool get institutionsLoadedFromServer => _institutionsLoadedFromServer;
 
   Future<List<Institution>> fetchInstitutions() async {
+    final bool isDental = AppConfig.isDentalApp;
+    final String instCacheFile = isDental ? 'dental_institutions_cache.json' : 'institutions_cache.json';
     if (_isOffline) {
-      final cache = await _readFromCache('institutions_cache.json');
+      final cache = await _readFromCache(instCacheFile) ??
+          (isDental ? await _readFromCache('institutions_cache.json') : null);
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
-          final list = dataList.map((json) => Institution.fromJson(json)).toList();
-          LocationResolver.registerInstitutions(list);
+          final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+          LocationResolver.registerInstitutions(rawList);
+          final list = InstitutionFilter.applyVariantScope(rawList);
           _cachedInstitutions = list;
           return list;
         } catch (_) {}
@@ -2202,9 +2209,10 @@ class ApiService extends ChangeNotifier {
       try {
         final String localData = (await rootBundle.loadString('assets/institutions.json')).replaceFirst('\uFEFF', '');
         final List<dynamic> dataList = jsonDecode(localData);
-        final list = dataList.map((json) => Institution.fromJson(json)).toList();
+        final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
         _institutionsLoadedFromServer = false;
-        LocationResolver.registerInstitutions(list);
+        LocationResolver.registerInstitutions(rawList);
+        final list = InstitutionFilter.applyVariantScope(rawList);
         _cachedInstitutions = list;
         return list;
       } catch (err) {
@@ -2213,9 +2221,25 @@ class ApiService extends ChangeNotifier {
       }
     }
     const int pageSize = 500;
+    final String dentalTypeFilterEncoded = Uri.encodeQueryComponent(
+      jsonEncode([
+        ['institution_type', '=', InstitutionFilter.dentalClinicType],
+      ]),
+    );
     final List<Uri Function(int offset)> queryTiers = [
+      if (isDental) ...[
+        (offset) => Uri.parse(
+              '$baseUrl/api/resource/Institution?fields=["*"]&filters=$dentalTypeFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+        (offset) => Uri.parse(
+              '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&filters=$dentalTypeFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+      ],
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+          ),
+      (offset) => Uri.parse(
+            '$baseUrl/api/resource/Institution?fields=["name","institution_name","institution_type","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -2228,6 +2252,9 @@ class ApiService extends ChangeNotifier {
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+          ),
+      (offset) => Uri.parse(
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","institution_type","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -2243,11 +2270,15 @@ class ApiService extends ChangeNotifier {
     try {
       final Map<String, Map<String, dynamic>> uniqueByName = {};
       bool fetchedAny = false;
+      bool dentalServerConfirmedEmpty = false;
       int? lastStatusCode;
 
-      for (final buildUrl in queryTiers) {
+      for (int tierIdx = 0; tierIdx < queryTiers.length; tierIdx++) {
+        final buildUrl = queryTiers[tierIdx];
+        final bool isDentalServerFilterTier = isDental && tierIdx < 2;
         int offset = 0;
         bool tierSucceeded = false;
+        bool tierGot200 = false;
 
         while (true) {
           final response = await http
@@ -2257,6 +2288,7 @@ class ApiService extends ChangeNotifier {
           if (response.statusCode != 200) {
             break;
           }
+          tierGot200 = true;
 
           final body = jsonDecode(response.body);
           final List<dynamic> rawList = (body['data'] is List)
@@ -2304,6 +2336,11 @@ class ApiService extends ChangeNotifier {
           fetchedAny = true;
           break;
         }
+        if (isDentalServerFilterTier && tierGot200) {
+          fetchedAny = true;
+          dentalServerConfirmedEmpty = true;
+          break;
+        }
       }
 
       // Desk ReportView fallback (for Sales User / MedRep roles blocked from direct resource list endpoints)
@@ -2317,6 +2354,7 @@ class ApiService extends ChangeNotifier {
               'fields': [
                 '`tabInstitution`.`name`',
                 '`tabInstitution`.`institution_name`',
+                '`tabInstitution`.`institution_type`',
                 '`tabInstitution`.`region_name`',
                 '`tabInstitution`.`province_name`',
                 '`tabInstitution`.`city_municipality`',
@@ -2326,6 +2364,10 @@ class ApiService extends ChangeNotifier {
                 '`tabInstitution`.`creation`',
                 '`tabInstitution`.`modified`',
               ],
+              if (isDental)
+                'filters': [
+                  ['Institution', 'institution_type', '=', InstitutionFilter.dentalClinicType],
+                ],
               'order_by': '`tabInstitution`.`name` desc',
               'start': offset,
               'page_length': pageSize,
@@ -2473,7 +2515,7 @@ class ApiService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      if (fetchedAny && uniqueByName.isNotEmpty) {
+      if (fetchedAny && (uniqueByName.isNotEmpty || dentalServerConfirmedEmpty)) {
         _institutionsLoadedFromServer = true;
         final List<Map<String, dynamic>> dataList = uniqueByName.values.toList();
 
@@ -2595,18 +2637,23 @@ class ApiService extends ChangeNotifier {
           }
         } catch (_) {}
 
-        await _writeToCache('institutions_cache.json', jsonEncode(dataList));
-        final list = dataList.map((json) => Institution.fromJson(json)).toList();
+        final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+        LocationResolver.registerInstitutions(rawList);
+        final list = InstitutionFilter.applyVariantScope(rawList);
+        await _writeToCache(
+          instCacheFile,
+          jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
+        );
         // Keep any unsynced offline-proposed institutions visible at top until sync completes
         if (_pendingOfflineInstitutions.isNotEmpty) {
           final existingNames = list.map((e) => e.name.toLowerCase()).toSet();
-          for (final offInst in _pendingOfflineInstitutions.reversed) {
+          final pendingToInsert = InstitutionFilter.applyVariantScope(_pendingOfflineInstitutions);
+          for (final offInst in pendingToInsert.reversed) {
             if (!existingNames.contains(offInst.name.toLowerCase())) {
               list.insert(0, offInst);
             }
           }
         }
-        LocationResolver.registerInstitutions(list);
         _cachedInstitutions = list;
         _reconcileInstitutionStateAcrossCaches(list);
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
@@ -2618,16 +2665,18 @@ class ApiService extends ChangeNotifier {
     } catch (e) {
       AppLogger.d('ApiService', 'Fetch institutions API error, loading local cached fallback: $e');
       if (!_isOffline && _institutionsLoadedFromServer && _cachedInstitutions.isNotEmpty) {
-        return _cachedInstitutions;
+        return InstitutionFilter.applyVariantScope(_cachedInstitutions);
       }
       _institutionsLoadedFromServer = false;
-      final cache = await _readFromCache('institutions_cache.json');
+      final cache = await _readFromCache(instCacheFile) ??
+          (isDental ? await _readFromCache('institutions_cache.json') : null);
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
-          final list = dataList.map((json) => Institution.fromJson(json)).toList();
-          if (list.isNotEmpty) {
-            LocationResolver.registerInstitutions(list);
+          final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+          LocationResolver.registerInstitutions(rawList);
+          final list = InstitutionFilter.applyVariantScope(rawList);
+          if (list.isNotEmpty || isDental) {
             _cachedInstitutions = list;
             NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
             return list;
@@ -2635,13 +2684,14 @@ class ApiService extends ChangeNotifier {
         } catch (_) {}
       }
       if (!_isOffline && _cachedInstitutions.isNotEmpty) {
-        return _cachedInstitutions;
+        return InstitutionFilter.applyVariantScope(_cachedInstitutions);
       }
       try {
         final String localData = (await rootBundle.loadString('assets/institutions.json')).replaceFirst('\uFEFF', '');
         final List<dynamic> dataList = jsonDecode(localData);
-        final list = dataList.map((json) => Institution.fromJson(json)).toList();
-        LocationResolver.registerInstitutions(list);
+        final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+        LocationResolver.registerInstitutions(rawList);
+        final list = InstitutionFilter.applyVariantScope(rawList);
         _cachedInstitutions = list;
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
         return list;
@@ -4936,6 +4986,10 @@ class ApiService extends ChangeNotifier {
   /// Retrieve list of HCP/Doctors
   /// Retrieve list of HCP/Doctors with multi-tier resilient fallback (permits MedRep & Manager access)
   Future<List<Hcp>> fetchDoctors() async {
+    if (AppConfig.isDentalApp) {
+      return _fetchDentalDoctors();
+    }
+
     if (_isOffline) {
       final cache = await _readFromCache('doctors_cache.json');
       if (cache != null) {
@@ -5149,6 +5203,381 @@ class ApiService extends ChangeNotifier {
     return [];
   }
 
+  /// Dynamically resolves all live `Specialization.name` IDs matching
+  /// [specialtyGroup] (defaults to `Dental Medicine`) directly from ERPNext,
+  /// without hardcoding environment-specific `SPEC-*` IDs.
+  Future<List<String>> fetchSpecializationIdsForGroup({
+    String specialtyGroup = HcpDentalFilter.dentalMedicineGroup,
+  }) async {
+    final trimmedGroup = specialtyGroup.trim();
+    if (trimmedGroup.isEmpty || trimmedGroup.toLowerCase() == 'all') {
+      return const [];
+    }
+
+    if (!_isOffline) {
+      final encodedFilters = Uri.encodeQueryComponent(
+        jsonEncode([
+          ['specialty_group', '=', trimmedGroup],
+        ]),
+      );
+      const fieldsParam =
+          '["name","specialty","specialty_group","parent_specialization","is_group"]';
+
+      // Tier 1: Direct REST Resource API filtered by specialty_group
+      try {
+        final url = Uri.parse(
+          '$baseUrl/api/resource/Specialization?fields=$fieldsParam&filters=$encodedFilters&limit_page_length=1000',
+        );
+        final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body);
+          final List<dynamic> dataList = (body['data'] is List) ? body['data'] : [];
+          final specs = dataList
+              .whereType<Map>()
+              .map((j) => Specialization.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+          if (specs.isNotEmpty) {
+            LocationResolver.registerSpecializations(specs);
+          }
+          return HcpDentalFilter.extractSpecIdsForGroup(specs, trimmedGroup);
+        }
+      } catch (e) {
+        AppLogger.w('ApiService', 'Tier 1 specialization group ID lookup failed: $e');
+      }
+
+      // Tier 2: Whitelisted frappe.client.get_list fallback
+      try {
+        final rpcUrl = Uri.parse(
+          '$baseUrl/api/method/frappe.client.get_list?doctype=Specialization&fields=$fieldsParam&filters=$encodedFilters&limit_page_length=1000',
+        );
+        final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+        if (rpcResp.statusCode == 200) {
+          final body = jsonDecode(rpcResp.body);
+          final List<dynamic> dataList = (body['message'] is List)
+              ? body['message']
+              : (body['data'] is List ? body['data'] : []);
+          final specs = dataList
+              .whereType<Map>()
+              .map((j) => Specialization.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+          if (specs.isNotEmpty) {
+            LocationResolver.registerSpecializations(specs);
+          }
+          return HcpDentalFilter.extractSpecIdsForGroup(specs, trimmedGroup);
+        }
+      } catch (e) {
+        AppLogger.w('ApiService', 'Tier 2 specialization group ID lookup failed: $e');
+      }
+    }
+
+    // Offline / network-error fallback: derive from cached/bundled specializations
+    try {
+      final allSpecs = await fetchSpecializations();
+      return HcpDentalFilter.extractSpecIdsForGroup(allSpecs, trimmedGroup);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Paginated Frappe REST query for `HCP` with an arbitrary [filters] payload
+  /// (supporting child-table filters on `HCP Specialties` and `HCP Workplaces`).
+  /// Returns `null` if all network tiers fail so callers can trigger fallbacks.
+  Future<List<Map<String, dynamic>>?> _fetchRawDoctorsWithFilters(
+    List<List<dynamic>> filters, {
+    String fieldsJson = '["*"]',
+  }) async {
+    final encodedFilters = Uri.encodeQueryComponent(jsonEncode(filters));
+    final encodedFields = Uri.encodeQueryComponent(fieldsJson);
+    const int pageSize = 5000;
+
+    // Tier 1: Direct REST Resource API
+    try {
+      final List<Map<String, dynamic>> collected = [];
+      int offset = 0;
+      bool hasMore = true;
+      bool succeeded = false;
+      while (hasMore) {
+        final url = Uri.parse(
+          '$baseUrl/api/resource/HCP?fields=$encodedFields&filters=$encodedFilters&limit_start=$offset&limit_page_length=$pageSize',
+        );
+        final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          succeeded = true;
+          final body = jsonDecode(response.body);
+          final List<dynamic> pageList = (body['data'] is List) ? body['data'] : [];
+          for (final item in pageList) {
+            if (item is Map) {
+              collected.add(Map<String, dynamic>.from(item));
+            }
+          }
+          if (pageList.length < pageSize) {
+            hasMore = false;
+          } else {
+            offset += pageList.length;
+          }
+        } else {
+          hasMore = false;
+        }
+      }
+      if (succeeded) return collected;
+    } catch (e) {
+      AppLogger.w('ApiService', 'Tier 1 filtered HCP fetch error: $e');
+    }
+
+    // Tier 2: Whitelisted frappe.client.get_list method
+    try {
+      final List<Map<String, dynamic>> collected = [];
+      int offset = 0;
+      bool hasMore = true;
+      bool succeeded = false;
+      while (hasMore) {
+        final rpcUrl = Uri.parse(
+          '$baseUrl/api/method/frappe.client.get_list?doctype=HCP&fields=$encodedFields&filters=$encodedFilters&limit_start=$offset&limit_page_length=$pageSize',
+        );
+        final response = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          succeeded = true;
+          final body = jsonDecode(response.body);
+          final List<dynamic> pageList = (body['message'] is List)
+              ? body['message']
+              : (body['data'] is List ? body['data'] : []);
+          for (final item in pageList) {
+            if (item is Map) {
+              collected.add(Map<String, dynamic>.from(item));
+            }
+          }
+          if (pageList.length < pageSize) {
+            hasMore = false;
+          } else {
+            offset += pageList.length;
+          }
+        } else {
+          hasMore = false;
+        }
+      }
+      if (succeeded) return collected;
+    } catch (e) {
+      AppLogger.w('ApiService', 'Tier 2 filtered HCP fetch error: $e');
+    }
+
+    // Tier 3: Permlevel-0 public fields REST fallback (when fields=["*"] was restricted)
+    if (fieldsJson == '["*"]') {
+      const publicFields =
+          '["name","first_name","middle_name","last_name","hcp_full_name","birth_date","prc_number","hcp_photo","hcp_type","hcp_practice","is_active","profile_last_updated"]';
+      final encodedPublic = Uri.encodeQueryComponent(publicFields);
+      try {
+        final List<Map<String, dynamic>> collected = [];
+        int offset = 0;
+        bool hasMore = true;
+        bool succeeded = false;
+        while (hasMore) {
+          final url = Uri.parse(
+            '$baseUrl/api/resource/HCP?fields=$encodedPublic&filters=$encodedFilters&limit_start=$offset&limit_page_length=$pageSize',
+          );
+          final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+          if (response.statusCode == 200) {
+            succeeded = true;
+            final body = jsonDecode(response.body);
+            final List<dynamic> pageList = (body['data'] is List) ? body['data'] : [];
+            for (final item in pageList) {
+              if (item is Map) {
+                collected.add(Map<String, dynamic>.from(item));
+              }
+            }
+            if (pageList.length < pageSize) {
+              hasMore = false;
+            } else {
+              offset += pageList.length;
+            }
+          } else {
+            hasMore = false;
+          }
+        }
+        if (succeeded) return collected;
+      } catch (e) {
+        AppLogger.w('ApiService', 'Tier 3 filtered HCP fetch error: $e');
+      }
+    }
+
+    return null;
+  }
+
+  /// Internal server query executing chunked `HCP Specialties` child-table
+  /// lookups plus optional newly imported unprofiled Dental HCP union
+  /// (`SPEC-00115` + `NO REGION`). Returns `null` only if every network call failed.
+  Future<List<Map<String, dynamic>>?> _fetchRawDoctorsBySpecialtyIds(
+    List<String> specialtyIds, {
+    bool includeUnprofiledDental = false,
+  }) async {
+    final chunks = HcpDentalFilter.chunkIds(specialtyIds);
+    if (chunks.isEmpty && !includeUnprofiledDental) {
+      return const [];
+    }
+
+    final List<Map<String, dynamic>> combinedRows = [];
+    bool anySucceeded = false;
+
+    for (final chunk in chunks) {
+      final filters = HcpDentalFilter.buildSpecialtyChildFilters(chunk);
+      if (filters == null) continue;
+      final rows = await _fetchRawDoctorsWithFilters(filters);
+      if (rows != null) {
+        anySucceeded = true;
+        combinedRows.addAll(rows);
+      }
+    }
+
+    if (includeUnprofiledDental) {
+      // Attempt direct dual child-table filter first (Frappe v15 native JOIN)
+      final combinedUnprofiled = await _fetchRawDoctorsWithFilters(
+        HcpDentalFilter.buildUnprofiledDentalCombinedFilters(),
+      );
+      if (combinedUnprofiled != null) {
+        anySucceeded = true;
+        combinedRows.addAll(combinedUnprofiled);
+      } else {
+        // Fallback: intersect two single-child-table queries safely
+        final noSpecRows = await _fetchRawDoctorsWithFilters(
+          HcpDentalFilter.buildNoSpecialtyFilters(),
+          fieldsJson: '["name"]',
+        );
+        final noRegionRows = await _fetchRawDoctorsWithFilters(
+          HcpDentalFilter.buildNoRegionWorkplaceFilters(),
+        );
+        if (noSpecRows != null && noRegionRows != null) {
+          anySucceeded = true;
+          final noSpecNameSet = noSpecRows
+              .map((r) => (r['name'] ?? '').toString().trim().toLowerCase())
+              .where((n) => n.isNotEmpty)
+              .toSet();
+          for (final docRow in noRegionRows) {
+            final name = (docRow['name'] ?? '').toString().trim().toLowerCase();
+            if (name.isNotEmpty && noSpecNameSet.contains(name)) {
+              combinedRows.add(docRow);
+            }
+          }
+        }
+      }
+    }
+
+    if (!anySucceeded) return null;
+    return HcpDentalFilter.deduplicateDoctorJsonRows(combinedRows);
+  }
+
+  /// Queries `HCP` records linked to [specialtyIds] via the ERPNext
+  /// `HCP Specialties` child table (and optionally unions newly imported
+  /// unprofiled Dental HCPs matching `SPEC-00115` + `NO REGION`).
+  Future<List<Hcp>> fetchDoctorsBySpecialtyIds(
+    List<String> specialtyIds, {
+    bool includeUnprofiledDental = false,
+  }) async {
+    final chunks = HcpDentalFilter.chunkIds(specialtyIds);
+    if (chunks.isEmpty && !includeUnprofiledDental) {
+      return const [];
+    }
+
+    if (!_isOffline) {
+      final rawRows = await _fetchRawDoctorsBySpecialtyIds(
+        specialtyIds,
+        includeUnprofiledDental: includeUnprofiledDental,
+      );
+      if (rawRows != null) {
+        return rawRows.map((json) => Hcp.fromJson(json)).toList();
+      }
+    }
+
+    // Offline or network-failure fallback against local caches
+    List<Hcp> fallbackPool = _cachedDoctors;
+    if (fallbackPool.isEmpty) {
+      final cache = (AppConfig.isDentalApp
+              ? await _readFromCache('dental_doctors_cache.json')
+              : null) ??
+          await _readFromCache('doctors_cache.json');
+      if (cache != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(cache);
+          fallbackPool = dataList
+              .whereType<Map>()
+              .map((j) => Hcp.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+        } catch (_) {}
+      }
+    }
+    return HcpDentalFilter.filterLocalDoctors(
+      fallbackPool,
+      targetSpecIds: specialtyIds,
+      includeUnprofiledDental: includeUnprofiledDental,
+    );
+  }
+
+  /// Dedicated 2-step server-side Dental HCP loader used automatically when
+  /// `AppConfig.isDentalApp == true`:
+  /// 1. Dynamically fetches `Specialization` IDs where `specialty_group == "Dental Medicine"`.
+  /// 2. Queries `HCP` via `HCP Specialties` child-table filter + unions newly
+  ///    imported unprofiled Dental HCPs (`SPEC-00115` + `NO REGION`).
+  Future<List<Hcp>> _fetchDentalDoctors() async {
+    const String dentalCacheFile = 'dental_doctors_cache.json';
+
+    if (_isOffline) {
+      final dentalCache = await _readFromCache(dentalCacheFile);
+      if (dentalCache != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(dentalCache);
+          final list = dataList
+              .whereType<Map>()
+              .map((j) => Hcp.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+          _cachedDoctors = list;
+          return list;
+        } catch (_) {}
+      }
+      final dentalSpecIds = await fetchSpecializationIdsForGroup(
+        specialtyGroup: HcpDentalFilter.dentalMedicineGroup,
+      );
+      final filtered = HcpDentalFilter.filterLocalDoctors(
+        _cachedDoctors,
+        targetSpecIds: dentalSpecIds,
+        includeUnprofiledDental: true,
+      );
+      if (filtered.isNotEmpty) return filtered;
+      return _cachedDoctors;
+    }
+
+    // Step 1: Dynamically resolve live Dental Medicine Specialization IDs
+    final dentalSpecIds = await fetchSpecializationIdsForGroup(
+      specialtyGroup: HcpDentalFilter.dentalMedicineGroup,
+    );
+
+    // Step 2: Query ERPNext HCP via child-table filters + unprofiled Dental union
+    final rawRows = await _fetchRawDoctorsBySpecialtyIds(
+      dentalSpecIds,
+      includeUnprofiledDental: true,
+    );
+    if (rawRows != null) {
+      final list = rawRows.map((json) => Hcp.fromJson(json)).toList();
+      _cachedDoctors = list;
+      await _writeToCache(dentalCacheFile, jsonEncode(rawRows));
+      return list;
+    }
+
+    // Offline / resilience cache fallback when server is unreachable
+    final dentalCache = await _readFromCache(dentalCacheFile);
+    if (dentalCache != null) {
+      try {
+        final List<dynamic> dataList = jsonDecode(dentalCache);
+        final list = dataList
+            .whereType<Map>()
+            .map((j) => Hcp.fromJson(Map<String, dynamic>.from(j)))
+            .toList();
+        _cachedDoctors = list;
+        return list;
+      } catch (_) {}
+    }
+
+    if (_cachedDoctors.isNotEmpty) return _cachedDoctors;
+    return [];
+  }
+
   /// Fetch full details of a specific Doctor (HCP) including child tables
   Future<Hcp> fetchDoctorDetail(String name) async {
     // Fast offline lookup directly from primed masterlist cache (preserves all child tables)
@@ -5159,7 +5588,10 @@ class ApiService extends ChangeNotifier {
               d.fullName.toLowerCase() == name.toLowerCase())
           .firstOrNull;
       if (cachedMatch != null) return cachedMatch;
-      final cachedJson = await _readFromCache('doctors_cache.json');
+      final cachedJson = (AppConfig.isDentalApp
+              ? await _readFromCache('dental_doctors_cache.json')
+              : null) ??
+          await _readFromCache('doctors_cache.json');
       if (cachedJson != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cachedJson);
@@ -5260,6 +5692,9 @@ class ApiService extends ChangeNotifier {
       payload['is_active'] = hcp.isActive ? 1 : 0;
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
+      }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
       }
 
       // Map hcp_type Link field to valid ERPNext key
@@ -5657,6 +6092,9 @@ class ApiService extends ChangeNotifier {
       }
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
+      }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
       }
 
       // Ensure hcp_workplace Link fields map to valid ERPNext Institution primary keys
@@ -6205,13 +6643,20 @@ class ApiService extends ChangeNotifier {
       return merged;
     }
 
-    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
+    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
+    const legacySubmissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
     final encodedFields = Uri.encodeQueryComponent(submissionFields);
     final url = Uri.parse(
       '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=$encodedFields&limit_page_length=0&order_by=creation%20desc',
     );
     try {
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      var response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        final legacyUrl = Uri.parse(
+          '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=${Uri.encodeQueryComponent(legacySubmissionFields)}&limit_page_length=0&order_by=creation%20desc',
+        );
+        response = await http.get(legacyUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      }
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
@@ -6790,6 +7235,9 @@ class ApiService extends ChangeNotifier {
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
+      }
 
       // Ensure account_or_program resolves to exact ERPNext Branch primary key (e.g. RTMD, FONTERRA ANMUM, etc.)
       final rawProg = (payload['account_or_program'] ?? submission.accountOrProgram ?? '').toString().trim();
@@ -6831,6 +7279,7 @@ class ApiService extends ChangeNotifier {
         'last_name',
         'show_hcp_form',
         'birth_date',
+        'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
         'consent_signature',
@@ -7439,6 +7888,7 @@ class ApiService extends ChangeNotifier {
           await syncHcpAccount(
             hcpId: effectiveDoctor.name!,
             hcpFullName: enrichedSubmission.hcpFullName ?? effectiveDoctor.fullName,
+            prcNumber: enrichedSubmission.prcNumber,
             program: enrichedSubmission.accountOrProgram ?? selectedProgram,
             territory: enrichedSubmission.territory ?? '',
             salesPerson: enrichedSubmission.salesPerson,
@@ -8370,6 +8820,9 @@ class ApiService extends ChangeNotifier {
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
+      }
 
       final allowedDoctypeFields = {
         'doctype',
@@ -8381,6 +8834,7 @@ class ApiService extends ChangeNotifier {
         'last_name',
         'show_hcp_form',
         'birth_date',
+        'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
         'consent_signature',
@@ -8871,6 +9325,7 @@ class ApiService extends ChangeNotifier {
   Future<void> syncHcpAccount({
     required String hcpId,
     required String hcpFullName,
+    String? prcNumber,
     required String program,
     required String territory,
     String? salesPerson,
@@ -9044,6 +9499,7 @@ class ApiService extends ChangeNotifier {
         'user_id': userId ?? loggedInEmail ?? 'jptan@profinsights.biz',
         'hcp': hcpId,
         'hcp_name': hcpFullName,
+        if (prcNumber != null && prcNumber.trim().isNotEmpty) 'prc_number': prcNumber.trim(),
         'valid_from': validFrom,
         'valid_to': validTo,
         if (primarySpecId != null) 'specialty': primarySpecId,
@@ -9288,6 +9744,7 @@ class ApiService extends ChangeNotifier {
         middleName: (fullSub.middleName != null && fullSub.middleName!.isNotEmpty) ? fullSub.middleName : existing.middleName,
         lastName: (fullSub.lastName != null && fullSub.lastName!.isNotEmpty) ? fullSub.lastName! : existing.lastName,
         birthDate: (fullSub.birthDate != null && fullSub.birthDate!.isNotEmpty) ? fullSub.birthDate : existing.birthDate,
+        prcNumber: (fullSub.prcNumber != null && fullSub.prcNumber!.trim().isNotEmpty) ? fullSub.prcNumber!.trim() : existing.prcNumber,
         hcpPhoto: (fullSub.hcpPhoto != null && fullSub.hcpPhoto!.isNotEmpty) ? fullSub.hcpPhoto : existing.hcpPhoto,
         hcpType: LocationResolver.resolveHcpTypeId(fullSub.hcpType ?? existing.hcpType),
         hcpPractice: fullSub.hcpPractice ?? existing.hcpPractice,
@@ -9342,6 +9799,7 @@ class ApiService extends ChangeNotifier {
       await syncHcpAccount(
         hcpId: effectiveHcpId,
         hcpFullName: docFullName.isNotEmpty ? docFullName : 'Doctor',
+        prcNumber: fullSub.prcNumber,
         program: targetProg,
         territory: resolvedTerritory.territoryCode,
         salesPerson: resolvedTerritory.territoryManager,
@@ -9487,6 +9945,7 @@ class ApiService extends ChangeNotifier {
             middleName: (fullSub.middleName != null && fullSub.middleName!.trim().isNotEmpty && fullSub.middleName!.trim() != '-') ? fullSub.middleName!.trim() : '-',
             lastName: (fullSub.lastName != null && fullSub.lastName!.trim().isNotEmpty) ? fullSub.lastName!.trim() : '',
             birthDate: fullSub.birthDate ?? '',
+            prcNumber: fullSub.prcNumber,
             hcpPhoto: fullSub.hcpPhoto,
             hcpType: LocationResolver.resolveHcpTypeId(fullSub.hcpType),
             hcpPractice: (fullSub.hcpPractice != null && fullSub.hcpPractice!.isNotEmpty) ? fullSub.hcpPractice! : 'Prescribing',
@@ -9624,6 +10083,7 @@ class ApiService extends ChangeNotifier {
             middleName: (fullSub.middleName != null && fullSub.middleName!.isNotEmpty) ? fullSub.middleName : existing.middleName,
             lastName: (fullSub.lastName != null && fullSub.lastName!.isNotEmpty) ? fullSub.lastName! : existing.lastName,
             birthDate: (fullSub.birthDate != null && fullSub.birthDate!.isNotEmpty) ? fullSub.birthDate : existing.birthDate,
+            prcNumber: (fullSub.prcNumber != null && fullSub.prcNumber!.trim().isNotEmpty) ? fullSub.prcNumber!.trim() : existing.prcNumber,
             hcpPhoto: (fullSub.hcpPhoto != null && fullSub.hcpPhoto!.isNotEmpty) ? fullSub.hcpPhoto : existing.hcpPhoto,
             hcpType: LocationResolver.resolveHcpTypeId(fullSub.hcpType ?? existing.hcpType),
             hcpPractice: fullSub.hcpPractice ?? existing.hcpPractice,
@@ -9707,6 +10167,7 @@ class ApiService extends ChangeNotifier {
         await syncHcpAccount(
           hcpId: effectiveHcpId,
           hcpFullName: docFullName.isNotEmpty ? docFullName : 'Doctor',
+          prcNumber: fullSub.prcNumber,
           program: targetProg,
           territory: resolvedTerritory.territoryCode,
           salesPerson: resolvedTerritory.territoryManager,
@@ -10276,54 +10737,77 @@ class ApiService extends ChangeNotifier {
 
   /// Retrieve list of Specializations with multi-tier cache & local fallback
   Future<List<Specialization>> fetchSpecializations() async {
+    final bool isDental = AppConfig.isDentalApp;
+    final String specCacheFile = isDental ? 'dental_specializations_cache.json' : 'specializations_cache.json';
+
+    List<Specialization> applyScope(List<Specialization> rawList) {
+      LocationResolver.registerSpecializations(rawList);
+      return SpecializationFilter.applyVariantScope(rawList);
+    }
+
     if (_isOffline) {
-      final cache = await _readFromCache('specializations_cache.json');
+      final cache = await _readFromCache(specCacheFile) ??
+          (isDental ? await _readFromCache('specializations_cache.json') : null);
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
-          if (dataList.isNotEmpty) {
-            return dataList.map((json) => Specialization.fromJson(json)).toList();
+          if (dataList.isNotEmpty || isDental) {
+            return applyScope(
+              dataList.map((json) => Specialization.fromJson(json)).toList(),
+            );
           }
         } catch (_) {}
       }
       try {
         final String localData = await rootBundle.loadString('assets/specializations.json');
         final List<dynamic> dataList = jsonDecode(localData);
-        return dataList.map((json) => Specialization.fromJson(json)).toList();
+        return applyScope(
+          dataList.map((json) => Specialization.fromJson(json)).toList(),
+        );
       } catch (err) {
         AppLogger.d('ApiService', 'Failed to load local fallback specializations: $err');
         return [];
       }
     }
 
+    final String dentalGroupFilter = isDental
+        ? '&filters=${Uri.encodeQueryComponent(jsonEncode([['specialty_group', '=', SpecializationFilter.dentalMedicineGroup]]))}'
+        : '';
+
     final url = Uri.parse(
-      '$baseUrl/api/resource/Specialization?fields=["name","specialty","specialty_group","parent_specialization","is_group"]&limit_page_length=1000',
+      '$baseUrl/api/resource/Specialization?fields=["name","specialty","specialty_group","parent_specialization","is_group"]$dentalGroupFilter&limit_page_length=1000',
     );
     try {
       final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
-        if (dataList.isNotEmpty) {
-          await _writeToCache('specializations_cache.json', jsonEncode(dataList));
-          final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-          LocationResolver.registerSpecializations(list);
+        if (dataList.isNotEmpty || isDental) {
+          final rawList = dataList.map((json) => Specialization.fromJson(json)).toList();
+          final list = applyScope(rawList);
+          await _writeToCache(
+            specCacheFile,
+            jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
+          );
           return list;
         }
       }
       
       // Fallback attempt: frappe.client.get_list method
       final rpcUrl = Uri.parse(
-        '$baseUrl/api/method/frappe.client.get_list?doctype=Specialization&fields=["name","specialty","specialty_group","parent_specialization","is_group"]&limit_page_length=1000',
+        '$baseUrl/api/method/frappe.client.get_list?doctype=Specialization&fields=["name","specialty","specialty_group","parent_specialization","is_group"]$dentalGroupFilter&limit_page_length=1000',
       );
       final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (rpcResp.statusCode == 200) {
         final body = jsonDecode(rpcResp.body);
         final List<dynamic> dataList = (body['message'] is List) ? body['message'] : (body['data'] ?? []);
-        if (dataList.isNotEmpty) {
-          await _writeToCache('specializations_cache.json', jsonEncode(dataList));
-          final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-          LocationResolver.registerSpecializations(list);
+        if (dataList.isNotEmpty || isDental) {
+          final rawList = dataList.map((json) => Specialization.fromJson(json)).toList();
+          final list = applyScope(rawList);
+          await _writeToCache(
+            specCacheFile,
+            jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
+          );
           return list;
         }
       }
@@ -10333,13 +10817,14 @@ class ApiService extends ChangeNotifier {
 
     // Fallback to cache or bundled asset
     try {
-      final cache = await _readFromCache('specializations_cache.json');
+      final cache = await _readFromCache(specCacheFile) ??
+          (isDental ? await _readFromCache('specializations_cache.json') : null);
       if (cache != null) {
         final List<dynamic> dataList = jsonDecode(cache);
-        if (dataList.isNotEmpty) {
-          final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-          LocationResolver.registerSpecializations(list);
-          return list;
+        if (dataList.isNotEmpty || isDental) {
+          return applyScope(
+            dataList.map((json) => Specialization.fromJson(json)).toList(),
+          );
         }
       }
     } catch (_) {}
@@ -10347,9 +10832,9 @@ class ApiService extends ChangeNotifier {
     try {
       final String localData = await rootBundle.loadString('assets/specializations.json');
       final List<dynamic> dataList = jsonDecode(localData);
-      final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-      LocationResolver.registerSpecializations(list);
-      return list;
+      return applyScope(
+        dataList.map((json) => Specialization.fromJson(json)).toList(),
+      );
     } catch (err) {
       AppLogger.d('ApiService', 'Failed to load local fallback specializations: $err');
       return [];

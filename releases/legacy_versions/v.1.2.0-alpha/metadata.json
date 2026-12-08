@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-alpha",
+  "versionName": "1.2.0",
+  "buildNumber": 16,
+  "releaseDate": "2026-12-08",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.2.0-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Added AppVariant (general vs dental) and DentalDataFilter strictly gated behind AppConfig.isDentalApp (zero impact on General HCP)",
+    "Filtered Dental HCPs via ERPNext child-table joins on HCP Specialties (SPEC-00115 / No Specialty + Dental Medicine) and HCP Workplaces (NO REGION / 2000000000)",
+    "Filtered Dental Institutions strictly to Institution Type: Dental Clinic (including serviceCapability: Dental Clinic) with isolated Dental caches",
+    "Filtered Specializations to SPEC-00115 and Dental Medicine specialties with offline Dental fallback"
+  ]
+}

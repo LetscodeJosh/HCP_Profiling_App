@@ -5,14 +5,121 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
-## [v.1.2.0-beta.1] - 2026-12-08
-### Production Dental Beta Release (`versionName: 1.2.0`, `versionCode: 11`) — Promoted `staging-dental` -> `prod-dental` on Production API (`https://hris.pmii-marketing.com`)
-- **Promoted `staging-dental` to `prod-dental`**:
-  - Verified full merge of `staging-dental` (`aa1262b`) into `prod-dental` while strictly enforcing `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`) across all mobile API endpoints and automatic cross-environment cache cleanup.
-- **Version Bump & Release Tagging (`v.1.2.0-beta.1` / Build 11)**:
-  - Synchronized `VERSION`, `pubspec.yaml` (`1.2.0+11`), `lib/constants/app_version.dart`, `CHANGELOG.md`, `releases/legacy_versions/v.1.2.0-beta.1/metadata.json`, and `RELEASE_NOTES.md`.
-  - Updated `.github/workflows/ci_cd.yml` so tagged releases on `prod-dental` inherit `Environment.production` (`https://hris.pmii-marketing.com`) cleanly instead of overriding beta tags to staging.
-  - Tagged `dental-v1.2.0-beta.1` on `prod-dental` with local `.apk` / `.aab` binary generation intentionally deferred (`binariesDeferred: true`) per request.
+## [v.1.2.0] - 2026-12-09
+### Dental Production GA Release (`versionName: 1.2.0`, `versionCode: 22`, `prod-dental`) — Promoted from `staging-dental` (`v.1.2.0-beta.6`)
+- **What's New (Summary)**: Official Production GA promotion of the **HCP Nexus Dental App** (`v.1.2.0`, Build `22`) targeting Live Production (`https://hris.pmii-marketing.com`), delivering Betadine URT Dental Privacy Consent, streamlined Step 1–2 PRC Number workflows, and all three modular Dental filters (`Dental Clinic` institutions, `Dental Medicine` specializations, and dynamic `Dental Medicine` HCP Masterlist filtering).
+- **Production Configuration & Safeguards (`AppConfig`)**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`).
+  - Stripped pre-release `-beta` suffix for GA release (`v.1.2.0`) and incremented build number monotonically to Build `22` (`1.2.0+22`).
+- **Included Features Promoted from `staging-dental` (`beta.2`–`beta.6`)**:
+  - **Betadine URT Dental Privacy Consent**: Verbatim local consent workflow in Step 1 (streamlined without redundant header badge or duplicate signatory card).
+  - **PRC Number Integration**: Optional `PRC Number` field beside First/Middle/Last Name in Step 2 (with optional Middle Name), synced across Submission History & HCP Accounts (displaying `PRC: <number>` when available).
+  - **Modular Dental Data Filtering**: Server-side `Institution Type == Dental Clinic`, `Specialty Group == Dental Medicine`, and dynamic 2-step `Dental Medicine` HCP child-table filtering + Masterlist Specialty drill-down dropdown + Dental MedRep visibility for newly imported unprofiled dentists.
+- **Tagged Release**: Published immutable GA annotated Git tag `dental-v1.2.0` on `prod-dental` (`binariesDeferred: true` — no `.apk` built per request).
+
+---
+
+## [v.1.2.0-beta.6] - 2026-12-09
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 21`, `staging-dental`) — Merged All 3 Modular Dental Filtering Features from `dev` (`v.1.3.0-alpha`)
+- **What's New (Summary)**: Upgraded the **HCP Nexus Dental App** with all three clean, modular filtering updates—Dental Clinic institutions, Dental Medicine specializations, and dynamic Dental Medicine HCP Masterlist filtering—while keeping all streamlined Step 1 consent, Step 2 PRC Number, and HCP Account updates from `v.1.2.0-beta.3` 100% intact.
+- **Merged `dev` (`v.1.3.0-alpha` / `v1.3.0-alpha.1`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - **Institutions (`feature/dental-institution-filter`)**: Filters strictly by `Institution Type == Dental Clinic` (`dental_institutions_cache.json`) and adds an Institution Type dropdown in `InstitutionDirectoryScreen`.
+  - **Specializations (`feature/dental-specialization-filter`)**: Filters strictly by `Specialty Group == Dental Medicine` (`dental_specializations_cache.json`).
+  - **HCP Masterlist (`feature/dental-hcp-filter`)**: Dynamically resolves `Dental Medicine` specialization IDs and queries `HCP` via `HCP Specialties` child-table filter + newly imported unprofiled Dental HCP union (`SPEC-00115` + `NO REGION`), preserves parent `is_group = 1` Dental Medicine specialties, adds Specialty drill-down filtering, and ensures Dental MedReps can see newly imported dentists even before their first `HCP Account` is created.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.6` on `staging-dental` (`binariesDeferred: true`, no `.aab`/`.apk` generated per request).
+
+---
+
+## [v.1.2.0-beta.5] - 2026-12-09
+### Dental Staging Beta Clean Rollback (`versionName: 1.2.0`, `versionCode: 19`, `staging-dental`) — Safely Reverted `feature/shared-dental-data-filter` (`7398c9c`)
+- **What's New (Summary)**: Safely rolled back the Dental data filtering update (`v.1.2.0-beta.4`) on `staging-dental` back to the verified `v.1.2.0-beta.3` baseline while keeping the streamlined Dental Privacy Consent form, Step 2 PRC Number beside doctor names, optional Middle Name, and PRC Number display in HCP Account 100% intact.
+- **Safe Forward Revert (Zero History Rewrite)**:
+  - Reverted merge commit `7398c9c`, removing `lib/services/dental_data_filter.dart`, `test/dental_data_filter_test.dart`, and Dental filter hooks in `lib/services/api_service.dart`.
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Incremented build number monotonically to Build `19` (`1.2.0+19`) for conflict-free TestFlight / Play Store upload and published annotated tag `dental-v1.2.0-beta.5` (`binariesDeferred: true`).
+
+---
+
+## [v.1.2.0-beta.4] - 2026-12-08
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 17`, `staging-dental`) — Dental-Only Data Filtering Active (`HCP`, `Dental Clinic` Institutions & `SPEC-00115` / Dental Specializations)
+- **What's New (Summary)**: The **HCP Nexus Dental App** now shows only Dental-related data across Doctors, Institutions, and Specializations — including newly imported Dental HCPs (`SPEC-00115` / `No Specialty` and `NO REGION`), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations.
+- **Merged `dev` (`v.1.2.0-alpha` / `v1.2.0-alpha.1`) into `staging-dental` Preserving Dental Staging Defaults**:
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Activated `DentalDataFilter` automatically across `fetchDoctors()`, `fetchInstitutions()`, and `fetchSpecializations()` with isolated Dental caches (`dental_doctors_cache.json`, `dental_institutions_cache.json`, `dental_specializations_cache.json`).
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.4` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
+## [v.1.2.0-alpha] - 2026-12-08
+### Shared `dev` Feature Release (`versionName: 1.2.0`, `versionCode: 16`) — HCP Nexus Dental App Scoped Data Filtering (`HCP`, `Institutions`, `Specialization`)
+- **What's New (Summary)**: Added Dental-only data filtering for the **HCP Nexus Dental App** so Dental users see only Dental HCPs (including newly imported `SPEC-00115` / `No Specialty` and `NO REGION` doctors), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations, while leaving the General HCP App 100% untouched.
+- **App Variant Infrastructure on Shared `dev` (`AppConfig`)**:
+  - Added `AppVariant` (`general` vs `dental`) and `AppConfig.isDentalApp` (with `--dart-define=APP_VARIANT`), keeping `defaultVariant = AppVariant.general` and `defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`) on `dev`.
+- **Dedicated Dental Scoping Engine (`DentalDataFilter`)**:
+  - **Specializations**: Retains `SPEC-00115` (`No Specialty`) plus all `Dental Medicine` specializations and their child sub-specialties (with offline fallback); excludes non-dental specialties in Dental mode.
+  - **Institutions**: Retains strictly `Institution Type == Dental Clinic` (plus mobile-proposed `serviceCapability == Dental Clinic`), with fast server-side `or_filters` queries and strict empty-set handling so non-dental hospitals never leak.
+  - **HCPs (Doctors)**: Queries ERPNext natively via `HCP Specialties` (`hcp_specialty` IN `SPEC-00115` / `No Specialty` + Dental Medicine IDs) unioned with `HCP Workplaces` (`province_name` IN `2000000000`, `NO REGION`), deduplicates parent rows, and supports offline/in-memory Dental clinic & specialty matching.
+  - **Isolated Dental Disk Caches (`ApiService`)**: Uses `dental_doctors_cache.json`, `dental_institutions_cache.json`, and `dental_specializations_cache.json` in Dental mode to prevent cross-variant cache pollution.
+- **Tagged Release**: Published annotated Git tag `v1.2.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
+## [v.1.2.0-beta.3] - 2026-12-08
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 15`, `staging-dental`) — Merged `dev` PRC Number Sync, Streamlined Step 1 Consent & Optional Middle Name
+- **What's New (Summary)**: Merged full **PRC Number** support from `dev` into the Dental staging build, streamlined Step 1 Consent by removing the extra header badge and duplicate signatory block, placed **PRC Number** right beside the doctor's name in Step 2 (with Middle Name no longer marked mandatory), and surfaced **PRC Number** directly in HCP Account listings in place of the internal HCP ID whenever available.
+- **Merged `dev` (`v.1.1.4-alpha`) into `staging-dental` Preserving Dental Staging Defaults**:
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Integrated end-to-end `prc_number` modeling, ERPNext API whitelisting (`HCP Profile Submission` & `HCP Account`), monthly rollover carryover, and schema-resilient fallback.
+- **Step 1 Dental Consent Streamlining (`HcpWizardScreen`)**:
+  - Removed the `HCP NEXUS DENTAL APP • LOCAL CONSENT FORM` pill header above the verbatim Betadine URT Dental Privacy Notice & Consent document.
+  - Removed the redundant `Dentist / Consent Details` input card from Step 1 while keeping the verbatim Privacy Notice, `Yes`/`No` consent selection, Optional Promotional Communications, and Signature/Photo capture intact (populating consent audit details directly from Step 2 Basic Info).
+- **Step 2 Basic Info & Optional Middle Name (`HcpWizardScreen`, `SubmissionHistoryScreen`)**:
+  - Positioned `PRC Number` (`Key('wizard_step2_prc_number')`) directly beside `First Name`, `Middle Name`, and `Last Name` on both mobile and desktop layouts.
+  - Removed the mandatory red `*` indicator from `Middle Name` in Step 2 Basic Info and Submission History.
+- **HCP Account PRC Number Display (`DoctorAccountScreen`)**:
+  - Displayed `PRC: <number>` in place of the raw `HCP-ACC-...` / `HCP-...` ID across HCP Account cards, desktop table rows, and the HCP Account Details sheet whenever PRC Number is available, falling back cleanly to the HCP ID when absent, and enabled PRC Number search in the `PRC / ID` filter box.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.3` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
+## [v.1.2.0-beta.2] - 2026-12-08
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 13`, `staging-dental`) — Betadine URT Dental Consent Beta & Mandatory Release Tagging Policy
+- **Bumped `staging-dental` to `v.1.2.0-beta.2` (Build 13) & Tagged `dental-v1.2.0-beta.2`**:
+  - Synchronized `VERSION`, `pubspec.yaml` (`1.2.0+13`), `lib/constants/app_version.dart`, `CHANGELOG.md`, `releases/legacy_versions/v.1.2.0-beta.2/metadata.json`, and `RELEASE_NOTES.md` on `staging-dental` (`AppVariant.dental`, `Environment.staging` -> `https://staging.pmii-marketing.com`).
+  - Includes the complete local **Betadine URT Dental HCP Profiling and Engagement Program** Step 1 Privacy Notice & Consent Form (Sections 1–5, DPO block, `Yes`/`No` consent gating, mutually exclusive Optional Promotional Communications checkboxes, signatory fields, and Submission History Step 1 review).
+- **Updated `AGENTS.md` Mandatory Release Tagging Policy**:
+  - Codified mandatory annotated Git tagging on every version bump and release promotion (`dental-v*` / `general-v*`) so every published release remains an immutable, instantly reusable checkpoint for re-deployment, hotfixes, or safe rollback.
+
+---
+
+## [v.1.2.1-alpha] - 2026-12-08
+### Dental App Dev Release (`versionName: 1.2.1`, `versionCode: 12`, `dev-dental`) — Local Dental Privacy Notice & Consent Form (Step 1)
+- **HCP Nexus Dental Exclusive Step 1 Consent Form (`DentalPrivacyConsentContent`, `DentalConsentData`, `HcpWizardScreen`, `SubmissionHistoryScreen`)**:
+  - Embedded the official local **Healthcare Professional Privacy Notice and Consent — Betadine URT Dental HCP Profiling and Engagement Program** (iNova Pharma Philippines Inc. & Pharmline Medforce, Inc., Sections 1–5 + DPO contact block) exclusively for the Dental App variant (`AppConfig.isDentalApp`).
+  - Added interactive **Yes / No** consent selection, mutually exclusive **Optional Promotional Communications** channel checkboxes (`In-person communication through authorised representatives`, `Email`, `Telephone/mobile`, `SMS or other electronic messaging`, or `I do not wish to receive promotional communications`), and signatory inputs (`HCP Name`, `PRC Number`, `Specialty`, `Clinic/Practice`, `Date`) alongside Signature & Photo capture and silent geotagging.
+  - Persisted structured `dental_consent` metadata non-destructively inside `changes_json` and `change_summary_html` with full resubmission hydration and Submission History Step 1 rendering.
+- **App Variant & `dev-dental` Branch Support (`AppConfig`, `ci_cd.yml`)**:
+  - Added `AppVariant` (`general` vs `dental`) + `--dart-define=APP_VARIANT` override in `AppConfig` defaulting to `AppVariant.dental` on `dev-dental` (`Environment.development` -> `https://dev.pmii-marketing.com`), leaving General HCP (`AppVariant.general`) 100% untouched.
+  - Added `dev-dental` branch triggers & server-target guard in `.github/workflows/ci_cd.yml`.
+
+---
+
+## [v.1.1.4-alpha] - 2026-12-08
+### Shared `dev` Feature Update (`versionName: 1.1.4`, `versionCode: 14`) — PRC Number Support Across Profiling, Accounts & Sync
+- **What's New (Summary)**: Field teams can now record, review, and sync a doctor's **PRC Number** directly from Step 2 of HCP Profiling, with automatic visibility in Submission History and HCP Account Details.
+- **Models & Defensive Schema Serialization (`Hcp`, `HcpProfileSubmission`, `HcpAccount`)**:
+  - Added optional `prcNumber` (`prc_number`) field across `Hcp`, `HcpProfileSubmission`, and `HcpAccount` (`fromJson`, `toJson`, `copyWith`, and `HcpAccount.copyForNewMonth` monthly cycle rollover).
+  - Empty or blank values are cleanly omitted from ERPNext payloads; non-empty values are trimmed and sanitized safely via `DataSanitizer`.
+- **HCP Profiling Wizard & Detail Screens (`HcpWizardScreen`, `SubmissionHistoryScreen`, `DoctorAccountScreen`)**:
+  - Added optional **PRC Number** text input (`Key('wizard_step2_prc_number')`) in Step 2 Basic Info (both mobile and desktop layouts), pre-populated automatically from existing program `HCP Account` / `HCP` records or resubmissions.
+  - Wired PRC Number change tracking into Step 4 Summary of Changes, New Doctor review summary, `change_summary_html`, and `changes_json`.
+  - Displayed PRC Number in `SubmissionHistoryScreen` (Step 2 Basic Info & New Doctor summary card) and `DoctorAccountScreen` (`DOCTOR INFO` details sheet).
+- **ERPNext API & Sync Pipeline (`ApiService`)**:
+  - Whitelisted `'prc_number'` in `allowedDoctypeFields` for both `createSubmission()` and `updateSubmission()`, added schema-safe fallback in `fetchSubmissions()`, and passed `prcNumber` through `syncHcpAccount()` (all 3 callers), `processExistingDoctorSubmission()`, and `approveSubmission()`.
+- **Governance & CI/CD Alignment (`AGENTS.md`, `.github/workflows/ci_cd.yml`)**:
+  - Synced `dev-dental` branch rules, tag environment inheritance, and Mandatory Reusable Release Tagging policy onto shared `dev`.
+  - Tagged `v1.1.4-alpha.1` on `dev` (`Environment.development` -> `https://dev.pmii-marketing.com`). Binary `.apk`/`.aab` build deferred (`binariesDeferred: true`).
 
 ---
 

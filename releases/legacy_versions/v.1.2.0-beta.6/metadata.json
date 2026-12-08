@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.6",
+  "versionName": "1.2.0",
+  "buildNumber": 21,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.6",
+  "binariesDeferred": true,
+  "highlights": [
+    "Merged dev v.1.3.0-alpha (all 3 modular Dental filters: Institution Type == Dental Clinic, Specialty Group == Dental Medicine, and dynamic 2-step Dental Medicine HCP Masterlist filter)",
+    "Preserved AppVariant.dental + Environment.staging (https://staging.pmii-marketing.com) and all v.1.2.0-beta.3 Dental UX refinements",
+    "Restored parent Dental Medicine specialties and enabled Dental MedReps to see newly imported unprofiled dentists in HCP Masterlist"
+  ]
+}

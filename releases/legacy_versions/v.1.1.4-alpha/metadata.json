@@ -1,0 +1,17 @@
+{
+  "version": "v.1.1.4-alpha",
+  "versionName": "1.1.4",
+  "buildNumber": 14,
+  "releaseDate": "2026-12-08",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.1.4-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Added optional PRC Number (prc_number) capture in Step 2 Basic Info of HCP Profiling Wizard (mobile and desktop layouts)",
+    "Synced prc_number end-to-end across HCP Profile Submission, HCP Account (including monthly cycle rollover), and HCP master models",
+    "Surfaced PRC Number in Step 4 Review Summary, Submission History details, and HCP Account Details sheet with schema-resilient API fallback",
+    "Synchronized AGENTS.md (Mandatory Reusable Release Tagging + dev-dental rules) and multi-app CI/CD workflow onto shared dev"
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.5",
+  "versionName": "1.2.0",
+  "buildNumber": 19,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "staging",
+  "serverUrl": "https://staging.pmii-marketing.com",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.5",
+  "binariesDeferred": true,
+  "highlights": [
+    "Safely reverted feature/shared-dental-data-filter (7398c9c) via non-destructive forward revert with zero history rewrite",
+    "Restored staging-dental cleanly to the verified v.1.2.0-beta.3 behavior (streamlined Dental Consent, Step 2 PRC beside names, optional Middle Name, PRC display in HCP Account)",
+    "Incremented store build number monotonically to Build 19 (1.2.0+19) and published reusable tag dental-v1.2.0-beta.5"
+  ]
+}

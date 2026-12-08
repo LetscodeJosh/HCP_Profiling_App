@@ -6,6 +6,7 @@ on:
       - main
       - master
       - dev
+      - dev-dental
       - 'release/**'
       - staging
       - staging-general
@@ -25,6 +26,7 @@ on:
       - main
       - master
       - dev
+      - dev-dental
       - 'release/**'
       - staging
       - staging-general
@@ -93,7 +95,7 @@ jobs:
         run: |
           BRANCH="${GITHUB_REF_NAME}"
           case "$BRANCH" in
-            dev)
+            dev|dev-dental)
               grep -q "defaultEnvironment = Environment.development" lib/app_config.dart || { echo "::error::Branch '$BRANCH' must set defaultEnvironment = Environment.development"; exit 1; }
               ;;
             staging|staging-general|staging-dental)
@@ -197,7 +199,7 @@ jobs:
               case "${GITHUB_REF_NAME}" in
                 prod|prod-general|prod-dental) TARGET_ENV="prod" ;;
                 staging|staging-general|staging-dental|release/*) TARGET_ENV="staging" ;;
-                dev) TARGET_ENV="dev" ;;
+                dev|dev-dental) TARGET_ENV="dev" ;;
                 *) TARGET_ENV="" ;;
               esac
             else

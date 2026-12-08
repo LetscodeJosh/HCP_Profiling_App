@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../app_config.dart';
+import '../constants/dental_privacy_consent.dart';
 import '../models/submission.dart';
 import '../models/lookup_models.dart';
 import '../models/hcp.dart';
@@ -1251,6 +1253,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     switch (tabIdx) {
       case 0: // Step 1 View
         final apiService = Provider.of<ApiService>(context, listen: false);
+        final savedDentalConsent =
+            DentalConsentData.tryParseFromChangesJson(submission.changesJson);
+        final bool showDentalConsentView =
+            AppConfig.isDentalApp || savedDentalConsent != null;
         final consentCompany = LocationResolver.resolveConsentCompanyDetails(
           activeProgram: (submission.accountOrProgram != null && submission.accountOrProgram!.trim().isNotEmpty)
               ? submission.accountOrProgram
@@ -1266,7 +1272,157 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text('PRIVACY NOTICE AND CONSENT', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+            if (showDentalConsentView) ...[
+              const Text(
+                DentalPrivacyConsentContent.title,
+                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                DentalPrivacyConsentContent.programSubtitle,
+                style: TextStyle(color: Color(0xFF38BDF8), fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF27272A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF3F3F46)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      DentalPrivacyConsentContent.section1Heading,
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final p in DentalPrivacyConsentContent.section1Paragraphs) ...[
+                      Text(p, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.45)),
+                      const SizedBox(height: 6),
+                    ],
+                    const Text(
+                      DentalPrivacyConsentContent.section2Heading,
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      DentalPrivacyConsentContent.section2Intro,
+                      style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.45),
+                    ),
+                    for (final b in DentalPrivacyConsentContent.section2Bullets)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8, top: 3),
+                        child: Text('• $b', style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4)),
+                      ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      DentalPrivacyConsentContent.section3Heading,
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    for (int i = 0; i < DentalPrivacyConsentContent.section3NumberedItems.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8, top: 3),
+                        child: Text(
+                          '${i + 1}. ${DentalPrivacyConsentContent.section3NumberedItems[i]}',
+                          style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
+                        ),
+                      ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      DentalPrivacyConsentContent.section4Heading,
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final p in DentalPrivacyConsentContent.section4Paragraphs) ...[
+                      Text(p, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.45)),
+                      const SizedBox(height: 4),
+                    ],
+                    const SizedBox(height: 4),
+                    const Text(
+                      DentalPrivacyConsentContent.section5Heading,
+                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 4),
+                    for (final b in DentalPrivacyConsentContent.section5Bullets)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 8, top: 3),
+                        child: Text('• $b', style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4)),
+                      ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      '${DentalPrivacyConsentContent.dpoCompany} — ${DentalPrivacyConsentContent.dpoTitle} (${DentalPrivacyConsentContent.dpoEmailLine})',
+                      style: TextStyle(color: Colors.white60, fontSize: 11.5),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: const [
+                  Icon(Icons.check_box, color: Color(0xFF38BDF8), size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${DentalPrivacyConsentContent.consentQuestion} Yes',
+                      style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ],
+              ),
+              if (savedDentalConsent != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF27272A),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFF3F3F46)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        DentalPrivacyConsentContent.promoHeading,
+                        style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        savedDentalConsent.optOutPromotional
+                            ? DentalPrivacyConsentContent.channelOptOut
+                            : (savedDentalConsent.promotionalChannels.isNotEmpty
+                                ? savedDentalConsent.promotionalChannels.join(', ')
+                                : 'None selected'),
+                        style: const TextStyle(color: Colors.white70, fontSize: 12),
+                      ),
+                      if (savedDentalConsent.hcpName.isNotEmpty ||
+                          savedDentalConsent.prcNumber.isNotEmpty ||
+                          savedDentalConsent.specialty.isNotEmpty ||
+                          savedDentalConsent.clinicPractice.isNotEmpty ||
+                          savedDentalConsent.consentDate.isNotEmpty) ...[
+                        const Divider(height: 16, color: Color(0xFF3F3F46)),
+                        if (savedDentalConsent.hcpName.isNotEmpty)
+                          Text('HCP Name: ${savedDentalConsent.hcpName}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                        if (savedDentalConsent.prcNumber.isNotEmpty)
+                          Text('PRC Number: ${savedDentalConsent.prcNumber}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                        if (savedDentalConsent.specialty.isNotEmpty)
+                          Text('Specialty: ${savedDentalConsent.specialty}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                        if (savedDentalConsent.clinicPractice.isNotEmpty)
+                          Text('Clinic/Practice: ${savedDentalConsent.clinicPractice}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                        if (savedDentalConsent.consentDate.isNotEmpty)
+                          Text('Date: ${savedDentalConsent.consentDate}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 20),
+            ] else ...[
+              const Text('PRIVACY NOTICE AND CONSENT', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
               'Please read the agreement carefully and then sign or take a group photo as proof of consent.',
@@ -1320,6 +1476,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.4),
             ),
             const SizedBox(height: 20),
+            ],
 
             const Text('Affix signature and/or take a group photo', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
             const SizedBox(height: 10),
@@ -1511,7 +1668,16 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               children: [
                 Expanded(child: _buildReadonlyField('First Name *', submission.firstName ?? 'N/A', isMandatory: true)),
                 const SizedBox(width: 8),
-                Expanded(child: _buildReadonlyField('Middle Name *', submission.middleName ?? 'N/A', isMandatory: true)),
+                Expanded(
+                  child: _buildReadonlyField(
+                    'Middle Name',
+                    (submission.middleName != null &&
+                            submission.middleName!.trim().isNotEmpty &&
+                            submission.middleName!.trim() != '-')
+                        ? submission.middleName!.trim()
+                        : 'N/A',
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 10),
@@ -1519,9 +1685,18 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               children: [
                 Expanded(child: _buildReadonlyField('Last Name *', submission.lastName ?? 'N/A', isMandatory: true)),
                 const SizedBox(width: 8),
-                Expanded(child: _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A')),
+                Expanded(
+                  child: _buildReadonlyField(
+                    'PRC Number',
+                    (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty)
+                        ? submission.prcNumber!.trim()
+                        : 'N/A',
+                  ),
+                ),
               ],
             ),
+            const SizedBox(height: 10),
+            _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A'),
             const SizedBox(height: 20),
 
             const Text('SPECIALIZATION / TYPE / PRACTICE', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
@@ -1859,6 +2034,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     if (submission.birthDate != null && submission.birthDate!.isNotEmpty) ...[
                       const SizedBox(height: 4),
                       Text('Birth Date: ${submission.birthDate}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                    ],
+                    if (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text('PRC Number: ${submission.prcNumber!.trim()}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
                     ],
                     if (submission.accountOrProgram != null && submission.accountOrProgram!.isNotEmpty) ...[
                       const SizedBox(height: 4),

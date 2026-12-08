@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0",
+  "versionName": "1.2.0",
+  "buildNumber": 22,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "dental-v1.2.0",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted staging-dental v.1.2.0-beta.6 (88f9315) to prod-dental GA v.1.2.0 (Build 22) targeting Live Production (https://hris.pmii-marketing.com)",
+    "Includes Betadine URT Dental Privacy Consent, streamlined Step 1/Step 2 PRC Number workflows, optional Middle Name, and PRC Number display in HCP Account",
+    "Includes all 3 modular Dental filters: Institution Type == Dental Clinic, Specialty Group == Dental Medicine, and dynamic 2-step Dental Medicine HCP Masterlist filter"
+  ]
+}

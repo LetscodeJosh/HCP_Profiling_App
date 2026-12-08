@@ -1,0 +1,18 @@
+{
+  "version": "v.1.2.0-beta.3",
+  "versionName": "1.2.0",
+  "buildNumber": 15,
+  "releaseDate": "2026-12-08",
+  "appVariant": "dental",
+  "environment": "staging",
+  "serverUrl": "https://staging.pmii-marketing.com",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.3",
+  "binariesDeferred": true,
+  "highlights": [
+    "Merged dev (v.1.1.4-alpha) full PRC Number support and ERPNext API sync into staging-dental while preserving AppVariant.dental and Environment.staging",
+    "Removed 'HCP NEXUS DENTAL APP • LOCAL CONSENT FORM' header badge and duplicate 'Dentist / Consent Details' card from Step 1 Consent",
+    "Placed PRC Number right beside First, Middle, and Last Name in Step 2 Basic Info and removed the mandatory asterisk (*) from Middle Name",
+    "Displayed PRC Number in place of internal HCP Account ID on HCP Account cards, table rows, and detail sheets whenever available"
+  ]
+}
