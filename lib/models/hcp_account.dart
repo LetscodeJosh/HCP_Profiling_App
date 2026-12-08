@@ -18,6 +18,7 @@ class HcpAccount {
   final String? validityPeriod; // e.g. "August 2026"
   final String? hcp; // Doctor ID Link -> HCP
   final String? hcpName; // Doctor Full Name (e.g. Joshua Pambuena Tan)
+  final String? prcNumber; // PRC License Number
   final String? specialty;
   final String? subSpecialty;
   final String? workplaceId;
@@ -169,6 +170,7 @@ class HcpAccount {
     this.validityPeriod,
     this.hcp,
     this.hcpName,
+    this.prcNumber,
     this.specialty,
     this.subSpecialty,
     this.workplaceId,
@@ -297,6 +299,7 @@ class HcpAccount {
       validityPeriod: vPeriod,
       hcp: hcp,
       hcpName: hcpName,
+      prcNumber: prcNumber,
       specialty: resSpecialty,
       subSpecialty: resSubSpecialty,
       workplaceId: resWorkplaceId,
@@ -329,6 +332,7 @@ class HcpAccount {
     String? validityPeriod,
     String? hcp,
     String? hcpName,
+    String? prcNumber,
     String? specialty,
     String? subSpecialty,
     String? workplaceId,
@@ -361,6 +365,7 @@ class HcpAccount {
       validityPeriod: validityPeriod ?? this.validityPeriod,
       hcp: hcp ?? this.hcp,
       hcpName: hcpName ?? this.hcpName,
+      prcNumber: prcNumber ?? this.prcNumber,
       specialty: specialty ?? this.specialty,
       subSpecialty: subSpecialty ?? this.subSpecialty,
       workplaceId: workplaceId ?? this.workplaceId,
@@ -505,6 +510,9 @@ class HcpAccount {
           : null,
       hcpName: (json['hcp_name'] != null || json['doctor_name'] != null || json['hcp_full_name'] != null || json['hcp'] != null)
           ? DataSanitizer.cleanTrimProper(json['hcp_name'] ?? json['doctor_name'] ?? json['hcp_full_name'] ?? json['hcp'])
+          : null,
+      prcNumber: json['prc_number'] != null && json['prc_number'].toString().trim().isNotEmpty
+          ? DataSanitizer.trim(json['prc_number'])
           : null,
       specialty: (json['specialty'] != null || json['hcp_specialty'] != null)
           ? DataSanitizer.cleanTrimProper(json['specialty'] ?? json['hcp_specialty'])
@@ -691,6 +699,7 @@ class HcpAccount {
       if (validityPeriod != null) 'validity_period': DataSanitizer.cleanTrimProper(validityPeriod),
       if (hcp != null) 'hcp': DataSanitizer.cleanTrimUpper(hcp),
       if (hcpName != null) 'hcp_name': DataSanitizer.cleanTrimProper(hcpName),
+      if (prcNumber != null && prcNumber!.trim().isNotEmpty) 'prc_number': DataSanitizer.trim(prcNumber),
       if (specialty != null) 'specialty': DataSanitizer.cleanTrimProper(specialty),
       if (subSpecialty != null) 'sub_specialty': DataSanitizer.cleanTrimProper(subSpecialty),
       if (workplaceId != null) 'workplace_id': DataSanitizer.cleanTrimUpper(workplaceId),
