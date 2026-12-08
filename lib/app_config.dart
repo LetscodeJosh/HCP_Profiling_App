@@ -18,7 +18,7 @@ class AppConfig {
   //   staging -> Environment.staging     (https://staging.pmii-marketing.com)
   //   prod    -> Environment.production  (https://hris.pmii-marketing.com)
   // ===========================================================================
-  static const Environment defaultEnvironment = Environment.staging;
+  static const Environment defaultEnvironment = Environment.production;
   static const String _envOverride = String.fromEnvironment('APP_ENV', defaultValue: '');
 
   static Environment resolveEnvironment(
