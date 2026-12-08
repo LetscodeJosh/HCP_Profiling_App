@@ -1668,7 +1668,16 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               children: [
                 Expanded(child: _buildReadonlyField('First Name *', submission.firstName ?? 'N/A', isMandatory: true)),
                 const SizedBox(width: 8),
-                Expanded(child: _buildReadonlyField('Middle Name *', submission.middleName ?? 'N/A', isMandatory: true)),
+                Expanded(
+                  child: _buildReadonlyField(
+                    'Middle Name',
+                    (submission.middleName != null &&
+                            submission.middleName!.trim().isNotEmpty &&
+                            submission.middleName!.trim() != '-')
+                        ? submission.middleName!.trim()
+                        : 'N/A',
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: 10),
@@ -1676,9 +1685,18 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               children: [
                 Expanded(child: _buildReadonlyField('Last Name *', submission.lastName ?? 'N/A', isMandatory: true)),
                 const SizedBox(width: 8),
-                Expanded(child: _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A')),
+                Expanded(
+                  child: _buildReadonlyField(
+                    'PRC Number',
+                    (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty)
+                        ? submission.prcNumber!.trim()
+                        : 'N/A',
+                  ),
+                ),
               ],
             ),
+            const SizedBox(height: 10),
+            _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A'),
             const SizedBox(height: 20),
 
             const Text('SPECIALIZATION / TYPE / PRACTICE', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
@@ -2016,6 +2034,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     if (submission.birthDate != null && submission.birthDate!.isNotEmpty) ...[
                       const SizedBox(height: 4),
                       Text('Birth Date: ${submission.birthDate}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                    ],
+                    if (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text('PRC Number: ${submission.prcNumber!.trim()}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
                     ],
                     if (submission.accountOrProgram != null && submission.accountOrProgram!.isNotEmpty) ...[
                       const SizedBox(height: 4),

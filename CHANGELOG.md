@@ -5,6 +5,24 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.3] - 2026-12-08
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 15`, `staging-dental`) — Merged `dev` PRC Number Sync, Streamlined Step 1 Consent & Optional Middle Name
+- **What's New (Summary)**: Merged full **PRC Number** support from `dev` into the Dental staging build, streamlined Step 1 Consent by removing the extra header badge and duplicate signatory block, placed **PRC Number** right beside the doctor's name in Step 2 (with Middle Name no longer marked mandatory), and surfaced **PRC Number** directly in HCP Account listings in place of the internal HCP ID whenever available.
+- **Merged `dev` (`v.1.1.4-alpha`) into `staging-dental` Preserving Dental Staging Defaults**:
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Integrated end-to-end `prc_number` modeling, ERPNext API whitelisting (`HCP Profile Submission` & `HCP Account`), monthly rollover carryover, and schema-resilient fallback.
+- **Step 1 Dental Consent Streamlining (`HcpWizardScreen`)**:
+  - Removed the `HCP NEXUS DENTAL APP • LOCAL CONSENT FORM` pill header above the verbatim Betadine URT Dental Privacy Notice & Consent document.
+  - Removed the redundant `Dentist / Consent Details` input card from Step 1 while keeping the verbatim Privacy Notice, `Yes`/`No` consent selection, Optional Promotional Communications, and Signature/Photo capture intact (populating consent audit details directly from Step 2 Basic Info).
+- **Step 2 Basic Info & Optional Middle Name (`HcpWizardScreen`, `SubmissionHistoryScreen`)**:
+  - Positioned `PRC Number` (`Key('wizard_step2_prc_number')`) directly beside `First Name`, `Middle Name`, and `Last Name` on both mobile and desktop layouts.
+  - Removed the mandatory red `*` indicator from `Middle Name` in Step 2 Basic Info and Submission History.
+- **HCP Account PRC Number Display (`DoctorAccountScreen`)**:
+  - Displayed `PRC: <number>` in place of the raw `HCP-ACC-...` / `HCP-...` ID across HCP Account cards, desktop table rows, and the HCP Account Details sheet whenever PRC Number is available, falling back cleanly to the HCP ID when absent, and enabled PRC Number search in the `PRC / ID` filter box.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.3` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.2] - 2026-12-08
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 13`, `staging-dental`) — Betadine URT Dental Consent Beta & Mandatory Release Tagging Policy
 - **Bumped `staging-dental` to `v.1.2.0-beta.2` (Build 13) & Tagged `dental-v1.2.0-beta.2`**:
@@ -24,6 +42,24 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 - **App Variant & `dev-dental` Branch Support (`AppConfig`, `ci_cd.yml`)**:
   - Added `AppVariant` (`general` vs `dental`) + `--dart-define=APP_VARIANT` override in `AppConfig` defaulting to `AppVariant.dental` on `dev-dental` (`Environment.development` -> `https://dev.pmii-marketing.com`), leaving General HCP (`AppVariant.general`) 100% untouched.
   - Added `dev-dental` branch triggers & server-target guard in `.github/workflows/ci_cd.yml`.
+
+---
+
+## [v.1.1.4-alpha] - 2026-12-08
+### Shared `dev` Feature Update (`versionName: 1.1.4`, `versionCode: 14`) — PRC Number Support Across Profiling, Accounts & Sync
+- **What's New (Summary)**: Field teams can now record, review, and sync a doctor's **PRC Number** directly from Step 2 of HCP Profiling, with automatic visibility in Submission History and HCP Account Details.
+- **Models & Defensive Schema Serialization (`Hcp`, `HcpProfileSubmission`, `HcpAccount`)**:
+  - Added optional `prcNumber` (`prc_number`) field across `Hcp`, `HcpProfileSubmission`, and `HcpAccount` (`fromJson`, `toJson`, `copyWith`, and `HcpAccount.copyForNewMonth` monthly cycle rollover).
+  - Empty or blank values are cleanly omitted from ERPNext payloads; non-empty values are trimmed and sanitized safely via `DataSanitizer`.
+- **HCP Profiling Wizard & Detail Screens (`HcpWizardScreen`, `SubmissionHistoryScreen`, `DoctorAccountScreen`)**:
+  - Added optional **PRC Number** text input (`Key('wizard_step2_prc_number')`) in Step 2 Basic Info (both mobile and desktop layouts), pre-populated automatically from existing program `HCP Account` / `HCP` records or resubmissions.
+  - Wired PRC Number change tracking into Step 4 Summary of Changes, New Doctor review summary, `change_summary_html`, and `changes_json`.
+  - Displayed PRC Number in `SubmissionHistoryScreen` (Step 2 Basic Info & New Doctor summary card) and `DoctorAccountScreen` (`DOCTOR INFO` details sheet).
+- **ERPNext API & Sync Pipeline (`ApiService`)**:
+  - Whitelisted `'prc_number'` in `allowedDoctypeFields` for both `createSubmission()` and `updateSubmission()`, added schema-safe fallback in `fetchSubmissions()`, and passed `prcNumber` through `syncHcpAccount()` (all 3 callers), `processExistingDoctorSubmission()`, and `approveSubmission()`.
+- **Governance & CI/CD Alignment (`AGENTS.md`, `.github/workflows/ci_cd.yml`)**:
+  - Synced `dev-dental` branch rules, tag environment inheritance, and Mandatory Reusable Release Tagging policy onto shared `dev`.
+  - Tagged `v1.1.4-alpha.1` on `dev` (`Environment.development` -> `https://dev.pmii-marketing.com`). Binary `.apk`/`.aab` build deferred (`binariesDeferred: true`).
 
 ---
 

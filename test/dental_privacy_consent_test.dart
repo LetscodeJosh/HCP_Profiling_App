@@ -141,7 +141,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Verbatim header & all 5 numbered sections present locally
+        // Verbatim header & all 5 numbered sections present locally (without local consent badge)
+        expect(find.text('HCP NEXUS DENTAL APP • LOCAL CONSENT FORM'), findsNothing);
         expect(find.text(DentalPrivacyConsentContent.title), findsOneWidget);
         expect(find.text(DentalPrivacyConsentContent.programSubtitle), findsOneWidget);
         expect(find.text(DentalPrivacyConsentContent.section1Heading), findsOneWidget);
@@ -152,8 +153,9 @@ void main() {
         expect(find.text(DentalPrivacyConsentContent.dpoCompany), findsOneWidget);
         expect(find.text(DentalPrivacyConsentContent.consentHeading), findsOneWidget);
 
-        // Promotional section & signatory inputs hidden before selecting Yes
+        // Promotional section hidden before selecting Yes, and Dentist / Consent Details removed from Step 1
         expect(find.text(DentalPrivacyConsentContent.promoHeading), findsNothing);
+        expect(find.text('Dentist / Consent Details'), findsNothing);
         expect(find.byKey(const Key('dental_consent_prc_number')), findsNothing);
 
         // Select "No" -> keeps promotional/signature hidden and warns consent is required
@@ -164,18 +166,19 @@ void main() {
         expect(find.textContaining('Consent is required to continue profiling'), findsOneWidget);
         expect(find.text(DentalPrivacyConsentContent.promoHeading), findsNothing);
 
-        // Select "Yes" -> reveals Optional promotional communications, signatory fields, and Signature/Photo
+        // Select "Yes" -> reveals Optional promotional communications and Signature/Photo (no Dentist / Consent Details card)
         final yesCheckbox = find.byKey(const Key('dental_consent_yes_checkbox'));
         await tester.ensureVisible(yesCheckbox);
         await tester.tap(yesCheckbox);
         await tester.pumpAndSettle();
 
         expect(find.text(DentalPrivacyConsentContent.promoHeading), findsOneWidget);
-        expect(find.byKey(const Key('dental_consent_hcp_name')), findsOneWidget);
-        expect(find.byKey(const Key('dental_consent_prc_number')), findsOneWidget);
-        expect(find.byKey(const Key('dental_consent_specialty')), findsOneWidget);
-        expect(find.byKey(const Key('dental_consent_clinic_practice')), findsOneWidget);
-        expect(find.byKey(const Key('dental_consent_date_value')), findsOneWidget);
+        expect(find.text('Dentist / Consent Details'), findsNothing);
+        expect(find.byKey(const Key('dental_consent_hcp_name')), findsNothing);
+        expect(find.byKey(const Key('dental_consent_prc_number')), findsNothing);
+        expect(find.byKey(const Key('dental_consent_specialty')), findsNothing);
+        expect(find.byKey(const Key('dental_consent_clinic_practice')), findsNothing);
+        expect(find.byKey(const Key('dental_consent_date_value')), findsNothing);
         expect(find.text('Affix signature and/or take a group photo'), findsOneWidget);
 
         // Verify mutual exclusion between promotional channel checkboxes and opt-out checkbox

@@ -5261,6 +5261,9 @@ class ApiService extends ChangeNotifier {
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
+      }
 
       // Map hcp_type Link field to valid ERPNext key
       final rawType = (payload['hcp_type'] ?? hcp.hcpType ?? '').toString().trim();
@@ -5657,6 +5660,9 @@ class ApiService extends ChangeNotifier {
       }
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
+      }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
       }
 
       // Ensure hcp_workplace Link fields map to valid ERPNext Institution primary keys
@@ -6205,13 +6211,20 @@ class ApiService extends ChangeNotifier {
       return merged;
     }
 
-    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
+    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
+    const legacySubmissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
     final encodedFields = Uri.encodeQueryComponent(submissionFields);
     final url = Uri.parse(
       '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=$encodedFields&limit_page_length=0&order_by=creation%20desc',
     );
     try {
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      var response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) {
+        final legacyUrl = Uri.parse(
+          '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=${Uri.encodeQueryComponent(legacySubmissionFields)}&limit_page_length=0&order_by=creation%20desc',
+        );
+        response = await http.get(legacyUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      }
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
@@ -6790,6 +6803,9 @@ class ApiService extends ChangeNotifier {
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
+      }
 
       // Ensure account_or_program resolves to exact ERPNext Branch primary key (e.g. RTMD, FONTERRA ANMUM, etc.)
       final rawProg = (payload['account_or_program'] ?? submission.accountOrProgram ?? '').toString().trim();
@@ -6831,6 +6847,7 @@ class ApiService extends ChangeNotifier {
         'last_name',
         'show_hcp_form',
         'birth_date',
+        'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
         'consent_signature',
@@ -7439,6 +7456,7 @@ class ApiService extends ChangeNotifier {
           await syncHcpAccount(
             hcpId: effectiveDoctor.name!,
             hcpFullName: enrichedSubmission.hcpFullName ?? effectiveDoctor.fullName,
+            prcNumber: enrichedSubmission.prcNumber,
             program: enrichedSubmission.accountOrProgram ?? selectedProgram,
             territory: enrichedSubmission.territory ?? '',
             salesPerson: enrichedSubmission.salesPerson,
@@ -8370,6 +8388,9 @@ class ApiService extends ChangeNotifier {
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
+      if (payload['prc_number'] == null || payload['prc_number'].toString().trim().isEmpty) {
+        payload.remove('prc_number');
+      }
 
       final allowedDoctypeFields = {
         'doctype',
@@ -8381,6 +8402,7 @@ class ApiService extends ChangeNotifier {
         'last_name',
         'show_hcp_form',
         'birth_date',
+        'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
         'consent_signature',
@@ -8871,6 +8893,7 @@ class ApiService extends ChangeNotifier {
   Future<void> syncHcpAccount({
     required String hcpId,
     required String hcpFullName,
+    String? prcNumber,
     required String program,
     required String territory,
     String? salesPerson,
@@ -9044,6 +9067,7 @@ class ApiService extends ChangeNotifier {
         'user_id': userId ?? loggedInEmail ?? 'jptan@profinsights.biz',
         'hcp': hcpId,
         'hcp_name': hcpFullName,
+        if (prcNumber != null && prcNumber.trim().isNotEmpty) 'prc_number': prcNumber.trim(),
         'valid_from': validFrom,
         'valid_to': validTo,
         if (primarySpecId != null) 'specialty': primarySpecId,
@@ -9288,6 +9312,7 @@ class ApiService extends ChangeNotifier {
         middleName: (fullSub.middleName != null && fullSub.middleName!.isNotEmpty) ? fullSub.middleName : existing.middleName,
         lastName: (fullSub.lastName != null && fullSub.lastName!.isNotEmpty) ? fullSub.lastName! : existing.lastName,
         birthDate: (fullSub.birthDate != null && fullSub.birthDate!.isNotEmpty) ? fullSub.birthDate : existing.birthDate,
+        prcNumber: (fullSub.prcNumber != null && fullSub.prcNumber!.trim().isNotEmpty) ? fullSub.prcNumber!.trim() : existing.prcNumber,
         hcpPhoto: (fullSub.hcpPhoto != null && fullSub.hcpPhoto!.isNotEmpty) ? fullSub.hcpPhoto : existing.hcpPhoto,
         hcpType: LocationResolver.resolveHcpTypeId(fullSub.hcpType ?? existing.hcpType),
         hcpPractice: fullSub.hcpPractice ?? existing.hcpPractice,
@@ -9342,6 +9367,7 @@ class ApiService extends ChangeNotifier {
       await syncHcpAccount(
         hcpId: effectiveHcpId,
         hcpFullName: docFullName.isNotEmpty ? docFullName : 'Doctor',
+        prcNumber: fullSub.prcNumber,
         program: targetProg,
         territory: resolvedTerritory.territoryCode,
         salesPerson: resolvedTerritory.territoryManager,
@@ -9487,6 +9513,7 @@ class ApiService extends ChangeNotifier {
             middleName: (fullSub.middleName != null && fullSub.middleName!.trim().isNotEmpty && fullSub.middleName!.trim() != '-') ? fullSub.middleName!.trim() : '-',
             lastName: (fullSub.lastName != null && fullSub.lastName!.trim().isNotEmpty) ? fullSub.lastName!.trim() : '',
             birthDate: fullSub.birthDate ?? '',
+            prcNumber: fullSub.prcNumber,
             hcpPhoto: fullSub.hcpPhoto,
             hcpType: LocationResolver.resolveHcpTypeId(fullSub.hcpType),
             hcpPractice: (fullSub.hcpPractice != null && fullSub.hcpPractice!.isNotEmpty) ? fullSub.hcpPractice! : 'Prescribing',
@@ -9624,6 +9651,7 @@ class ApiService extends ChangeNotifier {
             middleName: (fullSub.middleName != null && fullSub.middleName!.isNotEmpty) ? fullSub.middleName : existing.middleName,
             lastName: (fullSub.lastName != null && fullSub.lastName!.isNotEmpty) ? fullSub.lastName! : existing.lastName,
             birthDate: (fullSub.birthDate != null && fullSub.birthDate!.isNotEmpty) ? fullSub.birthDate : existing.birthDate,
+            prcNumber: (fullSub.prcNumber != null && fullSub.prcNumber!.trim().isNotEmpty) ? fullSub.prcNumber!.trim() : existing.prcNumber,
             hcpPhoto: (fullSub.hcpPhoto != null && fullSub.hcpPhoto!.isNotEmpty) ? fullSub.hcpPhoto : existing.hcpPhoto,
             hcpType: LocationResolver.resolveHcpTypeId(fullSub.hcpType ?? existing.hcpType),
             hcpPractice: fullSub.hcpPractice ?? existing.hcpPractice,
@@ -9707,6 +9735,7 @@ class ApiService extends ChangeNotifier {
         await syncHcpAccount(
           hcpId: effectiveHcpId,
           hcpFullName: docFullName.isNotEmpty ? docFullName : 'Doctor',
+          prcNumber: fullSub.prcNumber,
           program: targetProg,
           territory: resolvedTerritory.territoryCode,
           salesPerson: resolvedTerritory.territoryManager,

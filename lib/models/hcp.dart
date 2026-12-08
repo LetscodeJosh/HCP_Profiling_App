@@ -8,6 +8,7 @@ class Hcp {
   final String? middleName;
   final String lastName;
   final String? birthDate;
+  final String? prcNumber;
   final String? hcpPhoto;
   final String hcpType;
   final String hcpPractice;
@@ -94,6 +95,7 @@ class Hcp {
     this.middleName,
     required this.lastName,
     this.birthDate,
+    this.prcNumber,
     this.hcpPhoto,
     required this.hcpType,
     required this.hcpPractice,
@@ -154,6 +156,9 @@ class Hcp {
       middleName: mn != null && mn != '-' ? DataSanitizer.cleanTrimProper(mn) : null,
       lastName: DataSanitizer.cleanTrimProper(effectiveLn),
       birthDate: json['birth_date'] != null ? DataSanitizer.trim(json['birth_date']) : null,
+      prcNumber: json['prc_number'] != null && json['prc_number'].toString().trim().isNotEmpty
+          ? DataSanitizer.trim(json['prc_number'])
+          : null,
       hcpPhoto: json['hcp_photo'],
       hcpType: DataSanitizer.cleanTrimProper(json['hcp_type'] ?? ''),
       hcpPractice: DataSanitizer.cleanTrimProper(json['hcp_practice'] ?? 'Both'),
@@ -187,6 +192,7 @@ class Hcp {
     String? middleName,
     String? lastName,
     String? birthDate,
+    String? prcNumber,
     String? hcpPhoto,
     String? hcpType,
     String? hcpPractice,
@@ -212,6 +218,7 @@ class Hcp {
       middleName: middleName ?? this.middleName,
       lastName: lastName ?? this.lastName,
       birthDate: birthDate ?? this.birthDate,
+      prcNumber: prcNumber ?? this.prcNumber,
       hcpPhoto: hcpPhoto ?? this.hcpPhoto,
       hcpType: hcpType ?? this.hcpType,
       hcpPractice: hcpPractice ?? this.hcpPractice,
@@ -285,6 +292,7 @@ class Hcp {
       'hcp_name': computedFullName,
       'name_of_doctor': computedFullName,
       if (birthDate != null && birthDate!.trim().isNotEmpty) 'birth_date': birthDate!.trim(),
+      if (prcNumber != null && prcNumber!.trim().isNotEmpty) 'prc_number': prcNumber!.trim(),
       if (hcpPhoto != null) 'hcp_photo': hcpPhoto,
       'hcp_type': hcpType,
       'hcp_practice': hcpPractice,
