@@ -5,6 +5,15 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.1.3-alpha] - 2026-12-08
+### Dental Track Multi-App Git Flow Pre-Release (`versionName: 1.1.3`, `versionCode: 10`) — Release Metadata & Staging Pipeline Simulation
+- **Multi-App Git Flow Simulation (`feature/dental-v1.1.3-alpha-meta` -> `dev` -> `release/dental/1.1.3-alpha` -> `staging-dental`)**:
+  - Updated `releases/legacy_versions/v.1.1.3-alpha/metadata.json`, `RELEASE_NOTES.md`, `VERSION`, `pubspec.yaml` (`1.1.3+10`), and `lib/constants/app_version.dart` in lockstep for the Dental HCP pre-release track.
+  - Tagged pre-release `dental-v1.1.3-alpha.1` on `staging-dental` while leaving `staging-general`, `prod-general`, and `prod-dental` completely untouched.
+  - Note: Local `.apk` / `.aab` build intentionally deferred (`binariesDeferred: true`) while ERPNext Workflow DocType configuration is finalized by Senior Dev.
+
+---
+
 ## [v.1.1.2-alpha] - 2026-12-07
 ### Staging Patch & TestFlight Build (`versionName: 1.1.2`, `versionCode: 9`) — Server-Proof Geotag Audit Timeline, Instant Offline GPS & Dedicated SQLite DB
 - **Server-Proof Geotag Audit Persistence (`ApiService`, `GeotagService`, `HcpProfileSubmission`)**:
