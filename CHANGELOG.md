@@ -5,6 +5,21 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.7] - 2026-12-09 (prod-dental, Build 24)
+### Dental Production Update (`versionName: 1.2.0`, `versionCode: 24`, `prod-dental`) — 5 ERPNext Promotional Consent Checkbox Fields Mapped 1:1
+- **What's New (Summary)**: Connected all 5 **Optional Promotional Communications** checkboxes in the Consent Form directly to their dedicated ERPNext `HCP Profile Submission` fields (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`) for full two-way sync.
+- **1:1 ERPNext Field Mapping (`DentalPrivacyConsentContent`, `DentalConsentData`, `HcpProfileSubmission`)**:
+  - `opt_in_person` ↔ In-person communication through authorised representatives
+  - `opt_email` ↔ Email
+  - `opt_telephone` ↔ Telephone/mobile
+  - `opt_sms` ↔ SMS or other electronic messaging
+  - `opt_no_thanks` ↔ I do not wish to receive promotional communications (enforces mutual exclusivity by clearing the 4 opt-in checkboxes when checked)
+- **End-to-End Sync & Backward Compatibility (`ApiService`, `HcpWizardScreen`, `SubmissionHistoryScreen`)**:
+  - Whitelisted all 5 Check fields (`0`/`1`) in `createSubmission()` and `updateSubmission()`, requested them in `fetchSubmissions()` with automatic `legacySubmissionFields` fallback for older servers, hydrated resubmissions in `HcpWizardScreen`, and reflected live ERPNext checkbox states in `SubmissionHistoryScreen`.
+- **Production Config & Tag**: Preserved `AppVariant.dental` + `Environment.production` (`https://hris.pmii-marketing.com`), bumped to Build `24` (`1.2.0+24`), and pushed tag `prod-dental-v1.2.0-beta.7` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.6] - 2026-12-09 (prod-dental, Build 23)
 ### Dental Production Release Fix (`versionName: 1.2.0`, `versionCode: 23`, `prod-dental`) — Dynamic ERPNext `HCP Practice` Options (Zero Hardcoding)
 - **What's New (Summary)**: Fixed **HCP Profile Submission** failures by connecting **HCP Practice** (`hcp_practice`) dynamically to live ERPNext DocType options (`Dispensing`, `Prescribing`, `Both`, `Pending`, `Not Applicable`, and any future Form Builder additions) instead of a hardcoded 3-option list.

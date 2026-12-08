@@ -7,6 +7,7 @@ import 'package:hcp_profiling/app_config.dart';
 import 'package:hcp_profiling/constants/dental_privacy_consent.dart';
 import 'package:hcp_profiling/models/hcp.dart';
 import 'package:hcp_profiling/models/lookup_models.dart';
+import 'package:hcp_profiling/models/submission.dart';
 import 'package:hcp_profiling/screens/hcp_wizard_screen.dart';
 import 'package:hcp_profiling/services/api_service.dart';
 
@@ -243,5 +244,89 @@ void main() {
         api.dispose();
       },
     );
+
+    test('ERPNext 5 promotional checkbox fields map 1:1 in DentalConsentData and HcpProfileSubmission', () {
+      const selectedConsent = DentalConsentData(
+        consentGiven: true,
+        promotionalChannels: [
+          DentalPrivacyConsentContent.channelInPerson,
+          DentalPrivacyConsentContent.channelEmail,
+          DentalPrivacyConsentContent.channelTelephone,
+          DentalPrivacyConsentContent.channelSms,
+        ],
+        optOutPromotional: false,
+      );
+      expect(selectedConsent.toErpNextCheckFields(), {
+        'opt_in_person': 1,
+        'opt_email': 1,
+        'opt_telephone': 1,
+        'opt_sms': 1,
+        'opt_no_thanks': 0,
+      });
+
+      // Mutual exclusivity when opt_no_thanks is active
+      const optOutConsent = DentalConsentData(
+        consentGiven: true,
+        promotionalChannels: [DentalPrivacyConsentContent.channelEmail],
+        optOutPromotional: true,
+      );
+      expect(optOutConsent.toErpNextCheckFields(), {
+        'opt_in_person': 0,
+        'opt_email': 0,
+        'opt_telephone': 0,
+        'opt_sms': 0,
+        'opt_no_thanks': 1,
+      });
+
+      // Top-level ERPNext Check field round-trip in HcpProfileSubmission
+      final fromErp = HcpProfileSubmission.fromJson({
+        'name': 'SUB-OPT-1',
+        'hcp_name': 'HCP-001',
+        'first_name': 'Ana',
+        'last_name': 'Santos',
+        'consent_privacy_understood': 1,
+        'opt_in_person': 1,
+        'opt_email': 0,
+        'opt_telephone': 1,
+        'opt_sms': 1,
+        'opt_no_thanks': 0,
+      });
+      expect(fromErp.optInPerson, isTrue);
+      expect(fromErp.optEmail, isFalse);
+      expect(fromErp.optTelephone, isTrue);
+      expect(fromErp.optSms, isTrue);
+      expect(fromErp.optNoThanks, isFalse);
+      expect(fromErp.hasAnyPromotionalOptField, isTrue);
+
+      final serialized = fromErp.toJson();
+      expect(serialized['opt_in_person'], 1);
+      expect(serialized['opt_email'], 0);
+      expect(serialized['opt_telephone'], 1);
+      expect(serialized['opt_sms'], 1);
+      expect(serialized['opt_no_thanks'], 0);
+
+      // Enforces mutual exclusion when optNoThanks is copied to true
+      final optedOut = fromErp.copyWith(optNoThanks: true);
+      final optedOutJson = optedOut.toJson();
+      expect(optedOutJson['opt_in_person'], 0);
+      expect(optedOutJson['opt_email'], 0);
+      expect(optedOutJson['opt_telephone'], 0);
+      expect(optedOutJson['opt_sms'], 0);
+      expect(optedOutJson['opt_no_thanks'], 1);
+
+      // Legacy fallback: parses from changes_json['dental_consent'] when top-level opt_* are absent
+      final fromLegacy = HcpProfileSubmission.fromJson({
+        'name': 'SUB-LEGACY-1',
+        'hcp_name': 'HCP-002',
+        'first_name': 'Ben',
+        'last_name': 'Cruz',
+        'changes_json': '{"dental_consent":{"consent_given":true,"promotional_channels":["Email","SMS or other electronic messaging"],"opt_out_promotional":false}}',
+      });
+      expect(fromLegacy.optInPerson, isFalse);
+      expect(fromLegacy.optEmail, isTrue);
+      expect(fromLegacy.optTelephone, isFalse);
+      expect(fromLegacy.optSms, isTrue);
+      expect(fromLegacy.optNoThanks, isFalse);
+    });
   });
 }

@@ -1263,8 +1263,29 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     switch (tabIdx) {
       case 0: // Step 1 View
         final apiService = Provider.of<ApiService>(context, listen: false);
-        final savedDentalConsent =
+        final parsedChangesDentalConsent =
             DentalConsentData.tryParseFromChangesJson(submission.changesJson);
+        final DentalConsentData? savedDentalConsent = submission.hasAnyPromotionalOptField
+            ? DentalConsentData(
+                formTitle: parsedChangesDentalConsent?.formTitle ??
+                    DentalPrivacyConsentContent.programSubtitle,
+                consentGiven: parsedChangesDentalConsent?.consentGiven ??
+                    submission.consentPrivacyUnderstood,
+                promotionalChannels: DentalConsentData.channelsFromOptFlags(
+                  optInPerson: submission.optInPerson,
+                  optEmail: submission.optEmail,
+                  optTelephone: submission.optTelephone,
+                  optSms: submission.optSms,
+                  optNoThanks: submission.optNoThanks,
+                ),
+                optOutPromotional: submission.optNoThanks,
+                hcpName: parsedChangesDentalConsent?.hcpName ?? '',
+                prcNumber: parsedChangesDentalConsent?.prcNumber ?? (submission.prcNumber ?? ''),
+                specialty: parsedChangesDentalConsent?.specialty ?? '',
+                clinicPractice: parsedChangesDentalConsent?.clinicPractice ?? '',
+                consentDate: parsedChangesDentalConsent?.consentDate ?? '',
+              )
+            : parsedChangesDentalConsent;
         final bool showDentalConsentView =
             AppConfig.isDentalApp || savedDentalConsent != null;
         final consentCompany = LocationResolver.resolveConsentCompanyDetails(

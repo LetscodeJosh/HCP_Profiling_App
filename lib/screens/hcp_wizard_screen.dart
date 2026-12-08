@@ -251,6 +251,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         ? existingDental!.consentDate
         : _formatConsentDate(DateTime.now());
 
+    final existingSub = widget.existingSubmission;
     if (existingDental != null) {
       _dentalConsentChoice = existingDental.consentGiven;
       _dentalOptOutPromo = existingDental.optOutPromotional;
@@ -259,6 +260,22 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         ..addAll(existingDental.promotionalChannels);
     } else if (widget.isResubmission && _consentGiven) {
       _dentalConsentChoice = true;
+    }
+
+    // Prefer authoritative top-level ERPNext Check fields when present on the submission
+    if (existingSub != null && existingSub.hasAnyPromotionalOptField) {
+      _dentalOptOutPromo = existingSub.optNoThanks;
+      _dentalPromoChannels
+        ..clear()
+        ..addAll(
+          DentalConsentData.channelsFromOptFlags(
+            optInPerson: existingSub.optInPerson,
+            optEmail: existingSub.optEmail,
+            optTelephone: existingSub.optTelephone,
+            optSms: existingSub.optSms,
+            optNoThanks: existingSub.optNoThanks,
+          ),
+        );
     }
   }
 
@@ -1830,6 +1847,19 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         hcpType: _selectedHcpType,
         hcpPractice: _selectedPractice,
         consentPrivacyUnderstood: _consentGiven,
+        optInPerson: AppConfig.isDentalApp &&
+            !_dentalOptOutPromo &&
+            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelInPerson),
+        optEmail: AppConfig.isDentalApp &&
+            !_dentalOptOutPromo &&
+            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelEmail),
+        optTelephone: AppConfig.isDentalApp &&
+            !_dentalOptOutPromo &&
+            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelTelephone),
+        optSms: AppConfig.isDentalApp &&
+            !_dentalOptOutPromo &&
+            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelSms),
+        optNoThanks: AppConfig.isDentalApp && _dentalOptOutPromo,
         consentSignature: sigUri.isNotEmpty ? sigUri : widget.existingSubmission?.consentSignature,
         consentPhoto: uploadedConsentPhotoUrl ?? widget.existingSubmission?.consentPhoto,
         hcpPhoto: uploadedDoctorPhotoUrl ?? widget.existingSubmission?.hcpPhoto,

@@ -6649,7 +6649,7 @@ class ApiService extends ChangeNotifier {
       return merged;
     }
 
-    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
+    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood","opt_in_person","opt_email","opt_telephone","opt_sms","opt_no_thanks"]';
     const legacySubmissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
     final encodedFields = Uri.encodeQueryComponent(submissionFields);
     final url = Uri.parse(
@@ -7292,6 +7292,11 @@ class ApiService extends ChangeNotifier {
         'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
+        'opt_in_person',
+        'opt_email',
+        'opt_telephone',
+        'opt_sms',
+        'opt_no_thanks',
         'consent_signature',
         'consent_photo',
         'hcp_type',
@@ -8847,6 +8852,11 @@ class ApiService extends ChangeNotifier {
         'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
+        'opt_in_person',
+        'opt_email',
+        'opt_telephone',
+        'opt_sms',
+        'opt_no_thanks',
         'consent_signature',
         'consent_photo',
         'hcp_type',

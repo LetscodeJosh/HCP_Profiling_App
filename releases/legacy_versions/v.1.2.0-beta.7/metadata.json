@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.7",
+  "versionName": "1.2.0",
+  "buildNumber": 24,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.7",
+  "binariesDeferred": true,
+  "highlights": [
+    "Mapped all 5 Optional Promotional Communications checkboxes directly to ERPNext Check fields (opt_in_person, opt_email, opt_telephone, opt_sms, opt_no_thanks)",
+    "Added full two-way sync in ApiService (createSubmission, updateSubmission, fetchSubmissions with legacy fallback), HcpWizardScreen, and SubmissionHistoryScreen",
+    "Enforced mutual exclusivity between opt_no_thanks and the 4 promotional opt-in checkboxes with backward-compatible legacy changes_json fallback"
+  ]
+}
