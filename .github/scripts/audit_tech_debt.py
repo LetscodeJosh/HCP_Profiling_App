@@ -149,9 +149,17 @@ def check_package_artifacts():
 
     legacy_v_dir = get_legacy_version_dir(REPO_DIR, current_v)
     
-    # Locate legacy APK case-insensitively
+    # Locate legacy APK case-insensitively and check whether binaries are explicitly deferred
     legacy_apk = None
+    binaries_deferred = False
     if legacy_v_dir and os.path.exists(legacy_v_dir):
+        meta_path = os.path.join(legacy_v_dir, 'metadata.json')
+        if os.path.exists(meta_path):
+            try:
+                with open(meta_path, 'r', encoding='utf-8') as mf:
+                    binaries_deferred = bool(json.load(mf).get('binariesDeferred', False))
+            except Exception:
+                binaries_deferred = False
         for f in os.listdir(legacy_v_dir):
             if f.lower().endswith('.apk'):
                 legacy_apk = os.path.join(legacy_v_dir, f)
@@ -163,8 +171,11 @@ def check_package_artifacts():
         os.path.join(REPO_DIR, 'releases', 'HCP_Profiling_Release.apk'),
         os.path.join(legacy_v_dir, 'Territory_Reconfiguration_Setup.exe') if legacy_v_dir else None,
         os.path.join(legacy_v_dir, 'Territory_Reconfiguration_Setup.zip') if legacy_v_dir else None,
-        legacy_apk
     ]
+    if not binaries_deferred or legacy_apk:
+        packages.append(legacy_apk)
+    else:
+        print(f"  [OK] Legacy APK explicitly deferred (binariesDeferred: true in {current_v}/metadata.json)")
 
     all_exist = True
     for p in packages:
