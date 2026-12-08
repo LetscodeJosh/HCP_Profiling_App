@@ -152,7 +152,7 @@
 
 ## 🔀 Mandatory Multi-App Git Flow, Beta Tagging & Rollback Workflow (`dev` -> `release/*` -> `staging-*` -> `prod-*`)
 1. **Strict Branch Hierarchy & Naming Standard**:
-   * **`dev` (Shared Development)**: Single shared development branch for both General HCP and Dental HCP (`AppConfig.defaultEnvironment = Environment.development` -> `https://dev.pmii-marketing.com`). All feature branches start from the latest `dev` (`git checkout dev && git pull --ff-only origin dev`) and merge back into `dev` once verified.
+   * **`dev` (Shared Development) & `dev-dental` (Dental Development)**: `dev` is the shared development branch for General HCP and shared infrastructure (`AppConfig.defaultEnvironment = Environment.development` -> `https://dev.pmii-marketing.com`). `dev-dental` is the dedicated Dental development sandbox (`AppConfig.defaultVariant = AppVariant.dental`, `Environment.development`) so Dental-only work (e.g., Betadine URT Dental Privacy Consent, Dental filtering) can be tested safely before promoting to `staging-dental` -> `prod-dental` without impacting General HCP. All feature branches start from the latest `dev` (`git checkout dev && git pull --ff-only origin dev`) and merge back once verified.
    * **Feature Branches (`feature/*`)**:
      * `feature/general-*` — General HCP-specific features/fixes
      * `feature/dental-*` — Dental HCP-specific features/fixes
@@ -162,16 +162,20 @@
      * `release/general/<X.Y.Z>` — Cut from approved `dev` for General HCP beta testing (e.g., `release/general/1.2.0`).
      * `release/dental/<X.Y.Z>` — Cut from approved `dev` for Dental HCP beta testing (e.g., `release/dental/1.0.0`).
    * **Staging / UAT Branches (`staging-general`, `staging-dental`, and legacy `staging`)**:
-     * Receive tested release candidates from `release/<app>/<version>` (or `dev`). Must strictly target `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`) for UAT & TestFlight builds.
+     * Receive tested release candidates from `release/<app>/<version>` (or `dev` / `dev-dental`). Must strictly target `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`) for UAT & TestFlight builds.
    * **Production Branches (`prod-general`, `prod-dental`, and legacy `prod`)**:
-     * Promoted **ONLY** after explicit UAT / Developer 2 sign-off on `staging-*`. Must strictly target `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), strip `-alpha`/`-beta` suffixes, build final signed release binaries, and mirror required non-destructive ERPNext Client Scripts (`HCP Profile Submission-Client`) on production ERPNext.
+     * Promoted **ONLY** after explicit UAT / Developer 2 sign-off on `staging-*`. Must strictly target `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), strip `-alpha`/`-beta` suffixes on final GA release, build final signed release binaries, and mirror required non-destructive ERPNext Client Scripts (`HCP Profile Submission-Client`) on production ERPNext.
 2. **Two Separate Products, One Shared Codebase (Zero Impact on General HCP)**:
    * **General HCP (`AppVariant.general`, `com.pims.hcpnexus`, version track `1.1.2` -> `1.2.0`)**: Universal / all-program product; zero Dental filtering runs so all active General HCP UAT workflows remain 100% untouched.
-   * **Dental HCP (`AppVariant.dental`, `com.pims.hcpnexus.dental`, version track `1.0.0`)**: Dedicated program-scoped product (e.g., INova Dental) filtering `HCP`, `Institution`, and `Specialization` (`specialty_group == "Dental Medicine"` + Dental tags) cleanly via Flutter product flavors/variants without duplicating codebase logic.
-3. **Beta & Production Tagging + Back-Merge Standard**:
-   * Tag every beta build on the `release/*` / `staging-*` candidate before distributing to testers and push the tag (`git tag v1.2.0-beta.1 && git push origin v1.2.0-beta.1`, or variant-prefixed `dental-v1.0.0-beta.1` / `general-v1.2.0-beta.1`).
-   * If testers report bugs during beta testing, fix them on the active `release/<app>/<version>` branch, merge to `staging-<app>`, and cut the next sequential beta tag (`v1.2.0-beta.2`, etc.).
-   * Once promoted to `prod-<app>`, tag the final immutable production commit (`v1.2.0` / `general-v1.2.0` / `dental-v1.0.0`) and **back-merge `release/<app>/<version>` into `dev`** (preserving `dev`'s `Environment.development` default) so beta bugfixes are never lost in future releases.
+   * **Dental HCP (`AppVariant.dental`, `com.pims.hcpnexus.dental`, version track `1.2.0+`)**: Dedicated program-scoped product (e.g., INova Dental) filtering `HCP`, `Institution`, and `Specialization` (`specialty_group == "Dental Medicine"` + Dental tags) cleanly via Flutter product flavors/variants without duplicating codebase logic.
+3. **Mandatory Release Tagging (Reusable Immutable Checkpoints) & Back-Merge Standard**:
+   * **ALWAYS tag EVERY version bump or release promotion** (alpha, beta, staging, or production) with an **annotated Git tag** and push it to GitHub immediately (`git tag -a <tag> -m "<summary>" && git push origin <tag>`).
+   * **Standard Tag Naming**:
+     * Dental track: `dental-v<X.Y.Z>-alpha.<N>`, `dental-v<X.Y.Z>-beta.<N>` (e.g., `dental-v1.2.0-beta.2`), and final GA `dental-v<X.Y.Z>`.
+     * General track: `general-v<X.Y.Z>-alpha.<N>`, `general-v<X.Y.Z>-beta.<N>`, and final GA `general-v<X.Y.Z>` (or legacy `v<X.Y.Z>`).
+   * **Why (Always Reusable Anytime)**: Every pushed tag creates an immutable checkpoint in Git & GitHub Releases so the team can **at any time** re-download, inspect, rebuild, cherry-pick, branch a hotfix (`git checkout -b hotfix/<tag> <tag>`), or roll back cleanly to any previous release without guessing commit hashes.
+   * Never delete, move, or force-overwrite published release tags. If testers report bugs during beta testing, fix them on the active release/staging branch, increment the sequential beta tag (`-beta.2`, `-beta.3`, etc.) and store build number (`versionCode` / `CFBundleVersion`), and push the new tag.
+   * Once promoted to `prod-<app>`, tag the immutable production commit and **back-merge release bugfixes into `dev` / `dev-dental`** (preserving `Environment.development` defaults) so beta bugfixes are never lost in future releases.
 4. **Safe Instant Rollback Protocol (Returning to a Previous Stable Release)**:
    * **NEVER force-push or rewrite shared `staging-*` or `prod-*` branch history.**
    * If a newly released build exhibits a regression and must revert to a previous known-good release tag (`<stable-tag>`):

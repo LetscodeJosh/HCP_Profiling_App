@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.2",
+  "versionName": "1.2.0",
+  "buildNumber": 13,
+  "releaseDate": "2026-12-08",
+  "appVariant": "dental",
+  "environment": "staging",
+  "serverUrl": "https://staging.pmii-marketing.com",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.2",
+  "binariesDeferred": true,
+  "highlights": [
+    "Bumped staging-dental to v.1.2.0-beta.2 (Build 13) with active local Betadine URT Dental Privacy Notice and Consent Form in Step 1",
+    "Tagged immutable reusable release checkpoint dental-v1.2.0-beta.2 on GitHub",
+    "Codified mandatory release tagging policy in AGENTS.md so every release snapshot can be reused, rebuilt, hotfixed, or rolled back at any time"
+  ]
+}

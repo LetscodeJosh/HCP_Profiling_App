@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.2] - 2026-12-08
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 13`, `staging-dental`) — Betadine URT Dental Consent Beta & Mandatory Release Tagging Policy
+- **Bumped `staging-dental` to `v.1.2.0-beta.2` (Build 13) & Tagged `dental-v1.2.0-beta.2`**:
+  - Synchronized `VERSION`, `pubspec.yaml` (`1.2.0+13`), `lib/constants/app_version.dart`, `CHANGELOG.md`, `releases/legacy_versions/v.1.2.0-beta.2/metadata.json`, and `RELEASE_NOTES.md` on `staging-dental` (`AppVariant.dental`, `Environment.staging` -> `https://staging.pmii-marketing.com`).
+  - Includes the complete local **Betadine URT Dental HCP Profiling and Engagement Program** Step 1 Privacy Notice & Consent Form (Sections 1–5, DPO block, `Yes`/`No` consent gating, mutually exclusive Optional Promotional Communications checkboxes, signatory fields, and Submission History Step 1 review).
+- **Updated `AGENTS.md` Mandatory Release Tagging Policy**:
+  - Codified mandatory annotated Git tagging on every version bump and release promotion (`dental-v*` / `general-v*`) so every published release remains an immutable, instantly reusable checkpoint for re-deployment, hotfixes, or safe rollback.
+
+---
+
 ## [v.1.2.1-alpha] - 2026-12-08
 ### Dental App Dev Release (`versionName: 1.2.1`, `versionCode: 12`, `dev-dental`) — Local Dental Privacy Notice & Consent Form (Step 1)
 - **HCP Nexus Dental Exclusive Step 1 Consent Form (`DentalPrivacyConsentContent`, `DentalConsentData`, `HcpWizardScreen`, `SubmissionHistoryScreen`)**:
