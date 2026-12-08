@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.3.0-alpha] - 2026-12-09
+### Shared `dev` Feature Release (`versionName: 1.3.0`, `versionCode: 20`) — Modular Dental Filtering Suite (`Institution`, `Specialization`, `HCP`)
+- **What's New (Summary)**: Merged all three modular filtering features—Dental Clinic Institutions, Dental Medicine Specializations, and Dynamic Dental Medicine HCP Masterlist filtering—into shared `dev` while keeping General HCP workflows 100% untouched.
+- **Merged `feature/dental-institution-filter` (`8913eec`)**:
+  - Added `InstitutionFilter` (`lib/services/institution_filter.dart`), server-side `institution_type == Dental Clinic` filtering for Dental App (`dental_institutions_cache.json`), and an Institution Type filter dropdown in `InstitutionDirectoryScreen`.
+- **Merged `feature/dental-specialization-filter` (`f64fc59`)**:
+  - Added `SpecializationFilter` (`lib/services/specialization_filter.dart`) and server-side `specialty_group == Dental Medicine` filtering for Dental App (`dental_specializations_cache.json`).
+- **Merged `feature/dental-hcp-filter` (`4665e25`)**:
+  - Added `HcpDentalFilter` (`lib/services/hcp_dental_filter.dart`) and 2-step dynamic server-side child-table HCP queries (`HCP Specialties.hcp_specialty in <Dental Medicine IDs>` + newly imported `SPEC-00115`/`NO REGION` union) in `ApiService` (`dental_doctors_cache.json`).
+  - Added **Specialty Group** and **Specialty** filter dropdowns to `DoctorMasterlistScreen`, preserved parent `is_group = 1` Dental Medicine specializations, and enabled Dental MedReps to view newly imported dentists without an `HCP Account` yet.
+- **Tagged Release**: Published annotated Git tag `v1.3.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.1-alpha] - 2026-12-09
 ### Shared `dev` Clean Rollback (`versionName: 1.2.1`, `versionCode: 18`) — Safely Reverted `feature/shared-dental-data-filter` (`2e03c6f`)
 - **What's New (Summary)**: Safely rolled back the Dental data filtering changes (`feature/shared-dental-data-filter`) on `dev` via a non-destructive forward revert while keeping all PRC Number updates (`v.1.1.4-alpha`) and existing functionality 100% intact.
