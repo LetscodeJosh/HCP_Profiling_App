@@ -1,0 +1,19 @@
+{
+  "version": "v.1.2.0-beta.1",
+  "versionName": "1.2.0",
+  "buildNumber": 11,
+  "releaseDate": "2026-12-08",
+  "appVariant": "dental",
+  "environment": "production",
+  "serverUrl": "https://hris.pmii-marketing.com",
+  "branch": "prod-dental",
+  "promotedFrom": "staging-dental",
+  "tag": "dental-v1.2.0-beta.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted staging-dental cleanly to prod-dental targeting the live Production API (https://hris.pmii-marketing.com)",
+    "Bumped synchronized version metadata to v.1.2.0-beta.1 (Build 11) and tagged dental-v1.2.0-beta.1",
+    "Updated CI/CD tag builds to inherit the tagged branch's verified AppConfig.defaultEnvironment so prod-dental beta tags strictly use https://hris.pmii-marketing.com",
+    "Local Android APK/AAB binary build intentionally deferred (binariesDeferred: true) per request"
+  ]
+}

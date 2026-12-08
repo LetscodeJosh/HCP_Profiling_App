@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.1] - 2026-12-08
+### Production Dental Beta Release (`versionName: 1.2.0`, `versionCode: 11`) — Promoted `staging-dental` -> `prod-dental` on Production API (`https://hris.pmii-marketing.com`)
+- **Promoted `staging-dental` to `prod-dental`**:
+  - Verified full merge of `staging-dental` (`aa1262b`) into `prod-dental` while strictly enforcing `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`) across all mobile API endpoints and automatic cross-environment cache cleanup.
+- **Version Bump & Release Tagging (`v.1.2.0-beta.1` / Build 11)**:
+  - Synchronized `VERSION`, `pubspec.yaml` (`1.2.0+11`), `lib/constants/app_version.dart`, `CHANGELOG.md`, `releases/legacy_versions/v.1.2.0-beta.1/metadata.json`, and `RELEASE_NOTES.md`.
+  - Updated `.github/workflows/ci_cd.yml` so tagged releases on `prod-dental` inherit `Environment.production` (`https://hris.pmii-marketing.com`) cleanly instead of overriding beta tags to staging.
+  - Tagged `dental-v1.2.0-beta.1` on `prod-dental` with local `.apk` / `.aab` binary generation intentionally deferred (`binariesDeferred: true`) per request.
+
+---
+
 ## [v.1.1.3-alpha] - 2026-12-08
 ### Dental Track Multi-App Git Flow Pre-Release (`versionName: 1.1.3`, `versionCode: 10`) — Release Metadata & Staging Pipeline Simulation
 - **Multi-App Git Flow Simulation (`feature/dental-v1.1.3-alpha-meta` -> `dev` -> `release/dental/1.1.3-alpha` -> `staging-dental`)**:
