@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-alpha] - 2026-12-08
+### Shared `dev` Feature Release (`versionName: 1.2.0`, `versionCode: 16`) — HCP Nexus Dental App Scoped Data Filtering (`HCP`, `Institutions`, `Specialization`)
+- **What's New (Summary)**: Added Dental-only data filtering for the **HCP Nexus Dental App** so Dental users see only Dental HCPs (including newly imported `SPEC-00115` / `No Specialty` and `NO REGION` doctors), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations, while leaving the General HCP App 100% untouched.
+- **App Variant Infrastructure on Shared `dev` (`AppConfig`)**:
+  - Added `AppVariant` (`general` vs `dental`) and `AppConfig.isDentalApp` (with `--dart-define=APP_VARIANT`), keeping `defaultVariant = AppVariant.general` and `defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`) on `dev`.
+- **Dedicated Dental Scoping Engine (`DentalDataFilter`)**:
+  - **Specializations**: Retains `SPEC-00115` (`No Specialty`) plus all `Dental Medicine` specializations and their child sub-specialties (with offline fallback); excludes non-dental specialties in Dental mode.
+  - **Institutions**: Retains strictly `Institution Type == Dental Clinic` (plus mobile-proposed `serviceCapability == Dental Clinic`), with fast server-side `or_filters` queries and strict empty-set handling so non-dental hospitals never leak.
+  - **HCPs (Doctors)**: Queries ERPNext natively via `HCP Specialties` (`hcp_specialty` IN `SPEC-00115` / `No Specialty` + Dental Medicine IDs) unioned with `HCP Workplaces` (`province_name` IN `2000000000`, `NO REGION`), deduplicates parent rows, and supports offline/in-memory Dental clinic & specialty matching.
+  - **Isolated Dental Disk Caches (`ApiService`)**: Uses `dental_doctors_cache.json`, `dental_institutions_cache.json`, and `dental_specializations_cache.json` in Dental mode to prevent cross-variant cache pollution.
+- **Tagged Release**: Published annotated Git tag `v1.2.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.1.4-alpha] - 2026-12-08
 ### Shared `dev` Feature Update (`versionName: 1.1.4`, `versionCode: 14`) — PRC Number Support Across Profiling, Accounts & Sync
 - **What's New (Summary)**: Field teams can now record, review, and sync a doctor's **PRC Number** directly from Step 2 of HCP Profiling, with automatic visibility in Submission History and HCP Account Details.
