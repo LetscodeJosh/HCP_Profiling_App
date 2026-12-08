@@ -5,6 +5,30 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.4] - 2026-12-08
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 17`, `staging-dental`) — Dental-Only Data Filtering Active (`HCP`, `Dental Clinic` Institutions & `SPEC-00115` / Dental Specializations)
+- **What's New (Summary)**: The **HCP Nexus Dental App** now shows only Dental-related data across Doctors, Institutions, and Specializations — including newly imported Dental HCPs (`SPEC-00115` / `No Specialty` and `NO REGION`), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations.
+- **Merged `dev` (`v.1.2.0-alpha` / `v1.2.0-alpha.1`) into `staging-dental` Preserving Dental Staging Defaults**:
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Activated `DentalDataFilter` automatically across `fetchDoctors()`, `fetchInstitutions()`, and `fetchSpecializations()` with isolated Dental caches (`dental_doctors_cache.json`, `dental_institutions_cache.json`, `dental_specializations_cache.json`).
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.4` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
+## [v.1.2.0-alpha] - 2026-12-08
+### Shared `dev` Feature Release (`versionName: 1.2.0`, `versionCode: 16`) — HCP Nexus Dental App Scoped Data Filtering (`HCP`, `Institutions`, `Specialization`)
+- **What's New (Summary)**: Added Dental-only data filtering for the **HCP Nexus Dental App** so Dental users see only Dental HCPs (including newly imported `SPEC-00115` / `No Specialty` and `NO REGION` doctors), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations, while leaving the General HCP App 100% untouched.
+- **App Variant Infrastructure on Shared `dev` (`AppConfig`)**:
+  - Added `AppVariant` (`general` vs `dental`) and `AppConfig.isDentalApp` (with `--dart-define=APP_VARIANT`), keeping `defaultVariant = AppVariant.general` and `defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`) on `dev`.
+- **Dedicated Dental Scoping Engine (`DentalDataFilter`)**:
+  - **Specializations**: Retains `SPEC-00115` (`No Specialty`) plus all `Dental Medicine` specializations and their child sub-specialties (with offline fallback); excludes non-dental specialties in Dental mode.
+  - **Institutions**: Retains strictly `Institution Type == Dental Clinic` (plus mobile-proposed `serviceCapability == Dental Clinic`), with fast server-side `or_filters` queries and strict empty-set handling so non-dental hospitals never leak.
+  - **HCPs (Doctors)**: Queries ERPNext natively via `HCP Specialties` (`hcp_specialty` IN `SPEC-00115` / `No Specialty` + Dental Medicine IDs) unioned with `HCP Workplaces` (`province_name` IN `2000000000`, `NO REGION`), deduplicates parent rows, and supports offline/in-memory Dental clinic & specialty matching.
+  - **Isolated Dental Disk Caches (`ApiService`)**: Uses `dental_doctors_cache.json`, `dental_institutions_cache.json`, and `dental_specializations_cache.json` in Dental mode to prevent cross-variant cache pollution.
+- **Tagged Release**: Published annotated Git tag `v1.2.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.3] - 2026-12-08
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 15`, `staging-dental`) — Merged `dev` PRC Number Sync, Streamlined Step 1 Consent & Optional Middle Name
 - **What's New (Summary)**: Merged full **PRC Number** support from `dev` into the Dental staging build, streamlined Step 1 Consent by removing the extra header badge and duplicate signatory block, placed **PRC Number** right beside the doctor's name in Step 2 (with Middle Name no longer marked mandatory), and surfaced **PRC Number** directly in HCP Account listings in place of the internal HCP ID whenever available.

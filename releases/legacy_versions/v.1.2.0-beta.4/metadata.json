@@ -1,0 +1,18 @@
+{
+  "version": "v.1.2.0-beta.4",
+  "versionName": "1.2.0",
+  "buildNumber": 17,
+  "releaseDate": "2026-12-08",
+  "appVariant": "dental",
+  "environment": "staging",
+  "serverUrl": "https://staging.pmii-marketing.com",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.4",
+  "binariesDeferred": true,
+  "highlights": [
+    "Merged dev (v.1.2.0-alpha / v1.2.0-alpha.1) Dental-only data filtering into staging-dental preserving AppVariant.dental and Environment.staging",
+    "Active HCP Dental filtering via ERPNext child-table joins on HCP Specialties (SPEC-00115 / No Specialty + Dental Medicine) and HCP Workplaces (NO REGION / 2000000000)",
+    "Active Institution filtering strictly limited to Institution Type: Dental Clinic (plus mobile-proposed Dental Clinic serviceCapability)",
+    "Active Specialization filtering strictly limited to SPEC-00115 and Dental Medicine specializations with offline fallback"
+  ]
+}
