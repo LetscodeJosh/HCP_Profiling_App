@@ -2,23 +2,23 @@
 
 - **Version:** `v.1.1.3-alpha` (`versionName: 1.1.3`, `versionCode: 10`)
 - **Release Date:** December 8, 2026
-- **App Track:** Dental HCP (`staging-dental`, release candidate `release/dental/1.1.3-alpha`)
-- **Pre-Release Tag:** `dental-v1.1.3-alpha.1`
+- **App Track:** Dental HCP (`prod-dental`, promoted from `staging-dental` / `release/dental/1.1.3-alpha`)
+- **Target API Server:** Production (`https://hris.pmii-marketing.com`)
 - **Local APK / AAB Build:** Deferred pending ERPNext Workflow setup (`binariesDeferred: true`)
 
 ---
 
 ## What's New (Stakeholder & UAT Summary)
 
-**One-Line Summary:** Set up the `v.1.1.3-alpha` Dental pre-release track using the new multi-app release workflow without affecting General HCP or Production.
+**One-Line Summary:** Promoted the `v.1.1.3-alpha` Dental track to `prod-dental` targeting the Production API (`https://hris.pmii-marketing.com`) while keeping General HCP and Staging branches isolated.
 
-- **Dedicated Dental Release Pipeline** — Activated the end-to-end Dental release flow from shared development into the dedicated Dental staging branch and pre-release tag.
-- **Synchronized Version Tracking** — Updated release metadata and version records cleanly to `v.1.1.3-alpha` (Build 10) ahead of ERPNext workflow completion.
-- **Zero Impact on General HCP & Production** — General HCP staging and both Production branches remain completely untouched and protected.
+- **Production API Connection Enabled** — Configured `v.1.1.3-alpha` on `prod-dental` to connect directly to the live Production server (`https://hris.pmii-marketing.com`) with automatic clearing of old staging caches on launch.
+- **Synchronized Production Metadata** — Updated `v.1.1.3-alpha` release metadata and notes to reflect the `prod-dental` branch and Production API endpoint.
+- **Full Environment Isolation Preserved** — `dev`, `staging-dental`, `staging-general`, and `prod-general` keep their dedicated server targets untouched.
 
 ---
 
 ## Verification Summary
 - Static Analysis (`flutter analyze --no-fatal-infos`): **0 errors, 0 warnings**
-- Automated Tests (`flutter test --no-pub`): **139/139 passed**
+- Automated Tests (`flutter test --no-pub`): **139/139 passed** (plus live `AppConfig.serverUrl == https://hris.pmii-marketing.com` check)
 - Technical Debt Audit (`.github/scripts/audit_tech_debt.py`): **5/5 Grade A+ (Zero Technical Debt)**
