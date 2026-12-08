@@ -18,6 +18,7 @@ import 'db_helper.dart';
 import 'geotag_service.dart';
 import 'institution_filter.dart';
 import 'offline_auth_crypto.dart';
+import 'specialization_filter.dart';
 import 'territory_web_server.dart';
 
 enum UserPosition {
@@ -10353,54 +10354,77 @@ class ApiService extends ChangeNotifier {
 
   /// Retrieve list of Specializations with multi-tier cache & local fallback
   Future<List<Specialization>> fetchSpecializations() async {
+    final bool isDental = AppConfig.isDentalApp;
+    final String specCacheFile = isDental ? 'dental_specializations_cache.json' : 'specializations_cache.json';
+
+    List<Specialization> applyScope(List<Specialization> rawList) {
+      LocationResolver.registerSpecializations(rawList);
+      return SpecializationFilter.applyVariantScope(rawList);
+    }
+
     if (_isOffline) {
-      final cache = await _readFromCache('specializations_cache.json');
+      final cache = await _readFromCache(specCacheFile) ??
+          (isDental ? await _readFromCache('specializations_cache.json') : null);
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
-          if (dataList.isNotEmpty) {
-            return dataList.map((json) => Specialization.fromJson(json)).toList();
+          if (dataList.isNotEmpty || isDental) {
+            return applyScope(
+              dataList.map((json) => Specialization.fromJson(json)).toList(),
+            );
           }
         } catch (_) {}
       }
       try {
         final String localData = await rootBundle.loadString('assets/specializations.json');
         final List<dynamic> dataList = jsonDecode(localData);
-        return dataList.map((json) => Specialization.fromJson(json)).toList();
+        return applyScope(
+          dataList.map((json) => Specialization.fromJson(json)).toList(),
+        );
       } catch (err) {
         AppLogger.d('ApiService', 'Failed to load local fallback specializations: $err');
         return [];
       }
     }
 
+    final String dentalGroupFilter = isDental
+        ? '&filters=${Uri.encodeQueryComponent(jsonEncode([['specialty_group', '=', SpecializationFilter.dentalMedicineGroup]]))}'
+        : '';
+
     final url = Uri.parse(
-      '$baseUrl/api/resource/Specialization?fields=["name","specialty","specialty_group","parent_specialization","is_group"]&limit_page_length=1000',
+      '$baseUrl/api/resource/Specialization?fields=["name","specialty","specialty_group","parent_specialization","is_group"]$dentalGroupFilter&limit_page_length=1000',
     );
     try {
       final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
-        if (dataList.isNotEmpty) {
-          await _writeToCache('specializations_cache.json', jsonEncode(dataList));
-          final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-          LocationResolver.registerSpecializations(list);
+        if (dataList.isNotEmpty || isDental) {
+          final rawList = dataList.map((json) => Specialization.fromJson(json)).toList();
+          final list = applyScope(rawList);
+          await _writeToCache(
+            specCacheFile,
+            jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
+          );
           return list;
         }
       }
       
       // Fallback attempt: frappe.client.get_list method
       final rpcUrl = Uri.parse(
-        '$baseUrl/api/method/frappe.client.get_list?doctype=Specialization&fields=["name","specialty","specialty_group","parent_specialization","is_group"]&limit_page_length=1000',
+        '$baseUrl/api/method/frappe.client.get_list?doctype=Specialization&fields=["name","specialty","specialty_group","parent_specialization","is_group"]$dentalGroupFilter&limit_page_length=1000',
       );
       final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (rpcResp.statusCode == 200) {
         final body = jsonDecode(rpcResp.body);
         final List<dynamic> dataList = (body['message'] is List) ? body['message'] : (body['data'] ?? []);
-        if (dataList.isNotEmpty) {
-          await _writeToCache('specializations_cache.json', jsonEncode(dataList));
-          final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-          LocationResolver.registerSpecializations(list);
+        if (dataList.isNotEmpty || isDental) {
+          final rawList = dataList.map((json) => Specialization.fromJson(json)).toList();
+          final list = applyScope(rawList);
+          await _writeToCache(
+            specCacheFile,
+            jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
+          );
           return list;
         }
       }
@@ -10410,13 +10434,14 @@ class ApiService extends ChangeNotifier {
 
     // Fallback to cache or bundled asset
     try {
-      final cache = await _readFromCache('specializations_cache.json');
+      final cache = await _readFromCache(specCacheFile) ??
+          (isDental ? await _readFromCache('specializations_cache.json') : null);
       if (cache != null) {
         final List<dynamic> dataList = jsonDecode(cache);
-        if (dataList.isNotEmpty) {
-          final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-          LocationResolver.registerSpecializations(list);
-          return list;
+        if (dataList.isNotEmpty || isDental) {
+          return applyScope(
+            dataList.map((json) => Specialization.fromJson(json)).toList(),
+          );
         }
       }
     } catch (_) {}
@@ -10424,9 +10449,9 @@ class ApiService extends ChangeNotifier {
     try {
       final String localData = await rootBundle.loadString('assets/specializations.json');
       final List<dynamic> dataList = jsonDecode(localData);
-      final list = dataList.map((json) => Specialization.fromJson(json)).toList();
-      LocationResolver.registerSpecializations(list);
-      return list;
+      return applyScope(
+        dataList.map((json) => Specialization.fromJson(json)).toList(),
+      );
     } catch (err) {
       AppLogger.d('ApiService', 'Failed to load local fallback specializations: $err');
       return [];
