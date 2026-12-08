@@ -16,6 +16,7 @@ import 'notification_service.dart';
 import 'app_logger.dart';
 import 'db_helper.dart';
 import 'geotag_service.dart';
+import 'hcp_dental_filter.dart';
 import 'offline_auth_crypto.dart';
 import 'territory_web_server.dart';
 
@@ -4936,6 +4937,10 @@ class ApiService extends ChangeNotifier {
   /// Retrieve list of HCP/Doctors
   /// Retrieve list of HCP/Doctors with multi-tier resilient fallback (permits MedRep & Manager access)
   Future<List<Hcp>> fetchDoctors() async {
+    if (AppConfig.isDentalApp) {
+      return _fetchDentalDoctors();
+    }
+
     if (_isOffline) {
       final cache = await _readFromCache('doctors_cache.json');
       if (cache != null) {
@@ -5149,6 +5154,381 @@ class ApiService extends ChangeNotifier {
     return [];
   }
 
+  /// Dynamically resolves all live `Specialization.name` IDs matching
+  /// [specialtyGroup] (defaults to `Dental Medicine`) directly from ERPNext,
+  /// without hardcoding environment-specific `SPEC-*` IDs.
+  Future<List<String>> fetchSpecializationIdsForGroup({
+    String specialtyGroup = HcpDentalFilter.dentalMedicineGroup,
+  }) async {
+    final trimmedGroup = specialtyGroup.trim();
+    if (trimmedGroup.isEmpty || trimmedGroup.toLowerCase() == 'all') {
+      return const [];
+    }
+
+    if (!_isOffline) {
+      final encodedFilters = Uri.encodeQueryComponent(
+        jsonEncode([
+          ['specialty_group', '=', trimmedGroup],
+        ]),
+      );
+      const fieldsParam =
+          '["name","specialty","specialty_group","parent_specialization","is_group"]';
+
+      // Tier 1: Direct REST Resource API filtered by specialty_group
+      try {
+        final url = Uri.parse(
+          '$baseUrl/api/resource/Specialization?fields=$fieldsParam&filters=$encodedFilters&limit_page_length=1000',
+        );
+        final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          final body = jsonDecode(response.body);
+          final List<dynamic> dataList = (body['data'] is List) ? body['data'] : [];
+          final specs = dataList
+              .whereType<Map>()
+              .map((j) => Specialization.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+          if (specs.isNotEmpty) {
+            LocationResolver.registerSpecializations(specs);
+          }
+          return HcpDentalFilter.extractSpecIdsForGroup(specs, trimmedGroup);
+        }
+      } catch (e) {
+        AppLogger.w('ApiService', 'Tier 1 specialization group ID lookup failed: $e');
+      }
+
+      // Tier 2: Whitelisted frappe.client.get_list fallback
+      try {
+        final rpcUrl = Uri.parse(
+          '$baseUrl/api/method/frappe.client.get_list?doctype=Specialization&fields=$fieldsParam&filters=$encodedFilters&limit_page_length=1000',
+        );
+        final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+        if (rpcResp.statusCode == 200) {
+          final body = jsonDecode(rpcResp.body);
+          final List<dynamic> dataList = (body['message'] is List)
+              ? body['message']
+              : (body['data'] is List ? body['data'] : []);
+          final specs = dataList
+              .whereType<Map>()
+              .map((j) => Specialization.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+          if (specs.isNotEmpty) {
+            LocationResolver.registerSpecializations(specs);
+          }
+          return HcpDentalFilter.extractSpecIdsForGroup(specs, trimmedGroup);
+        }
+      } catch (e) {
+        AppLogger.w('ApiService', 'Tier 2 specialization group ID lookup failed: $e');
+      }
+    }
+
+    // Offline / network-error fallback: derive from cached/bundled specializations
+    try {
+      final allSpecs = await fetchSpecializations();
+      return HcpDentalFilter.extractSpecIdsForGroup(allSpecs, trimmedGroup);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Paginated Frappe REST query for `HCP` with an arbitrary [filters] payload
+  /// (supporting child-table filters on `HCP Specialties` and `HCP Workplaces`).
+  /// Returns `null` if all network tiers fail so callers can trigger fallbacks.
+  Future<List<Map<String, dynamic>>?> _fetchRawDoctorsWithFilters(
+    List<List<dynamic>> filters, {
+    String fieldsJson = '["*"]',
+  }) async {
+    final encodedFilters = Uri.encodeQueryComponent(jsonEncode(filters));
+    final encodedFields = Uri.encodeQueryComponent(fieldsJson);
+    const int pageSize = 5000;
+
+    // Tier 1: Direct REST Resource API
+    try {
+      final List<Map<String, dynamic>> collected = [];
+      int offset = 0;
+      bool hasMore = true;
+      bool succeeded = false;
+      while (hasMore) {
+        final url = Uri.parse(
+          '$baseUrl/api/resource/HCP?fields=$encodedFields&filters=$encodedFilters&limit_start=$offset&limit_page_length=$pageSize',
+        );
+        final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          succeeded = true;
+          final body = jsonDecode(response.body);
+          final List<dynamic> pageList = (body['data'] is List) ? body['data'] : [];
+          for (final item in pageList) {
+            if (item is Map) {
+              collected.add(Map<String, dynamic>.from(item));
+            }
+          }
+          if (pageList.length < pageSize) {
+            hasMore = false;
+          } else {
+            offset += pageList.length;
+          }
+        } else {
+          hasMore = false;
+        }
+      }
+      if (succeeded) return collected;
+    } catch (e) {
+      AppLogger.w('ApiService', 'Tier 1 filtered HCP fetch error: $e');
+    }
+
+    // Tier 2: Whitelisted frappe.client.get_list method
+    try {
+      final List<Map<String, dynamic>> collected = [];
+      int offset = 0;
+      bool hasMore = true;
+      bool succeeded = false;
+      while (hasMore) {
+        final rpcUrl = Uri.parse(
+          '$baseUrl/api/method/frappe.client.get_list?doctype=HCP&fields=$encodedFields&filters=$encodedFilters&limit_start=$offset&limit_page_length=$pageSize',
+        );
+        final response = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+        if (response.statusCode == 200) {
+          succeeded = true;
+          final body = jsonDecode(response.body);
+          final List<dynamic> pageList = (body['message'] is List)
+              ? body['message']
+              : (body['data'] is List ? body['data'] : []);
+          for (final item in pageList) {
+            if (item is Map) {
+              collected.add(Map<String, dynamic>.from(item));
+            }
+          }
+          if (pageList.length < pageSize) {
+            hasMore = false;
+          } else {
+            offset += pageList.length;
+          }
+        } else {
+          hasMore = false;
+        }
+      }
+      if (succeeded) return collected;
+    } catch (e) {
+      AppLogger.w('ApiService', 'Tier 2 filtered HCP fetch error: $e');
+    }
+
+    // Tier 3: Permlevel-0 public fields REST fallback (when fields=["*"] was restricted)
+    if (fieldsJson == '["*"]') {
+      const publicFields =
+          '["name","first_name","middle_name","last_name","hcp_full_name","birth_date","prc_number","hcp_photo","hcp_type","hcp_practice","is_active","profile_last_updated"]';
+      final encodedPublic = Uri.encodeQueryComponent(publicFields);
+      try {
+        final List<Map<String, dynamic>> collected = [];
+        int offset = 0;
+        bool hasMore = true;
+        bool succeeded = false;
+        while (hasMore) {
+          final url = Uri.parse(
+            '$baseUrl/api/resource/HCP?fields=$encodedPublic&filters=$encodedFilters&limit_start=$offset&limit_page_length=$pageSize',
+          );
+          final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+          if (response.statusCode == 200) {
+            succeeded = true;
+            final body = jsonDecode(response.body);
+            final List<dynamic> pageList = (body['data'] is List) ? body['data'] : [];
+            for (final item in pageList) {
+              if (item is Map) {
+                collected.add(Map<String, dynamic>.from(item));
+              }
+            }
+            if (pageList.length < pageSize) {
+              hasMore = false;
+            } else {
+              offset += pageList.length;
+            }
+          } else {
+            hasMore = false;
+          }
+        }
+        if (succeeded) return collected;
+      } catch (e) {
+        AppLogger.w('ApiService', 'Tier 3 filtered HCP fetch error: $e');
+      }
+    }
+
+    return null;
+  }
+
+  /// Internal server query executing chunked `HCP Specialties` child-table
+  /// lookups plus optional newly imported unprofiled Dental HCP union
+  /// (`SPEC-00115` + `NO REGION`). Returns `null` only if every network call failed.
+  Future<List<Map<String, dynamic>>?> _fetchRawDoctorsBySpecialtyIds(
+    List<String> specialtyIds, {
+    bool includeUnprofiledDental = false,
+  }) async {
+    final chunks = HcpDentalFilter.chunkIds(specialtyIds);
+    if (chunks.isEmpty && !includeUnprofiledDental) {
+      return const [];
+    }
+
+    final List<Map<String, dynamic>> combinedRows = [];
+    bool anySucceeded = false;
+
+    for (final chunk in chunks) {
+      final filters = HcpDentalFilter.buildSpecialtyChildFilters(chunk);
+      if (filters == null) continue;
+      final rows = await _fetchRawDoctorsWithFilters(filters);
+      if (rows != null) {
+        anySucceeded = true;
+        combinedRows.addAll(rows);
+      }
+    }
+
+    if (includeUnprofiledDental) {
+      // Attempt direct dual child-table filter first (Frappe v15 native JOIN)
+      final combinedUnprofiled = await _fetchRawDoctorsWithFilters(
+        HcpDentalFilter.buildUnprofiledDentalCombinedFilters(),
+      );
+      if (combinedUnprofiled != null) {
+        anySucceeded = true;
+        combinedRows.addAll(combinedUnprofiled);
+      } else {
+        // Fallback: intersect two single-child-table queries safely
+        final noSpecRows = await _fetchRawDoctorsWithFilters(
+          HcpDentalFilter.buildNoSpecialtyFilters(),
+          fieldsJson: '["name"]',
+        );
+        final noRegionRows = await _fetchRawDoctorsWithFilters(
+          HcpDentalFilter.buildNoRegionWorkplaceFilters(),
+        );
+        if (noSpecRows != null && noRegionRows != null) {
+          anySucceeded = true;
+          final noSpecNameSet = noSpecRows
+              .map((r) => (r['name'] ?? '').toString().trim().toLowerCase())
+              .where((n) => n.isNotEmpty)
+              .toSet();
+          for (final docRow in noRegionRows) {
+            final name = (docRow['name'] ?? '').toString().trim().toLowerCase();
+            if (name.isNotEmpty && noSpecNameSet.contains(name)) {
+              combinedRows.add(docRow);
+            }
+          }
+        }
+      }
+    }
+
+    if (!anySucceeded) return null;
+    return HcpDentalFilter.deduplicateDoctorJsonRows(combinedRows);
+  }
+
+  /// Queries `HCP` records linked to [specialtyIds] via the ERPNext
+  /// `HCP Specialties` child table (and optionally unions newly imported
+  /// unprofiled Dental HCPs matching `SPEC-00115` + `NO REGION`).
+  Future<List<Hcp>> fetchDoctorsBySpecialtyIds(
+    List<String> specialtyIds, {
+    bool includeUnprofiledDental = false,
+  }) async {
+    final chunks = HcpDentalFilter.chunkIds(specialtyIds);
+    if (chunks.isEmpty && !includeUnprofiledDental) {
+      return const [];
+    }
+
+    if (!_isOffline) {
+      final rawRows = await _fetchRawDoctorsBySpecialtyIds(
+        specialtyIds,
+        includeUnprofiledDental: includeUnprofiledDental,
+      );
+      if (rawRows != null) {
+        return rawRows.map((json) => Hcp.fromJson(json)).toList();
+      }
+    }
+
+    // Offline or network-failure fallback against local caches
+    List<Hcp> fallbackPool = _cachedDoctors;
+    if (fallbackPool.isEmpty) {
+      final cache = (AppConfig.isDentalApp
+              ? await _readFromCache('dental_doctors_cache.json')
+              : null) ??
+          await _readFromCache('doctors_cache.json');
+      if (cache != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(cache);
+          fallbackPool = dataList
+              .whereType<Map>()
+              .map((j) => Hcp.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+        } catch (_) {}
+      }
+    }
+    return HcpDentalFilter.filterLocalDoctors(
+      fallbackPool,
+      targetSpecIds: specialtyIds,
+      includeUnprofiledDental: includeUnprofiledDental,
+    );
+  }
+
+  /// Dedicated 2-step server-side Dental HCP loader used automatically when
+  /// `AppConfig.isDentalApp == true`:
+  /// 1. Dynamically fetches `Specialization` IDs where `specialty_group == "Dental Medicine"`.
+  /// 2. Queries `HCP` via `HCP Specialties` child-table filter + unions newly
+  ///    imported unprofiled Dental HCPs (`SPEC-00115` + `NO REGION`).
+  Future<List<Hcp>> _fetchDentalDoctors() async {
+    const String dentalCacheFile = 'dental_doctors_cache.json';
+
+    if (_isOffline) {
+      final dentalCache = await _readFromCache(dentalCacheFile);
+      if (dentalCache != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(dentalCache);
+          final list = dataList
+              .whereType<Map>()
+              .map((j) => Hcp.fromJson(Map<String, dynamic>.from(j)))
+              .toList();
+          _cachedDoctors = list;
+          return list;
+        } catch (_) {}
+      }
+      final dentalSpecIds = await fetchSpecializationIdsForGroup(
+        specialtyGroup: HcpDentalFilter.dentalMedicineGroup,
+      );
+      final filtered = HcpDentalFilter.filterLocalDoctors(
+        _cachedDoctors,
+        targetSpecIds: dentalSpecIds,
+        includeUnprofiledDental: true,
+      );
+      if (filtered.isNotEmpty) return filtered;
+      return _cachedDoctors;
+    }
+
+    // Step 1: Dynamically resolve live Dental Medicine Specialization IDs
+    final dentalSpecIds = await fetchSpecializationIdsForGroup(
+      specialtyGroup: HcpDentalFilter.dentalMedicineGroup,
+    );
+
+    // Step 2: Query ERPNext HCP via child-table filters + unprofiled Dental union
+    final rawRows = await _fetchRawDoctorsBySpecialtyIds(
+      dentalSpecIds,
+      includeUnprofiledDental: true,
+    );
+    if (rawRows != null) {
+      final list = rawRows.map((json) => Hcp.fromJson(json)).toList();
+      _cachedDoctors = list;
+      await _writeToCache(dentalCacheFile, jsonEncode(rawRows));
+      return list;
+    }
+
+    // Offline / resilience cache fallback when server is unreachable
+    final dentalCache = await _readFromCache(dentalCacheFile);
+    if (dentalCache != null) {
+      try {
+        final List<dynamic> dataList = jsonDecode(dentalCache);
+        final list = dataList
+            .whereType<Map>()
+            .map((j) => Hcp.fromJson(Map<String, dynamic>.from(j)))
+            .toList();
+        _cachedDoctors = list;
+        return list;
+      } catch (_) {}
+    }
+
+    if (_cachedDoctors.isNotEmpty) return _cachedDoctors;
+    return [];
+  }
+
   /// Fetch full details of a specific Doctor (HCP) including child tables
   Future<Hcp> fetchDoctorDetail(String name) async {
     // Fast offline lookup directly from primed masterlist cache (preserves all child tables)
@@ -5159,7 +5539,10 @@ class ApiService extends ChangeNotifier {
               d.fullName.toLowerCase() == name.toLowerCase())
           .firstOrNull;
       if (cachedMatch != null) return cachedMatch;
-      final cachedJson = await _readFromCache('doctors_cache.json');
+      final cachedJson = (AppConfig.isDentalApp
+              ? await _readFromCache('dental_doctors_cache.json')
+              : null) ??
+          await _readFromCache('doctors_cache.json');
       if (cachedJson != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cachedJson);

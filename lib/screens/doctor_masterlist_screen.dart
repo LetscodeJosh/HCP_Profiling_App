@@ -2,12 +2,14 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
+import '../app_config.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
 import '../models/lookup_models.dart';
 import '../models/submission.dart';
 import '../services/api_service.dart';
 import '../services/app_logger.dart';
+import '../services/hcp_dental_filter.dart';
 import 'components/app_drawer.dart';
 import 'components/paginated_footer_bar.dart';
 import 'components/user_initials_avatar.dart';
@@ -56,11 +58,18 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
   bool _showFilters = true;
   String _idQuery = '';
   String _nameQuery = '';
+  String? _selectedSpecialtyGroupFilter;
+  String? _selectedSpecialtyFilter;
+  List<Hcp>? _specialtyFilteredDoctors;
+  bool _isFilteringBySpecialty = false;
+  int _specialtyFilterRequestSeq = 0;
   String? _selectedTypeFilter;
   String? _selectedPracticeFilter;
   bool _onlyIsActive = false;
   String _sortBy = 'Name of Doctor';
   bool _isAscending = true;
+
+  List<Hcp> get _activeDoctors => _specialtyFilteredDoctors ?? _allDoctors;
 
   // Indexed pagination state (matching web app preview)
   int _currentPage = 1;
@@ -82,7 +91,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
   void _rebuildDoctorIndex() {
     _doctorSearchIndex.clear();
     final wsRegex = RegExp(r'\s+');
-    for (final doctor in _allDoctors) {
+    for (final doctor in _activeDoctors) {
       final fullLower = doctor.fullName.toLowerCase().trim();
       _doctorSearchIndex[doctor] = _DoctorSearchEntry(
         idLower: (doctor.name ?? '').toLowerCase(),
@@ -134,10 +143,24 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
       final subs = results[6] as List<HcpProfileSubmission>;
 
       if (mounted) {
+        final Map<String, Specialization> uniqueSpecs = {};
+        for (final s in specializations) {
+          final key = s.name.trim().toLowerCase();
+          if (key.isNotEmpty) {
+            uniqueSpecs.putIfAbsent(key, () => s);
+          }
+        }
+        final sortedSpecs = uniqueSpecs.values.toList()
+          ..sort((a, b) => a.specialty.toLowerCase().compareTo(b.specialty.toLowerCase()));
+
         setState(() {
           _allDoctors = doctors;
+          _specialtyFilteredDoctors = null;
+          _isFilteringBySpecialty = false;
           _institutions = institutions.isNotEmpty ? institutions : apiService.actualInstitutions;
-          _specializations = specializations.where((s) => !s.isGroup).toList();
+          // Preserve parent group specializations (is_group = 1) such as Dental Medicine
+          // main specialties so resolution, registration, and specialty filters never drop them.
+          _specializations = sortedSpecs;
           _hcpTypes = types;
           _hcpAccounts = accounts;
           _submissions = subs;
@@ -145,6 +168,10 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
           _applyFilters();
           _isLoading = false;
         });
+
+        if (_selectedSpecialtyFilter != null || _selectedSpecialtyGroupFilter != null) {
+          _applySpecialtyFilterFromServer();
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -158,13 +185,99 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
     }
   }
 
+  List<Specialization> _visibleSpecializationsForFilter() {
+    if (AppConfig.isDentalApp) {
+      return _specializations.where((s) {
+        final grp = s.specialtyGroup.trim().toLowerCase();
+        final id = s.name.trim().toUpperCase();
+        return grp == HcpDentalFilter.dentalMedicineGroup.toLowerCase() ||
+            id == HcpDentalFilter.noSpecialtyId;
+      }).toList();
+    }
+    final activeGroup = _selectedSpecialtyGroupFilter?.trim().toLowerCase();
+    if (activeGroup != null && activeGroup.isNotEmpty) {
+      return _specializations
+          .where((s) => s.specialtyGroup.trim().toLowerCase() == activeGroup)
+          .toList();
+    }
+    return _specializations;
+  }
+
+  Future<void> _applySpecialtyFilterFromServer() async {
+    final reqSeq = ++_specialtyFilterRequestSeq;
+    final specId = _selectedSpecialtyFilter?.trim();
+    final specGroup = _selectedSpecialtyGroupFilter?.trim();
+
+    if ((specId == null || specId.isEmpty) &&
+        (specGroup == null || specGroup.isEmpty)) {
+      if (!mounted) return;
+      setState(() {
+        _specialtyFilteredDoctors = null;
+        _isFilteringBySpecialty = false;
+        _rebuildDoctorIndex();
+      });
+      _applyFilters();
+      return;
+    }
+
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    setState(() {
+      _isFilteringBySpecialty = true;
+    });
+
+    try {
+      List<String> targetSpecIds;
+      bool includeUnprofiledDental = false;
+
+      if (specId != null && specId.isNotEmpty) {
+        targetSpecIds = [specId];
+      } else {
+        targetSpecIds = HcpDentalFilter.extractSpecIdsForGroup(
+          _specializations,
+          specGroup!,
+        );
+        if (targetSpecIds.isEmpty && !apiService.isOffline) {
+          targetSpecIds = await apiService.fetchSpecializationIdsForGroup(
+            specialtyGroup: specGroup,
+          );
+        }
+        includeUnprofiledDental =
+            specGroup.toLowerCase() == HcpDentalFilter.dentalMedicineGroup.toLowerCase();
+      }
+
+      final matched = await apiService.fetchDoctorsBySpecialtyIds(
+        targetSpecIds,
+        includeUnprofiledDental: includeUnprofiledDental,
+      );
+
+      if (!mounted || reqSeq != _specialtyFilterRequestSeq) return;
+      setState(() {
+        _specialtyFilteredDoctors = matched;
+        _isFilteringBySpecialty = false;
+        _rebuildDoctorIndex();
+      });
+      _applyFilters();
+    } catch (e) {
+      AppLogger.w('DoctorMasterlist', 'Specialty filter query failed: $e');
+      if (!mounted || reqSeq != _specialtyFilterRequestSeq) return;
+      setState(() {
+        _isFilteringBySpecialty = false;
+      });
+    }
+  }
+
   void _applyFilters() {
     final apiService = Provider.of<ApiService>(context, listen: false);
     final userProg = (apiService.isAdmin || apiService.isSfe) ? _programFilter : apiService.selectedProgram;
 
     final Set<String> progDocIds = {};
     final Set<String> progDocNames = {};
-    final bool filterByProg = userProg.isNotEmpty && userProg.toLowerCase() != 'all';
+    final bool filterByProg = HcpDentalFilter.shouldApplyProgramFilter(
+      isDentalApp: AppConfig.isDentalApp,
+      isAdminOrSfe: apiService.isAdmin || apiService.isSfe,
+      selectedAdminProgram: _programFilter,
+      userProgram: userProg,
+    );
 
     if (filterByProg) {
       for (final acc in _hcpAccounts) {
@@ -208,7 +321,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
 
     setState(() {
       _currentPage = 1;
-      _filteredDoctors = _allDoctors.where((doctor) {
+      _filteredDoctors = _activeDoctors.where((doctor) {
         final matchesType = _selectedTypeFilter == null || _selectedTypeFilter == 'All' || doctor.hcpType == _selectedTypeFilter;
         if (!matchesType) return false;
         final matchesPractice = _selectedPracticeFilter == null || _selectedPracticeFilter == 'All' || doctor.hcpPractice == _selectedPracticeFilter;
@@ -1462,6 +1575,148 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                     ),
                   ),
                 ],
+
+                // Specialty Group Filter (General App dropdown / Dental App active scope badge)
+                if (AppConfig.isDentalApp) ...[
+                  Container(
+                    height: 36,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E7490).withValues(alpha: 0.25),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFF38BDF8)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.medical_services_outlined, color: Color(0xFF38BDF8), size: 15),
+                        SizedBox(width: 6),
+                        Text(
+                          'Dental Medicine',
+                          style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else ...[
+                  Builder(
+                    builder: (_) {
+                      final groups = HcpDentalFilter.extractAvailableSpecialtyGroups(
+                        _specializations,
+                        ensureDentalMedicine: true,
+                      );
+                      final safeGroup = groups.contains(_selectedSpecialtyGroupFilter)
+                          ? _selectedSpecialtyGroupFilter
+                          : null;
+                      return Container(
+                        height: 36,
+                        constraints: const BoxConstraints(maxWidth: 195),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: safeGroup != null ? const Color(0xFF38BDF8) : const Color(0xFF334155),
+                          ),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const Key('hcp_specialty_group_filter_dropdown'),
+                            value: safeGroup,
+                            isExpanded: true,
+                            dropdownColor: const Color(0xFF1E293B),
+                            hint: const Text('Specialty Group', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                            icon: const Icon(Icons.arrow_drop_down, color: Colors.white70, size: 18),
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            onChanged: (val) {
+                              setState(() {
+                                _selectedSpecialtyGroupFilter = val;
+                                _selectedSpecialtyFilter = null;
+                              });
+                              _applySpecialtyFilterFromServer();
+                            },
+                            items: [
+                              const DropdownMenuItem<String>(
+                                value: null,
+                                child: Text('All Specialty Groups', overflow: TextOverflow.ellipsis),
+                              ),
+                              ...groups.map(
+                                (g) => DropdownMenuItem<String>(
+                                  value: g,
+                                  child: Text(g, overflow: TextOverflow.ellipsis),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+
+                // Specific Specialty Filter Dropdown (server-backed via HCP Specialties child table)
+                Builder(
+                  builder: (_) {
+                    final visibleSpecs = _visibleSpecializationsForFilter();
+                    final validIds = visibleSpecs.map((s) => s.name).toSet();
+                    final safeSpecId = validIds.contains(_selectedSpecialtyFilter)
+                        ? _selectedSpecialtyFilter
+                        : null;
+                    return Container(
+                      height: 36,
+                      constraints: const BoxConstraints(maxWidth: 215),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: safeSpecId != null ? const Color(0xFF38BDF8) : const Color(0xFF334155),
+                        ),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          key: const Key('hcp_specialty_filter_dropdown'),
+                          value: safeSpecId,
+                          isExpanded: true,
+                          dropdownColor: const Color(0xFF1E293B),
+                          hint: const Text('Specialty', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                          icon: _isFilteringBySpecialty
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    valueColor: AlwaysStoppedAnimation<Color>(Color(0xFF38BDF8)),
+                                  ),
+                                )
+                              : const Icon(Icons.arrow_drop_down, color: Colors.white70, size: 18),
+                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                          onChanged: (val) {
+                            setState(() {
+                              _selectedSpecialtyFilter = val;
+                            });
+                            _applySpecialtyFilterFromServer();
+                          },
+                          items: [
+                            const DropdownMenuItem<String>(
+                              value: null,
+                              child: Text('All Specialties', overflow: TextOverflow.ellipsis),
+                            ),
+                            ...visibleSpecs.map(
+                              (s) => DropdownMenuItem<String>(
+                                value: s.name,
+                                child: Text(
+                                  s.specialty.isNotEmpty ? s.specialty : s.name,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
 
                 // Type Filter Dropdown
                 Container(
