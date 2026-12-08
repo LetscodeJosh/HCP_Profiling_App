@@ -1,0 +1,18 @@
+{
+  "version": "v.1.2.1-alpha",
+  "versionName": "1.2.1",
+  "buildNumber": 12,
+  "releaseDate": "2026-12-08",
+  "appVariant": "dental",
+  "environment": "staging",
+  "serverUrl": "https://staging.pmii-marketing.com",
+  "branch": "staging-dental",
+  "promotedFrom": "dev-dental",
+  "tag": "dental-v1.2.1-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted local Betadine URT Dental Privacy Notice and Consent Form (Step 1) from dev-dental to staging-dental targeting https://staging.pmii-marketing.com",
+    "Active exclusively in the HCP Nexus Dental App (AppVariant.dental): Sections 1-5 + DPO contact, interactive Yes/No consent, mutually exclusive Optional Promotional Communications checkboxes, and dentist signatory fields",
+    "General HCP (staging-general / prod-general) and Production (prod-dental) remain completely untouched"
+  ]
+}

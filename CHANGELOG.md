@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.1-alpha] - 2026-12-08
+### Dental App Dev Release (`versionName: 1.2.1`, `versionCode: 12`, `dev-dental`) — Local Dental Privacy Notice & Consent Form (Step 1)
+- **HCP Nexus Dental Exclusive Step 1 Consent Form (`DentalPrivacyConsentContent`, `DentalConsentData`, `HcpWizardScreen`, `SubmissionHistoryScreen`)**:
+  - Embedded the official local **Healthcare Professional Privacy Notice and Consent — Betadine URT Dental HCP Profiling and Engagement Program** (iNova Pharma Philippines Inc. & Pharmline Medforce, Inc., Sections 1–5 + DPO contact block) exclusively for the Dental App variant (`AppConfig.isDentalApp`).
+  - Added interactive **Yes / No** consent selection, mutually exclusive **Optional Promotional Communications** channel checkboxes (`In-person communication through authorised representatives`, `Email`, `Telephone/mobile`, `SMS or other electronic messaging`, or `I do not wish to receive promotional communications`), and signatory inputs (`HCP Name`, `PRC Number`, `Specialty`, `Clinic/Practice`, `Date`) alongside Signature & Photo capture and silent geotagging.
+  - Persisted structured `dental_consent` metadata non-destructively inside `changes_json` and `change_summary_html` with full resubmission hydration and Submission History Step 1 rendering.
+- **App Variant & `dev-dental` Branch Support (`AppConfig`, `ci_cd.yml`)**:
+  - Added `AppVariant` (`general` vs `dental`) + `--dart-define=APP_VARIANT` override in `AppConfig` defaulting to `AppVariant.dental` on `dev-dental` (`Environment.development` -> `https://dev.pmii-marketing.com`), leaving General HCP (`AppVariant.general`) 100% untouched.
+  - Added `dev-dental` branch triggers & server-target guard in `.github/workflows/ci_cd.yml`.
+
+---
+
 ## [v.1.1.3-alpha] - 2026-12-08
 ### Dental Track Multi-App Git Flow Pre-Release (`versionName: 1.1.3`, `versionCode: 10`) — Release Metadata & Staging Pipeline Simulation
 - **Multi-App Git Flow Simulation (`feature/dental-v1.1.3-alpha-meta` -> `dev` -> `release/dental/1.1.3-alpha` -> `staging-dental`)**:
