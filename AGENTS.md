@@ -182,5 +182,16 @@
    * Never let a `dev` -> `staging-*` merge overwrite `Environment.staging`, and never let a `staging-*` -> `prod-*` merge overwrite `Environment.production`. Builds may also specify `--dart-define=APP_ENV=dev|staging|prod` via `AppConfig`.
    * Never tamper with or disable active working functionality during any branch merge, flavor setup, or promotion. Every promotion must pass `flutter analyze --no-fatal-infos` (0 errors, 0 warnings) and `flutter test --no-pub` (100% passing).
 
+## 🔒 Strict Production Environment Guard (`https://hris.pmii-marketing.com`) — Explicit Request Only
+1. **Production Is Strictly Read-Only by Default**:
+   * `https://hris.pmii-marketing.com` is the live **Production** ERPNext/HRIS environment serving thousands of active users and ongoing business operations.
+   * Automated agents must **NEVER** execute any write, edit, schema change, DocType/Client Script/Server Script update, data import/deletion, or background mutation on Production unless the user **explicitly requests that exact change in their prompt**.
+   * Even if an agent session remains open/active, it must **never** perform unprompted or speculative actions on Production.
+2. **Mandatory Pre-Change Impact Audit on Production**:
+   * Before executing any user-approved Production change, always run a read-only (`GET`) dependency and impact audit first (`linked_with`, record counts, active scripts/workflows) to guarantee **zero disruption and zero downtime** to existing HRIS and business functionality.
+   * Never tamper with unrelated live DocTypes, legacy `Address-*` tables, HRIS/Payroll/Employee modules, or working production workflows.
+3. **Environment Isolation (Dev & Staging First)**:
+   * All development, experimentation, validation, and testing must take place in **Dev (`https://dev.pmii-marketing.com`)** and **Staging (`https://staging.pmii-marketing.com`)** first, and only move to Production after explicit user approval.
+
 
 

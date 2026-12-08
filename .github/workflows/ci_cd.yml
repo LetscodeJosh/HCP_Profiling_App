@@ -2,11 +2,50 @@ name: HCP Profiling & Territory Reconfiguration CI/CD
 
 on:
   push:
-    branches: [ main, master, dev, staging, sub_initial, sub_final ]
-    tags: [ 'v*', 'V*' ]
+    branches:
+      - main
+      - master
+      - dev
+      - 'release/**'
+      - staging
+      - staging-general
+      - staging-dental
+      - prod
+      - prod-general
+      - prod-dental
+      - sub_initial
+      - sub_final
+    tags:
+      - 'v*'
+      - 'V*'
+      - 'general-v*'
+      - 'dental-v*'
   pull_request:
-    branches: [ main, master, dev, staging, sub_initial, sub_final ]
+    branches:
+      - main
+      - master
+      - dev
+      - 'release/**'
+      - staging
+      - staging-general
+      - staging-dental
+      - prod
+      - prod-general
+      - prod-dental
+      - sub_initial
+      - sub_final
   workflow_dispatch:
+    inputs:
+      app_env:
+        description: 'Optional APP_ENV override (blank uses branch/tag default)'
+        required: false
+        default: ''
+        type: choice
+        options:
+          - ''
+          - dev
+          - staging
+          - prod
 
 permissions:
   contents: write
@@ -47,6 +86,24 @@ jobs:
 
       - name: Install Flutter Dependencies
         run: flutter pub get
+
+      - name: Verify Branch Server Environment Target
+        if: github.event_name == 'push' && github.ref_type == 'branch'
+        shell: bash
+        run: |
+          BRANCH="${GITHUB_REF_NAME}"
+          case "$BRANCH" in
+            dev)
+              grep -q "defaultEnvironment = Environment.development" lib/app_config.dart || { echo "::error::Branch '$BRANCH' must set defaultEnvironment = Environment.development"; exit 1; }
+              ;;
+            staging|staging-general|staging-dental)
+              grep -q "defaultEnvironment = Environment.staging" lib/app_config.dart || { echo "::error::Branch '$BRANCH' must set defaultEnvironment = Environment.staging"; exit 1; }
+              ;;
+            prod|prod-general|prod-dental)
+              grep -q "defaultEnvironment = Environment.production" lib/app_config.dart || { echo "::error::Branch '$BRANCH' must set defaultEnvironment = Environment.production"; exit 1; }
+              ;;
+          esac
+          echo "Verified AppConfig.defaultEnvironment invariant for branch '$BRANCH'."
 
       - name: Verify Flutter Code Cleanliness
         run: flutter analyze --no-fatal-infos
@@ -132,7 +189,30 @@ jobs:
           fi
 
       - name: Build Release APK
-        run: flutter build apk --release --android-skip-build-dependency-validation
+        shell: bash
+        run: |
+          TARGET_ENV="${{ inputs.app_env }}"
+          if [ -z "$TARGET_ENV" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              case "${GITHUB_REF_NAME}" in
+                *-alpha*|*-beta*) TARGET_ENV="staging" ;;
+                *) TARGET_ENV="prod" ;;
+              esac
+            else
+              case "${GITHUB_REF_NAME}" in
+                prod|prod-general|prod-dental) TARGET_ENV="prod" ;;
+                staging|staging-general|staging-dental|release/*) TARGET_ENV="staging" ;;
+                dev) TARGET_ENV="dev" ;;
+                *) TARGET_ENV="" ;;
+              esac
+            fi
+          fi
+          echo "Building Android Release APK (ref=${GITHUB_REF_NAME}, APP_ENV=${TARGET_ENV:-branch-default})"
+          if [ -n "$TARGET_ENV" ]; then
+            flutter build apk --release --dart-define=APP_ENV="$TARGET_ENV" --android-skip-build-dependency-validation
+          else
+            flutter build apk --release --android-skip-build-dependency-validation
+          fi
 
       - name: Archive Production APK
         uses: actions/upload-artifact@v4
@@ -198,3 +278,4 @@ jobs:
         with:
           files: release_assets/*
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-alpha') || contains(github.ref_name, '-beta') }}
