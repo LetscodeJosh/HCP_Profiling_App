@@ -1,0 +1,16 @@
+{
+  "version": "v.1.3.0-alpha",
+  "versionName": "1.3.0",
+  "buildNumber": 20,
+  "releaseDate": "2026-12-09",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.3.0-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Merged feature/dental-institution-filter (Institution Type == Dental Clinic + Institution Directory type dropdown)",
+    "Merged feature/dental-specialization-filter (Specialty Group == Dental Medicine)",
+    "Merged feature/dental-hcp-filter (dynamic 2-step Dental Medicine child-table HCP filter + Masterlist Specialty filters)"
+  ]
+}

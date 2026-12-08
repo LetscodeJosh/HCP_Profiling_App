@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.6] - 2026-12-09
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 21`, `staging-dental`) — Merged All 3 Modular Dental Filtering Features from `dev` (`v.1.3.0-alpha`)
+- **What's New (Summary)**: Upgraded the **HCP Nexus Dental App** with all three clean, modular filtering updates—Dental Clinic institutions, Dental Medicine specializations, and dynamic Dental Medicine HCP Masterlist filtering—while keeping all streamlined Step 1 consent, Step 2 PRC Number, and HCP Account updates from `v.1.2.0-beta.3` 100% intact.
+- **Merged `dev` (`v.1.3.0-alpha` / `v1.3.0-alpha.1`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - **Institutions (`feature/dental-institution-filter`)**: Filters strictly by `Institution Type == Dental Clinic` (`dental_institutions_cache.json`) and adds an Institution Type dropdown in `InstitutionDirectoryScreen`.
+  - **Specializations (`feature/dental-specialization-filter`)**: Filters strictly by `Specialty Group == Dental Medicine` (`dental_specializations_cache.json`).
+  - **HCP Masterlist (`feature/dental-hcp-filter`)**: Dynamically resolves `Dental Medicine` specialization IDs and queries `HCP` via `HCP Specialties` child-table filter + newly imported unprofiled Dental HCP union (`SPEC-00115` + `NO REGION`), preserves parent `is_group = 1` Dental Medicine specialties, adds Specialty drill-down filtering, and ensures Dental MedReps can see newly imported dentists even before their first `HCP Account` is created.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.6` on `staging-dental` (`binariesDeferred: true`, no `.aab`/`.apk` generated per request).
+
+---
+
 ## [v.1.2.0-beta.5] - 2026-12-09
 ### Dental Staging Beta Clean Rollback (`versionName: 1.2.0`, `versionCode: 19`, `staging-dental`) — Safely Reverted `feature/shared-dental-data-filter` (`7398c9c`)
 - **What's New (Summary)**: Safely rolled back the Dental data filtering update (`v.1.2.0-beta.4`) on `staging-dental` back to the verified `v.1.2.0-beta.3` baseline while keeping the streamlined Dental Privacy Consent form, Step 2 PRC Number beside doctor names, optional Middle Name, and PRC Number display in HCP Account 100% intact.

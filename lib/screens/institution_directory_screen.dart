@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../app_config.dart';
 import '../models/lookup_models.dart';
 import '../services/api_service.dart';
+import '../services/institution_filter.dart';
 import 'components/app_drawer.dart';
 import 'components/paginated_footer_bar.dart';
 
@@ -11,6 +13,7 @@ class _InstitutionSearchEntry {
   final String idLower;
   final String displayNameLower;
   final String statusLower;
+  final String institutionTypeLower;
   final String regionLower;
   final String provinceLower;
   final String cityLower;
@@ -22,6 +25,7 @@ class _InstitutionSearchEntry {
     required this.idLower,
     required this.displayNameLower,
     required this.statusLower,
+    required this.institutionTypeLower,
     required this.regionLower,
     required this.provinceLower,
     required this.cityLower,
@@ -51,6 +55,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
   final TextEditingController _provinceCtrl = TextEditingController();
   final TextEditingController _cityCtrl = TextEditingController();
   String _statusFilter = 'All';
+  late String _institutionTypeFilter;
 
   // Indexed search cache + pagination state
   int _currentPage = 1;
@@ -67,6 +72,8 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
   @override
   void initState() {
     super.initState();
+    _institutionTypeFilter =
+        AppConfig.isDentalApp ? InstitutionFilter.dentalClinicType : 'All';
     _loadData();
   }
 
@@ -109,14 +116,18 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
       _provinceCtrl.clear();
       _cityCtrl.clear();
       _statusFilter = 'All';
+      _institutionTypeFilter =
+          AppConfig.isDentalApp ? InstitutionFilter.dentalClinicType : 'All';
       _currentPage = 1;
     });
   }
 
   bool get _hasActiveFilters {
+    final bool typeFilterActive = !AppConfig.isDentalApp && _institutionTypeFilter != 'All';
     return _idCtrl.text.trim().isNotEmpty ||
         _nameCtrl.text.trim().isNotEmpty ||
         _statusFilter != 'All' ||
+        typeFilterActive ||
         _regionCtrl.text.trim().isNotEmpty ||
         _provinceCtrl.text.trim().isNotEmpty ||
         _cityCtrl.text.trim().isNotEmpty;
@@ -140,6 +151,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
         idLower: inst.name.toLowerCase(),
         displayNameLower: displayName.toLowerCase(),
         statusLower: inst.status.toLowerCase(),
+        institutionTypeLower: (inst.institutionType ?? '').trim().toLowerCase(),
         regionLower: (inst.regionName ?? inst.rawRegionName ?? '').toLowerCase(),
         provinceLower:
             (inst.provinceName ?? inst.rawProvinceName ?? '').toLowerCase(),
@@ -166,9 +178,12 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
     final provQ = _provinceCtrl.text.trim().toLowerCase();
     final cityQ = _cityCtrl.text.trim().toLowerCase();
     final statusLower = _statusFilter.toLowerCase();
+    final effectiveTypeFilter =
+        AppConfig.isDentalApp ? InstitutionFilter.dentalClinicType : _institutionTypeFilter;
+    final typeLower = effectiveTypeFilter.trim().toLowerCase();
 
     final filterSortKey =
-        '$idQ|$nameQ|$statusLower|$regionQ|$provQ|$cityQ|$_sortBy|$_isAscending|$_indexVersion';
+        '$idQ|$nameQ|$statusLower|$typeLower|$regionQ|$provQ|$cityQ|$_sortBy|$_isAscending|$_indexVersion';
     if (_lastFilterSortKey == filterSortKey) {
       return _cachedFilteredSorted;
     }
@@ -176,6 +191,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
     final matchedEntries = <_InstitutionSearchEntry>[];
     for (final entry in _indexedEntries) {
       if (_statusFilter != 'All' && entry.statusLower != statusLower) continue;
+      if (typeLower.isNotEmpty && typeLower != 'all' && entry.institutionTypeLower != typeLower) continue;
       if (idQ.isNotEmpty && !entry.idLower.contains(idQ)) continue;
       if (nameQ.isNotEmpty && !entry.displayNameLower.contains(nameQ)) continue;
       if (regionQ.isNotEmpty && !entry.regionLower.contains(regionQ)) continue;
@@ -226,9 +242,10 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
   Widget build(BuildContext context) {
     final apiService = Provider.of<ApiService>(context);
     // Display all masterlist institutions from ERPNext (including Draft facilities)
-    final allInstitutions = apiService.cachedInstitutions.isNotEmpty
+    final rawInstitutions = apiService.cachedInstitutions.isNotEmpty
         ? apiService.cachedInstitutions
         : apiService.actualInstitutions;
+    final allInstitutions = InstitutionFilter.applyVariantScope(rawInstitutions);
     final filteredList = _getFilteredAndSorted(allInstitutions);
     final totalCount = allInstitutions.length;
     final totalFiltered = filteredList.length;
@@ -495,6 +512,65 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
                         },
                       ),
                     ),
+                  ),
+                  const SizedBox(width: 8),
+                  Builder(
+                    builder: (_) {
+                      final bool isDental = AppConfig.isDentalApp;
+                      final List<String> typeItems = isDental
+                          ? const [InstitutionFilter.dentalClinicType]
+                          : <String>[
+                              'All',
+                              'Hospital',
+                              'Clinic',
+                              InstitutionFilter.dentalClinicType,
+                              ...apiService.cachedInstitutions
+                                  .map((i) => (i.institutionType ?? '').trim())
+                                  .where((t) => t.isNotEmpty),
+                            ].toSet().toList();
+                      final String selectedType = isDental
+                          ? InstitutionFilter.dentalClinicType
+                          : (typeItems.contains(_institutionTypeFilter)
+                              ? _institutionTypeFilter
+                              : 'All');
+                      return Container(
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: selectedType == InstitutionFilter.dentalClinicType
+                                ? const Color(0xFF38BDF8)
+                                : const Color(0xFF334155),
+                          ),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const Key('institution_type_filter_dropdown'),
+                            value: selectedType,
+                            dropdownColor: const Color(0xFF0F172A),
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            items: typeItems
+                                .map((t) => DropdownMenuItem<String>(
+                                      value: t,
+                                      child: Text(t == 'All' ? 'Type: All' : 'Type: $t'),
+                                    ))
+                                .toList(),
+                            onChanged: isDental
+                                ? null
+                                : (val) {
+                                    if (val != null) {
+                                      setState(() {
+                                        _institutionTypeFilter = val;
+                                        _currentPage = 1;
+                                      });
+                                    }
+                                  },
+                          ),
+                        ),
+                      );
+                    },
                   ),
                   const SizedBox(width: 8),
                   SizedBox(
