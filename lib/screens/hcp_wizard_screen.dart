@@ -6,6 +6,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
+import '../app_config.dart';
+import '../constants/dental_privacy_consent.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
 import '../models/submission.dart';
@@ -43,6 +45,15 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
   // Step 1: Consent State
   bool _consentGiven = false;
+  // Dental App Exclusive Step 1 Consent State (Betadine URT Dental HCP Profiling & Engagement Program)
+  bool? _dentalConsentChoice;
+  final Set<String> _dentalPromoChannels = {};
+  bool _dentalOptOutPromo = false;
+  late TextEditingController _dentalHcpNameController;
+  late TextEditingController _dentalPrcNumberController;
+  late TextEditingController _dentalSpecialtyController;
+  late TextEditingController _dentalClinicPracticeController;
+  late String _dentalConsentDate;
   final ValueNotifier<List<Offset>> _signaturePoints = ValueNotifier<List<Offset>>([]);
   XFile? _consentPhotoFile;
   Uint8List? _consentPhotoBytes;
@@ -197,7 +208,65 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       }
     }
 
+    _initDentalConsentControllers();
     _loadLookups();
+  }
+
+  static String _formatConsentDate(DateTime dt) {
+    const months = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+    return '${months[dt.month - 1]} ${dt.day}, ${dt.year}';
+  }
+
+  void _initDentalConsentControllers() {
+    final existingDental =
+        DentalConsentData.tryParseFromChangesJson(widget.existingSubmission?.changesJson);
+    final initialName = (existingDental?.hcpName.isNotEmpty ?? false)
+        ? existingDental!.hcpName
+        : _hcpFullNameController.text.trim();
+    final initialSpec = (existingDental?.specialty.isNotEmpty ?? false)
+        ? existingDental!.specialty
+        : (_selectedSpecialties.isNotEmpty
+            ? (_selectedSpecialties.first.specialtyName ??
+                _selectedSpecialties.first.hcpSpecialty ??
+                '')
+            : '');
+    final initialClinic = (existingDental?.clinicPractice.isNotEmpty ?? false)
+        ? existingDental!.clinicPractice
+        : (_selectedWorkplaces.isNotEmpty
+            ? (_selectedWorkplaces.first.workplaceName ??
+                _selectedWorkplaces.first.hcpWorkplace)
+            : '');
+
+    _dentalHcpNameController = TextEditingController(text: initialName);
+    _dentalPrcNumberController = TextEditingController(text: existingDental?.prcNumber ?? '');
+    _dentalSpecialtyController = TextEditingController(text: initialSpec);
+    _dentalClinicPracticeController = TextEditingController(text: initialClinic);
+    _dentalConsentDate = (existingDental?.consentDate.isNotEmpty ?? false)
+        ? existingDental!.consentDate
+        : _formatConsentDate(DateTime.now());
+
+    if (existingDental != null) {
+      _dentalConsentChoice = existingDental.consentGiven;
+      _dentalOptOutPromo = existingDental.optOutPromotional;
+      _dentalPromoChannels
+        ..clear()
+        ..addAll(existingDental.promotionalChannels);
+    } else if (widget.isResubmission && _consentGiven) {
+      _dentalConsentChoice = true;
+    }
   }
 
   void _triggerSilentGeotagCapture() {
@@ -232,6 +301,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   void dispose() {
     _geotagGeneration++;
     _doctorSearchDebounce?.cancel();
+    _dentalHcpNameController.dispose();
+    _dentalPrcNumberController.dispose();
+    _dentalSpecialtyController.dispose();
+    _dentalClinicPracticeController.dispose();
     super.dispose();
   }
 
@@ -1440,6 +1513,40 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       } catch (_) {}
     }
 
+    final DentalConsentData? dentalConsentPayload = AppConfig.isDentalApp
+        ? DentalConsentData(
+            consentGiven: _consentGiven,
+            promotionalChannels: _dentalOptOutPromo
+                ? const []
+                : DentalPrivacyConsentContent.promotionalChannels
+                    .where(_dentalPromoChannels.contains)
+                    .toList(),
+            optOutPromotional: _dentalOptOutPromo,
+            hcpName: _dentalHcpNameController.text.trim().isNotEmpty
+                ? _dentalHcpNameController.text.trim()
+                : fullDoctorName,
+            prcNumber: _dentalPrcNumberController.text.trim(),
+            specialty: _dentalSpecialtyController.text.trim().isNotEmpty
+                ? _dentalSpecialtyController.text.trim()
+                : (_selectedSpecialties.isNotEmpty
+                    ? LocationResolver.resolveSpecialtyName(
+                        _selectedSpecialties.first.hcpSpecialty,
+                        _specializations,
+                      )
+                    : ''),
+            clinicPractice: _dentalClinicPracticeController.text.trim().isNotEmpty
+                ? _dentalClinicPracticeController.text.trim()
+                : (_selectedWorkplaces.isNotEmpty
+                    ? LocationResolver.resolveInstitutionName(
+                        _selectedWorkplaces.first.workplaceName ??
+                            _selectedWorkplaces.first.hcpWorkplace,
+                        _institutions,
+                      )
+                    : ''),
+            consentDate: _dentalConsentDate,
+          )
+        : null;
+
     final structuredChanges = {
       'submission': '',
       'hcp': effectiveHcpId,
@@ -1448,6 +1555,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       'generated_by': apiService.loggedInEmail ?? 'jptan@profinsights.biz',
       'version': 1,
       if (effectiveGeotag != null) 'geotag': effectiveGeotag.toJson(),
+      if (dentalConsentPayload != null) 'dental_consent': dentalConsentPayload.toJson(),
       'changes': isNewDoctor
           ? <String, dynamic>{}
           : {
@@ -1565,6 +1673,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         }
         sb.write('</div>');
       }
+    }
+    if (dentalConsentPayload != null) {
+      sb.write(dentalConsentPayload.toErpNextHtmlBlock());
     }
     if (effectiveGeotag != null) {
       sb.write(effectiveGeotag.toErpNextHtmlBlock());
@@ -3441,7 +3552,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 } else {
                   String reason;
                   if (idx >= 1 && !_isStep1Accomplished()) {
-                    reason = 'Step 1 is incomplete. Please check the consent box and provide doctor signature or photo.';
+                    reason = AppConfig.isDentalApp
+                        ? 'Step 1 is incomplete. Please select "Yes" to consent and provide doctor signature or photo.'
+                        : 'Step 1 is incomplete. Please check the consent box and provide doctor signature or photo.';
                   } else if (idx >= 2 && !_isStep2Accomplished()) {
                     reason = 'Step 2 is incomplete. Please complete all mandatory doctor information first.';
                   } else {
@@ -3558,6 +3671,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
   // --- STEP 1: PRIVACY NOTICE AND CONSENT ---
   Widget _buildStep1Consent() {
+    if (AppConfig.isDentalApp) {
+      return _buildDentalStep1Consent();
+    }
+
     final company = _getConsentCompanyDetails();
     final fullName = company['fullName']!;
     final shortName = company['shortName']!;
@@ -3655,293 +3772,833 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               style: const TextStyle(color: Color(0xFF64748B), fontSize: 12, height: 1.4),
             ),
             const SizedBox(height: 20),
+            _buildSignatureAndPhotoCapture(),
+          ],
+          const SizedBox(height: 24),
+          _buildDoctorDeclinedCard(),
+        ],
+      ),
+    );
+  }
 
-            const Text('Affix signature and/or take a group photo', style: TextStyle(color: Color(0xFF0F172A), fontSize: 14, fontWeight: FontWeight.bold)),
-            const SizedBox(height: 10),
-            Builder(
-              builder: (context) {
-                final isMobile = MediaQuery.of(context).size.width < 700;
-                final sigBox = Column(
+  /// Dental-Exclusive Step 1 Consent Form
+  /// (Betadine URT Dental HCP Profiling and Engagement Program — iNova / Pharmline Medforce, Inc.)
+  Widget _buildDentalStep1Consent() {
+    Widget buildBullet(String text) {
+      return Padding(
+        padding: const EdgeInsets.only(left: 8, bottom: 5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('•  ', style: TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold, height: 1.45)),
+            Expanded(
+              child: Text(text, style: const TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.45)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    Widget buildNumbered(int num, String text) {
+      return Padding(
+        padding: const EdgeInsets.only(left: 8, bottom: 5),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 22,
+              child: Text('$num.', style: const TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.w600, height: 1.45)),
+            ),
+            Expanded(
+              child: Text(text, style: const TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.45)),
+            ),
+          ],
+        ),
+      );
+    }
+
+    InputDecoration dentalFieldDecoration(String label, String hint) {
+      return InputDecoration(
+        labelText: label,
+        hintText: hint,
+        labelStyle: const TextStyle(color: Color(0xFF475569), fontSize: 12.5, fontWeight: FontWeight.w600),
+        hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+        filled: true,
+        fillColor: const Color(0xFFF8FAFC),
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(8),
+          borderSide: const BorderSide(color: Color(0xFF0066FF), width: 1.5),
+        ),
+      );
+    }
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: const Color(0xFFE0F2FE),
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: const Color(0xFFBAE6FD)),
+            ),
+            child: const Text(
+              'HCP NEXUS DENTAL APP • LOCAL CONSENT FORM',
+              style: TextStyle(color: Color(0xFF0369A1), fontSize: 10.5, fontWeight: FontWeight.bold, letterSpacing: 0.4),
+            ),
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            DentalPrivacyConsentContent.title,
+            style: TextStyle(color: Color(0xFF0F172A), fontSize: 16, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            DentalPrivacyConsentContent.programSubtitle,
+            style: TextStyle(color: Color(0xFF0B192C), fontSize: 13.5, fontWeight: FontWeight.w700),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'Please read the Privacy Notice carefully, indicate consent below, and affix signature or capture a photo as proof of consent.',
+            style: TextStyle(color: Color(0xFF64748B), fontSize: 12.5),
+          ),
+          const SizedBox(height: 14),
+
+          // Full Privacy Notice Document Card (Pages 1 & 2 verbatim)
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE2E8F0)),
+              boxShadow: const [
+                BoxShadow(color: Color(0x08000000), blurRadius: 6, offset: Offset(0, 2)),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Section 1
+                const Text(
+                  DentalPrivacyConsentContent.section1Heading,
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                for (final p in DentalPrivacyConsentContent.section1Paragraphs) ...[
+                  Text(p, style: const TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5)),
+                  const SizedBox(height: 8),
+                ],
+
+                // Section 2
+                const SizedBox(height: 4),
+                const Text(
+                  DentalPrivacyConsentContent.section2Heading,
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  DentalPrivacyConsentContent.section2Intro,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                for (final b in DentalPrivacyConsentContent.section2Bullets) buildBullet(b),
+                const SizedBox(height: 6),
+                const Text(
+                  DentalPrivacyConsentContent.section2Closing,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 12),
+
+                // Section 3
+                const Text(
+                  DentalPrivacyConsentContent.section3Heading,
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  DentalPrivacyConsentContent.section3Intro,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                for (int i = 0; i < DentalPrivacyConsentContent.section3NumberedItems.length; i++)
+                  buildNumbered(i + 1, DentalPrivacyConsentContent.section3NumberedItems[i]),
+                const SizedBox(height: 6),
+                const Text(
+                  DentalPrivacyConsentContent.section3Closing,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 12),
+
+                // Section 4
+                const Text(
+                  DentalPrivacyConsentContent.section4Heading,
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                for (final p in DentalPrivacyConsentContent.section4Paragraphs) ...[
+                  Text(p, style: const TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5)),
+                  const SizedBox(height: 8),
+                ],
+
+                // Section 5
+                const SizedBox(height: 4),
+                const Text(
+                  DentalPrivacyConsentContent.section5Heading,
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  DentalPrivacyConsentContent.section5Intro,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                for (final b in DentalPrivacyConsentContent.section5Bullets) buildBullet(b),
+                const SizedBox(height: 6),
+                const Text(
+                  DentalPrivacyConsentContent.section5WithdrawalNote,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  DentalPrivacyConsentContent.dpoIntro,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                  ),
+                  child: const Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        DentalPrivacyConsentContent.dpoCompany,
+                        style: TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        DentalPrivacyConsentContent.dpoTitle,
+                        style: TextStyle(color: Color(0xFF334155), fontSize: 12),
+                      ),
+                      SizedBox(height: 2),
+                      Text(
+                        DentalPrivacyConsentContent.dpoEmailLine,
+                        style: TextStyle(color: Color(0xFF334155), fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+
+          // CONSENT Confirmation & Yes / No Choice Card (Page 2)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: _dentalConsentChoice == true
+                    ? const Color(0xFF0066FF)
+                    : (_dentalConsentChoice == false ? const Color(0xFFDC2626) : const Color(0xFFCBD5E1)),
+                width: _dentalConsentChoice != null ? 1.5 : 1,
+              ),
+              boxShadow: const [
+                BoxShadow(color: Color(0x08000000), blurRadius: 6, offset: Offset(0, 2)),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  DentalPrivacyConsentContent.consentHeading,
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 14.5, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  DentalPrivacyConsentContent.consentConfirmIntro,
+                  style: TextStyle(color: Color(0xFF334155), fontSize: 12.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                for (final b in DentalPrivacyConsentContent.consentConfirmBullets) buildBullet(b),
+                const Divider(height: 22, color: Color(0xFFE2E8F0)),
+                const Text(
+                  '${DentalPrivacyConsentContent.consentQuestion} *',
+                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      _dentalConsentChoice = true;
+                      _consentGiven = true;
+                    });
+                    _triggerSilentGeotagCapture();
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        key: const Key('dental_consent_yes_checkbox'),
+                        value: _dentalConsentChoice == true,
+                        activeColor: const Color(0xFF0066FF),
+                        checkColor: Colors.white,
+                        onChanged: (val) {
+                          final selectedYes = val ?? false;
+                          setState(() {
+                            _dentalConsentChoice = selectedYes ? true : null;
+                            _consentGiven = selectedYes;
+                          });
+                          if (selectedYes) {
+                            _triggerSilentGeotagCapture();
+                          } else {
+                            _geotagGeneration++;
+                            _capturedGeotag = null;
+                            _pendingGeotagFuture = null;
+                          }
+                        },
+                      ),
+                      const Text(
+                        'Yes',
+                        style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+                InkWell(
+                  onTap: () {
+                    setState(() {
+                      _dentalConsentChoice = false;
+                      _consentGiven = false;
+                      _geotagGeneration++;
+                      _capturedGeotag = null;
+                      _pendingGeotagFuture = null;
+                    });
+                  },
+                  borderRadius: BorderRadius.circular(8),
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        key: const Key('dental_consent_no_checkbox'),
+                        value: _dentalConsentChoice == false,
+                        activeColor: const Color(0xFFDC2626),
+                        checkColor: Colors.white,
+                        onChanged: (val) {
+                          final selectedNo = val ?? false;
+                          setState(() {
+                            _dentalConsentChoice = selectedNo ? false : null;
+                            _consentGiven = false;
+                            _geotagGeneration++;
+                            _capturedGeotag = null;
+                            _pendingGeotagFuture = null;
+                          });
+                        },
+                      ),
+                      const Text(
+                        'No',
+                        style: TextStyle(color: Color(0xFF0F172A), fontSize: 13.5, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                ),
+                if (_dentalConsentChoice == false) ...[
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFEF2F2),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFFCA5A5)),
+                    ),
+                    child: const Text(
+                      'Consent is required to continue profiling. Please use "Doctor Declines — Exit Profiling" below to exit safely without saving.',
+                      style: TextStyle(color: Color(0xFF991B1B), fontSize: 12, height: 1.4),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+
+          // PAGE 3 SECTIONS: Shown ONLY when "Yes" is selected!
+          if (_consentGiven) ...[
+            const SizedBox(height: 16),
+
+            // Optional Promotional Communications Card
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x08000000), blurRadius: 6, offset: Offset(0, 2)),
+                ],
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Signature', style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600)),
-                        ValueListenableBuilder<List<Offset>>(
-                          valueListenable: _signaturePoints,
-                          builder: (context, points, _) {
-                            if (points.isEmpty) return const SizedBox.shrink();
-                            return InkWell(
-                              onTap: () => setState(() => _signaturePoints.value = []),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                child: Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
-                              ),
-                            );
-                          },
-                        ),
-                      ],
+                    const Text(
+                      DentalPrivacyConsentContent.promoHeading,
+                      style: TextStyle(color: Color(0xFF0F172A), fontSize: 14, fontWeight: FontWeight.bold),
                     ),
                     const SizedBox(height: 6),
-                    Container(
-                      height: isMobile ? 180 : 150,
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x04000000), blurRadius: 4, offset: Offset(0, 1)),
-                        ],
-                      ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: SignatureCanvas(pointsNotifier: _signaturePoints),
-                      ),
+                    const Text(
+                      DentalPrivacyConsentContent.promoIntro,
+                      style: TextStyle(color: Color(0xFF475569), fontSize: 12.5, height: 1.45),
                     ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        const Text('Sign inside the box', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
-                        InkWell(
-                          onTap: () => setState(() => _signaturePoints.value = []),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: const [
-                              Icon(Icons.clear_rounded, size: 14, color: Color(0xFFDC2626)),
-                              SizedBox(width: 2),
-                              Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
-                            ],
-                          ),
+                    const SizedBox(height: 10),
+                    for (final channel in DentalPrivacyConsentContent.promotionalChannels)
+                      CheckboxListTile(
+                        key: Key('dental_promo_${channel.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_')}'),
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        controlAffinity: ListTileControlAffinity.leading,
+                        activeColor: const Color(0xFF0066FF),
+                        checkColor: Colors.white,
+                        title: Text(
+                          channel,
+                          style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
                         ),
-                      ],
+                        value: _dentalPromoChannels.contains(channel),
+                        onChanged: (val) {
+                          setState(() {
+                            if (val == true) {
+                              _dentalOptOutPromo = false;
+                              _dentalPromoChannels.add(channel);
+                            } else {
+                              _dentalPromoChannels.remove(channel);
+                            }
+                          });
+                        },
+                      ),
+                    const Divider(height: 14, color: Color(0xFFE2E8F0)),
+                    CheckboxListTile(
+                      key: const Key('dental_promo_opt_out'),
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      activeColor: const Color(0xFF475569),
+                      checkColor: Colors.white,
+                      title: const Text(
+                        DentalPrivacyConsentContent.channelOptOut,
+                        style: TextStyle(color: Color(0xFF334155), fontSize: 13, fontWeight: FontWeight.w600),
+                      ),
+                      value: _dentalOptOutPromo,
+                      onChanged: (val) {
+                        setState(() {
+                          _dentalOptOutPromo = val ?? false;
+                          if (_dentalOptOutPromo) {
+                            _dentalPromoChannels.clear();
+                          }
+                        });
+                      },
                     ),
                   ],
-                );
+                ),
+              ),
+            ),
+            const SizedBox(height: 16),
 
-                final photoBox = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            // Signatory Details Card (Page 3 fields: HCP Name, PRC Number, Specialty, Clinic/Practice, Date)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(16),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+                boxShadow: const [
+                  BoxShadow(color: Color(0x08000000), blurRadius: 6, offset: Offset(0, 2)),
+                ],
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Dentist / Consent Details',
+                    style: TextStyle(color: Color(0xFF0F172A), fontSize: 14, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    key: const Key('dental_consent_hcp_name'),
+                    controller: _dentalHcpNameController,
+                    style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                    decoration: dentalFieldDecoration('HCP Name', 'Full name of dentist'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('dental_consent_prc_number'),
+                    controller: _dentalPrcNumberController,
+                    style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                    decoration: dentalFieldDecoration('PRC Number', 'PRC registration number'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('dental_consent_specialty'),
+                    controller: _dentalSpecialtyController,
+                    style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                    decoration: dentalFieldDecoration('Specialty', 'e.g. General Dentistry, Orthodontics'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextFormField(
+                    key: const Key('dental_consent_clinic_practice'),
+                    controller: _dentalClinicPracticeController,
+                    style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                    decoration: dentalFieldDecoration('Clinic/Practice', 'Dental clinic or practice name'),
+                  ),
+                  const SizedBox(height: 10),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: const Color(0xFFCBD5E1)),
+                    ),
+                    child: Row(
                       children: [
-                        const Text('Photo', style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600)),
-                        if (_consentPhotoBytes != null)
-                          InkWell(
-                            onTap: _showPhotoPreviewDialog,
-                            child: const Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                              child: Text('View Full', style: TextStyle(color: Color(0xFF0066FF), fontSize: 11, fontWeight: FontWeight.bold)),
-                            ),
+                        const Text(
+                          'Date: ',
+                          style: TextStyle(color: Color(0xFF475569), fontSize: 12.5, fontWeight: FontWeight.bold),
+                        ),
+                        Expanded(
+                          child: Text(
+                            _dentalConsentDate,
+                            key: const Key('dental_consent_date_value'),
+                            style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w600),
                           ),
+                        ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    Container(
-                      height: isMobile ? 180 : 150,
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: const Color(0xFFCBD5E1)),
-                        boxShadow: const [
-                          BoxShadow(color: Color(0x04000000), blurRadius: 4, offset: Offset(0, 1)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            _buildSignatureAndPhotoCapture(),
+          ],
+          const SizedBox(height: 24),
+          _buildDoctorDeclinedCard(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSignatureAndPhotoCapture() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text('Affix signature and/or take a group photo', style: TextStyle(color: Color(0xFF0F172A), fontSize: 14, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 10),
+        Builder(
+          builder: (context) {
+            final isMobile = MediaQuery.of(context).size.width < 700;
+            final sigBox = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Signature', style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600)),
+                    ValueListenableBuilder<List<Offset>>(
+                      valueListenable: _signaturePoints,
+                      builder: (context, points, _) {
+                        if (points.isEmpty) return const SizedBox.shrink();
+                        return InkWell(
+                          onTap: () => setState(() => _signaturePoints.value = []),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  height: isMobile ? 180 : 150,
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x04000000), blurRadius: 4, offset: Offset(0, 1)),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: SignatureCanvas(pointsNotifier: _signaturePoints),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Sign inside the box', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                    InkWell(
+                      onTap: () => setState(() => _signaturePoints.value = []),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Icon(Icons.clear_rounded, size: 14, color: Color(0xFFDC2626)),
+                          SizedBox(width: 2),
+                          Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
                         ],
                       ),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: _consentPhotoBytes != null
-                            ? Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  Image.memory(
-                                    _consentPhotoBytes!,
-                                    fit: BoxFit.cover,
+                    ),
+                  ],
+                ),
+              ],
+            );
+
+            final photoBox = Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Text('Photo', style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600)),
+                    if (_consentPhotoBytes != null)
+                      InkWell(
+                        onTap: _showPhotoPreviewDialog,
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                          child: Text('View Full', style: TextStyle(color: Color(0xFF0066FF), fontSize: 11, fontWeight: FontWeight.bold)),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Container(
+                  height: isMobile ? 180 : 150,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF8FAFC),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                    boxShadow: const [
+                      BoxShadow(color: Color(0x04000000), blurRadius: 4, offset: Offset(0, 1)),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: _consentPhotoBytes != null
+                        ? Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              Image.memory(
+                                _consentPhotoBytes!,
+                                fit: BoxFit.cover,
+                              ),
+                              Positioned.fill(
+                                child: Material(
+                                  color: Colors.transparent,
+                                  child: InkWell(
+                                    onTap: _showPhotoPreviewDialog,
                                   ),
-                                  Positioned.fill(
-                                    child: Material(
-                                      color: Colors.transparent,
-                                      child: InkWell(
-                                        onTap: _showPhotoPreviewDialog,
-                                      ),
-                                    ),
+                                ),
+                              ),
+                              Positioned(
+                                bottom: 8,
+                                right: 8,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withOpacity(0.65),
+                                    borderRadius: BorderRadius.circular(6),
                                   ),
-                                  Positioned(
-                                    bottom: 8,
-                                    right: 8,
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: Colors.black.withOpacity(0.65),
-                                        borderRadius: BorderRadius.circular(6),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: const [
-                                          Icon(Icons.zoom_in_rounded, size: 14, color: Colors.white),
-                                          SizedBox(width: 4),
-                                          Text('Tap to preview', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w500)),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : InkWell(
-                                onTap: _capturePhoto,
-                                child: Center(
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
                                     children: const [
-                                      Icon(Icons.camera_alt_rounded, color: Color(0xFF0066FF), size: 28),
-                                      SizedBox(height: 6),
-                                      Text('Take Photo', style: TextStyle(color: Color(0xFF0066FF), fontSize: 13, fontWeight: FontWeight.w600)),
-                                      SizedBox(height: 2),
-                                      Text('Tap to capture group / consent photo', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
+                                      Icon(Icons.zoom_in_rounded, size: 14, color: Colors.white),
+                                      SizedBox(width: 4),
+                                      Text('Tap to preview', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w500)),
                                     ],
                                   ),
                                 ),
                               ),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          _consentPhotoBytes != null ? 'Photo captured' : 'No photo captured',
-                          style: TextStyle(
-                            color: _consentPhotoBytes != null ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
-                            fontSize: 11,
-                            fontWeight: _consentPhotoBytes != null ? FontWeight.w600 : FontWeight.normal,
-                          ),
-                        ),
-                        if (_consentPhotoBytes != null)
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              InkWell(
-                                onTap: _capturePhoto,
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: const [
-                                    Icon(Icons.camera_alt_outlined, size: 13, color: Color(0xFF0066FF)),
-                                    SizedBox(width: 2),
-                                    Text('Retake', style: TextStyle(color: Color(0xFF0066FF), fontSize: 11, fontWeight: FontWeight.bold)),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              InkWell(
-                                onTap: () {
-                                  setState(() {
-                                    _consentPhotoFile = null;
-                                    _consentPhotoBytes = null;
-                                  });
-                                },
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: const [
-                                    Icon(Icons.delete_outline_rounded, size: 13, color: Color(0xFFDC2626)),
-                                    SizedBox(width: 2),
-                                    Text('Remove', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
-                                  ],
-                                ),
-                              ),
                             ],
                           )
-                        else
+                        : InkWell(
+                            onTap: _capturePhoto,
+                            child: Center(
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: const [
+                                  Icon(Icons.camera_alt_rounded, color: Color(0xFF0066FF), size: 28),
+                                  SizedBox(height: 6),
+                                  Text('Take Photo', style: TextStyle(color: Color(0xFF0066FF), fontSize: 13, fontWeight: FontWeight.w600)),
+                                  SizedBox(height: 2),
+                                  Text('Tap to capture group / consent photo', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
+                                ],
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      _consentPhotoBytes != null ? 'Photo captured' : 'No photo captured',
+                      style: TextStyle(
+                        color: _consentPhotoBytes != null ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
+                        fontSize: 11,
+                        fontWeight: _consentPhotoBytes != null ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                    ),
+                    if (_consentPhotoBytes != null)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                           InkWell(
                             onTap: _capturePhoto,
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: const [
-                                Icon(Icons.camera_alt_rounded, size: 13, color: Color(0xFF0066FF)),
+                                Icon(Icons.camera_alt_outlined, size: 13, color: Color(0xFF0066FF)),
                                 SizedBox(width: 2),
-                                Text('Capture', style: TextStyle(color: Color(0xFF0066FF), fontSize: 11, fontWeight: FontWeight.bold)),
+                                Text('Retake', style: TextStyle(color: Color(0xFF0066FF), fontSize: 11, fontWeight: FontWeight.bold)),
                               ],
                             ),
                           ),
-                      ],
-                    ),
-                  ],
-                );
-
-                if (isMobile) {
-                  return Column(
-                    children: [
-                      sigBox,
-                      const SizedBox(height: 16),
-                      photoBox,
-                    ],
-                  );
-                }
-
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: sigBox),
-                    const SizedBox(width: 14),
-                    Expanded(child: photoBox),
-                  ],
-                );
-              },
-            ),
-          ],
-          const SizedBox(height: 24),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: const Color(0xFFFEF2F2),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFFECACA)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.person_off_outlined, color: Color(0xFFDC2626), size: 18),
-                    SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Doctor Declined Profiling?',
-                        style: TextStyle(
-                          color: Color(0xFF991B1B),
-                          fontWeight: FontWeight.bold,
-                          fontSize: 13.5,
+                          const SizedBox(width: 8),
+                          InkWell(
+                            onTap: () {
+                              setState(() {
+                                _consentPhotoFile = null;
+                                _consentPhotoBytes = null;
+                              });
+                            },
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: const [
+                                Icon(Icons.delete_outline_rounded, size: 13, color: Color(0xFFDC2626)),
+                                SizedBox(width: 2),
+                                Text('Remove', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
+                              ],
+                            ),
+                          ),
+                        ],
+                      )
+                    else
+                      InkWell(
+                        onTap: _capturePhoto,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: const [
+                            Icon(Icons.camera_alt_rounded, size: 13, color: Color(0xFF0066FF)),
+                            SizedBox(width: 2),
+                            Text('Capture', style: TextStyle(color: Color(0xFF0066FF), fontSize: 11, fontWeight: FontWeight.bold)),
+                          ],
                         ),
                       ),
-                    ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                const Text(
-                  'If the doctor does not wish to undergo profiling, press below to exit safely without saving.',
-                  style: TextStyle(color: Color(0xFF7F1D1D), fontSize: 12, height: 1.4),
-                ),
-                const SizedBox(height: 12),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    key: const Key('wizard_step1_decline_exit_btn'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFDC2626),
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    icon: const Icon(Icons.exit_to_app_rounded, size: 18),
-                    label: const Text(
-                      'Doctor Declines — Exit Profiling',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
-                    onPressed: _onDoctorRejectsProfiling,
+              ],
+            );
+
+            if (isMobile) {
+              return Column(
+                children: [
+                  sigBox,
+                  const SizedBox(height: 16),
+                  photoBox,
+                ],
+              );
+            }
+
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(child: sigBox),
+                const SizedBox(width: 14),
+                Expanded(child: photoBox),
+              ],
+            );
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildDoctorDeclinedCard() {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: const Color(0xFFFECACA)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(Icons.person_off_outlined, color: Color(0xFFDC2626), size: 18),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Doctor Declined Profiling?',
+                  style: TextStyle(
+                    color: Color(0xFF991B1B),
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13.5,
                   ),
                 ),
-              ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            'If the doctor does not wish to undergo profiling, press below to exit safely without saving.',
+            style: TextStyle(color: Color(0xFF7F1D1D), fontSize: 12, height: 1.4),
+          ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton.icon(
+              key: const Key('wizard_step1_decline_exit_btn'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFFDC2626),
+                foregroundColor: Colors.white,
+                elevation: 0,
+                padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 16),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              ),
+              icon: const Icon(Icons.exit_to_app_rounded, size: 18),
+              label: const Text(
+                'Doctor Declines — Exit Profiling',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              onPressed: _onDoctorRejectsProfiling,
             ),
           ),
         ],

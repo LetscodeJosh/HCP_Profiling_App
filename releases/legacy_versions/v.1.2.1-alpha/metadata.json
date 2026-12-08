@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.1-alpha",
+  "versionName": "1.2.1",
+  "buildNumber": 12,
+  "releaseDate": "2026-12-08",
+  "appVariant": "dental",
+  "environment": "development",
+  "serverUrl": "https://dev.pmii-marketing.com",
+  "branch": "dev-dental",
+  "binariesDeferred": true,
+  "highlights": [
+    "Embedded the Betadine URT Dental HCP Profiling and Engagement Program Privacy Notice and Consent Form locally in Step 1 exclusively for the HCP Nexus Dental App",
+    "Added interactive Yes/No consent choice, Optional Promotional Communications checkboxes (with mutual opt-out exclusion), and Dentist/Consent signatory fields (HCP Name, PRC Number, Specialty, Clinic/Practice, Date)",
+    "Added AppVariant.dental support and dev-dental branch targeting https://dev.pmii-marketing.com while keeping General HCP 100% untouched"
+  ]
+}

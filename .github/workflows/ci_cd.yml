@@ -6,6 +6,7 @@ on:
       - main
       - master
       - dev
+      - dev-dental
       - 'release/**'
       - staging
       - staging-general
@@ -25,6 +26,7 @@ on:
       - main
       - master
       - dev
+      - dev-dental
       - 'release/**'
       - staging
       - staging-general
@@ -93,7 +95,7 @@ jobs:
         run: |
           BRANCH="${GITHUB_REF_NAME}"
           case "$BRANCH" in
-            dev)
+            dev|dev-dental)
               grep -q "defaultEnvironment = Environment.development" lib/app_config.dart || { echo "::error::Branch '$BRANCH' must set defaultEnvironment = Environment.development"; exit 1; }
               ;;
             staging|staging-general|staging-dental)
@@ -193,18 +195,16 @@ jobs:
         run: |
           TARGET_ENV="${{ inputs.app_env }}"
           if [ -z "$TARGET_ENV" ]; then
-            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-              case "${GITHUB_REF_NAME}" in
-                *-alpha*|*-beta*) TARGET_ENV="staging" ;;
-                *) TARGET_ENV="prod" ;;
-              esac
-            else
+            if [ "${GITHUB_REF_TYPE}" = "branch" ]; then
               case "${GITHUB_REF_NAME}" in
                 prod|prod-general|prod-dental) TARGET_ENV="prod" ;;
                 staging|staging-general|staging-dental|release/*) TARGET_ENV="staging" ;;
-                dev) TARGET_ENV="dev" ;;
+                dev|dev-dental) TARGET_ENV="dev" ;;
                 *) TARGET_ENV="" ;;
               esac
+            else
+              # Tags inherit the tagged commit's verified AppConfig.defaultEnvironment
+              TARGET_ENV=""
             fi
           fi
           echo "Building Android Release APK (ref=${GITHUB_REF_NAME}, APP_ENV=${TARGET_ENV:-branch-default})"
