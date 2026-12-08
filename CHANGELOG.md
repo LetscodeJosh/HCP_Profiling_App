@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.1-alpha] - 2026-12-09
+### Shared `dev` Clean Rollback (`versionName: 1.2.1`, `versionCode: 18`) — Safely Reverted `feature/shared-dental-data-filter` (`2e03c6f`)
+- **What's New (Summary)**: Safely rolled back the Dental data filtering changes (`feature/shared-dental-data-filter`) on `dev` via a non-destructive forward revert while keeping all PRC Number updates (`v.1.1.4-alpha`) and existing functionality 100% intact.
+- **Safe Forward Revert (Zero History Rewrite)**:
+  - Reverted merge commit `2e03c6f` (`feature/shared-dental-data-filter`), removing `lib/services/dental_data_filter.dart`, `test/dental_data_filter_test.dart`, and the Dental filter hooks in `lib/services/api_service.dart`.
+  - Preserved `dev`'s `Environment.development` (`https://dev.pmii-marketing.com`) target and all `v.1.1.4-alpha` PRC Number changes intact.
+  - Tagged `v1.2.1-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-alpha] - 2026-12-08
 ### Shared `dev` Feature Release (`versionName: 1.2.0`, `versionCode: 16`) — HCP Nexus Dental App Scoped Data Filtering (`HCP`, `Institutions`, `Specialization`)
 - **What's New (Summary)**: Added Dental-only data filtering for the **HCP Nexus Dental App** so Dental users see only Dental HCPs (including newly imported `SPEC-00115` / `No Specialty` and `NO REGION` doctors), `Dental Clinic` institutions, and Dental / `SPEC-00115` specializations, while leaving the General HCP App 100% untouched.
