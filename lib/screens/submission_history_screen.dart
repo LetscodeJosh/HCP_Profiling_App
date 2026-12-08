@@ -1522,6 +1522,13 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                 Expanded(child: _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A')),
               ],
             ),
+            const SizedBox(height: 10),
+            _buildReadonlyField(
+              'PRC Number',
+              (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty)
+                  ? submission.prcNumber!.trim()
+                  : 'N/A',
+            ),
             const SizedBox(height: 20),
 
             const Text('SPECIALIZATION / TYPE / PRACTICE', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
@@ -1859,6 +1866,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     if (submission.birthDate != null && submission.birthDate!.isNotEmpty) ...[
                       const SizedBox(height: 4),
                       Text('Birth Date: ${submission.birthDate}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                    ],
+                    if (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text('PRC Number: ${submission.prcNumber!.trim()}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
                     ],
                     if (submission.accountOrProgram != null && submission.accountOrProgram!.isNotEmpty) ...[
                       const SizedBox(height: 4),

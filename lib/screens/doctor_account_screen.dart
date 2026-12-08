@@ -867,6 +867,11 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                     const SizedBox(height: 10),
                     LayoutBuilder(
                       builder: (context, constraints) {
+                        final prcVal = (fullAccount.prcNumber != null && fullAccount.prcNumber!.trim().isNotEmpty)
+                            ? fullAccount.prcNumber!.trim()
+                            : ((matchedDoctor.prcNumber != null && matchedDoctor.prcNumber!.trim().isNotEmpty)
+                                ? matchedDoctor.prcNumber!.trim()
+                                : '-');
                         if (constraints.maxWidth < 500) {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -874,14 +879,23 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                               _buildReadonlyField('HCP Name', doctorFullName),
                               const SizedBox(height: 10),
                               _buildReadonlyField('HCP/Doctor Unique ID', hcpUniqueId),
+                              const SizedBox(height: 10),
+                              _buildReadonlyField('PRC Number', prcVal),
                             ],
                           );
                         }
-                        return Row(
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(child: _buildReadonlyField('HCP Name', doctorFullName)),
-                            const SizedBox(width: 8),
-                            Expanded(child: _buildReadonlyField('HCP/Doctor Unique ID', hcpUniqueId)),
+                            Row(
+                              children: [
+                                Expanded(child: _buildReadonlyField('HCP Name', doctorFullName)),
+                                const SizedBox(width: 8),
+                                Expanded(child: _buildReadonlyField('HCP/Doctor Unique ID', hcpUniqueId)),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            _buildReadonlyField('PRC Number', prcVal),
                           ],
                         );
                       },

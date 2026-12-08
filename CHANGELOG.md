@@ -5,6 +5,24 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.1.4-alpha] - 2026-12-08
+### Shared `dev` Feature Update (`versionName: 1.1.4`, `versionCode: 14`) — PRC Number Support Across Profiling, Accounts & Sync
+- **What's New (Summary)**: Field teams can now record, review, and sync a doctor's **PRC Number** directly from Step 2 of HCP Profiling, with automatic visibility in Submission History and HCP Account Details.
+- **Models & Defensive Schema Serialization (`Hcp`, `HcpProfileSubmission`, `HcpAccount`)**:
+  - Added optional `prcNumber` (`prc_number`) field across `Hcp`, `HcpProfileSubmission`, and `HcpAccount` (`fromJson`, `toJson`, `copyWith`, and `HcpAccount.copyForNewMonth` monthly cycle rollover).
+  - Empty or blank values are cleanly omitted from ERPNext payloads; non-empty values are trimmed and sanitized safely via `DataSanitizer`.
+- **HCP Profiling Wizard & Detail Screens (`HcpWizardScreen`, `SubmissionHistoryScreen`, `DoctorAccountScreen`)**:
+  - Added optional **PRC Number** text input (`Key('wizard_step2_prc_number')`) in Step 2 Basic Info (both mobile and desktop layouts), pre-populated automatically from existing program `HCP Account` / `HCP` records or resubmissions.
+  - Wired PRC Number change tracking into Step 4 Summary of Changes, New Doctor review summary, `change_summary_html`, and `changes_json`.
+  - Displayed PRC Number in `SubmissionHistoryScreen` (Step 2 Basic Info & New Doctor summary card) and `DoctorAccountScreen` (`DOCTOR INFO` details sheet).
+- **ERPNext API & Sync Pipeline (`ApiService`)**:
+  - Whitelisted `'prc_number'` in `allowedDoctypeFields` for both `createSubmission()` and `updateSubmission()`, added schema-safe fallback in `fetchSubmissions()`, and passed `prcNumber` through `syncHcpAccount()` (all 3 callers), `processExistingDoctorSubmission()`, and `approveSubmission()`.
+- **Governance & CI/CD Alignment (`AGENTS.md`, `.github/workflows/ci_cd.yml`)**:
+  - Synced `dev-dental` branch rules, tag environment inheritance, and Mandatory Reusable Release Tagging policy onto shared `dev`.
+  - Tagged `v1.1.4-alpha.1` on `dev` (`Environment.development` -> `https://dev.pmii-marketing.com`). Binary `.apk`/`.aab` build deferred (`binariesDeferred: true`).
+
+---
+
 ## [v.1.1.3-alpha] - 2026-12-08
 ### Dental Track Multi-App Git Flow Pre-Release (`versionName: 1.1.3`, `versionCode: 10`) — Release Metadata & Staging Pipeline Simulation
 - **Multi-App Git Flow Simulation (`feature/dental-v1.1.3-alpha-meta` -> `dev` -> `release/dental/1.1.3-alpha` -> `staging-dental`)**:

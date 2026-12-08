@@ -61,6 +61,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   late TextEditingController _middleNameController;
   late TextEditingController _lastNameController;
   late TextEditingController _birthDateController;
+  late TextEditingController _prcNumberController;
+  String _initialPrcNumber = '';
   String? _selectedHcpType;
   String _selectedPractice = 'Dispensing';
   final List<SubmissionSpecialty> _selectedSpecialties = [];
@@ -142,6 +144,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       );
       _lastNameController = TextEditingController(text: sub.lastName ?? '');
       _birthDateController = TextEditingController(text: sub.birthDate ?? '');
+      _prcNumberController = TextEditingController(text: sub.prcNumber ?? '');
+      _initialPrcNumber = (sub.prcNumber ?? '').trim();
       _doctorPhotoUrl = sub.hcpPhoto;
 
       _selectedSpecialties.addAll(sub.specialties);
@@ -161,6 +165,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           firstName: sub.firstName ?? '',
           middleName: sub.middleName,
           lastName: sub.lastName ?? '',
+          prcNumber: sub.prcNumber,
           hcpType: sub.hcpType ?? '',
           hcpPractice: sub.hcpPractice ?? 'Dispensing',
         );
@@ -178,6 +183,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _middleNameController = TextEditingController();
       _lastNameController = TextEditingController();
       _birthDateController = TextEditingController();
+      _prcNumberController = TextEditingController();
+      _initialPrcNumber = '';
     } else {
       _selectedDoctor = widget.doctor;
       _isCreatingNewDoctor = false;
@@ -191,6 +198,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _middleNameController = TextEditingController(text: widget.doctor?.middleName ?? '');
       _lastNameController = TextEditingController(text: widget.doctor?.lastName ?? '');
       _birthDateController = TextEditingController(text: widget.doctor?.birthDate ?? '');
+      _prcNumberController = TextEditingController(text: widget.doctor?.prcNumber ?? '');
+      _initialPrcNumber = (widget.doctor?.prcNumber ?? '').trim();
 
       if (widget.doctor != null) {
         _prepopulateDoctorData(widget.doctor!);
@@ -232,6 +241,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   void dispose() {
     _geotagGeneration++;
     _doctorSearchDebounce?.cancel();
+    _prcNumberController.dispose();
     super.dispose();
   }
 
@@ -329,6 +339,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _middleNameController.text = '';
       _lastNameController.text = '';
       _birthDateController.text = '';
+      _prcNumberController.text = '';
+      _initialPrcNumber = '';
       _selectedHcpType = _hcpTypes.isNotEmpty ? _hcpTypes.first.name : 'HCP-TYPE-01';
       _selectedPractice = 'Dispensing';
 
@@ -352,6 +364,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _middleNameController.text = '';
       _lastNameController.text = '';
       _birthDateController.text = '';
+      _prcNumberController.text = '';
+      _initialPrcNumber = '';
       _selectedSpecialties.clear();
       _selectedWorkplaces.clear();
       _contacts.clear();
@@ -406,6 +420,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _middleNameController.text = (fullDoctor.middleName != null && fullDoctor.middleName != '-') ? fullDoctor.middleName! : '';
       _lastNameController.text = fullDoctor.lastName;
       _birthDateController.text = fullDoctor.birthDate ?? '';
+      final resolvedPrc = (progAccount?.prcNumber != null && progAccount!.prcNumber!.trim().isNotEmpty)
+          ? progAccount.prcNumber!.trim()
+          : (fullDoctor.prcNumber?.trim() ?? '');
+      _prcNumberController.text = resolvedPrc;
+      _initialPrcNumber = resolvedPrc;
       _selectedHcpType = fullDoctor.hcpType.isNotEmpty
           ? LocationResolver.resolveHcpTypeId(fullDoctor.hcpType, _hcpTypes)
           : (_hcpTypes.isNotEmpty ? _hcpTypes.first.name : 'HCP-TYPE-01');
@@ -1264,6 +1283,19 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           'new': _birthDateController.text.trim(),
         });
       }
+      final prcNum = _prcNumberController.text.trim();
+      final oldPrcNum = _initialPrcNumber.isNotEmpty
+          ? _initialPrcNumber
+          : (_selectedDoctor!.prcNumber ?? '').trim();
+      if (prcNum.isNotEmpty && prcNum != oldPrcNum) {
+        basicInfoChanges.add({
+          'field': 'prc_number',
+          'label': 'PRC Number',
+          'operation': 'modified',
+          'old': oldPrcNum,
+          'new': prcNum,
+        });
+      }
       if (_selectedHcpType != null && _selectedHcpType != _selectedDoctor!.hcpType) {
         basicInfoChanges.add({
           'field': 'hcp_type',
@@ -1484,6 +1516,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       if (_selectedHcpType != null) sb.write('<b>Classification:</b> $_selectedHcpType<br>');
       if (_selectedPractice.isNotEmpty) sb.write('<b>Practice:</b> $_selectedPractice<br>');
       if (_birthDateController.text.trim().isNotEmpty) sb.write('<b>Birth Date:</b> ${_birthDateController.text.trim()}<br>');
+      if (_prcNumberController.text.trim().isNotEmpty) sb.write('<b>PRC Number:</b> ${_prcNumberController.text.trim()}<br>');
       if (_selectedSpecialties.isNotEmpty) {
         sb.write('<br><h4>Specializations</h4>');
         for (var s in _selectedSpecialties) {
@@ -1655,6 +1688,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           middleName: mn.isNotEmpty ? mn : '-',
           lastName: ln,
           birthDate: _birthDateController.text.trim(),
+          prcNumber: _prcNumberController.text.trim(),
           hcpPhoto: uploadedDoctorPhotoUrl,
           hcpType: _selectedHcpType ?? 'HCP-TYPE-01',
           hcpPractice: _selectedPractice,
@@ -1691,6 +1725,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         middleName: mn.isNotEmpty ? mn : '-',
         lastName: ln,
         birthDate: _birthDateController.text.trim(),
+        prcNumber: _prcNumberController.text.trim(),
         profileAction: effectiveProfileAction,
         hcpType: _selectedHcpType,
         hcpPractice: _selectedPractice,
@@ -5045,6 +5080,40 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              TextFormField(
+                key: const Key('wizard_step2_prc_number'),
+                controller: _prcNumberController,
+                readOnly: false,
+                textCapitalization: TextCapitalization.characters,
+                style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                decoration: InputDecoration(
+                  labelText: 'PRC Number',
+                  hintText: 'e.g. 0123456',
+                  labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                  hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
+                  suffixIcon: const Padding(
+                    padding: EdgeInsets.only(right: 10),
+                    child: Icon(
+                      Icons.badge_outlined,
+                      color: Color(0xFF0066FF),
+                      size: 18,
+                    ),
+                  ),
+                  filled: true,
+                  fillColor: Colors.white,
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
+                  enabledBorder: OutlineInputBorder(
+                    borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderSide: const BorderSide(color: Color(0xFF0066FF), width: 1.5),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+              ),
             ] else ...[
               Row(
                 children: [
@@ -5199,6 +5268,46 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       ),
                     ),
                   ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      key: const Key('wizard_step2_prc_number'),
+                      controller: _prcNumberController,
+                      readOnly: false,
+                      textCapitalization: TextCapitalization.characters,
+                      style: const TextStyle(color: Color(0xFF0F172A)),
+                      decoration: InputDecoration(
+                        labelText: 'PRC Number',
+                        hintText: 'e.g. 0123456',
+                        labelStyle: const TextStyle(color: Color(0xFF64748B)),
+                        hintStyle: const TextStyle(color: Color(0xFF94A3B8)),
+                        suffixIcon: const Padding(
+                          padding: EdgeInsets.only(right: 12),
+                          child: Icon(
+                            Icons.badge_outlined,
+                            color: Color(0xFF0066FF),
+                            size: 20,
+                          ),
+                        ),
+                        filled: true,
+                        fillColor: Colors.white,
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Color(0xFF0066FF), width: 1.5),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(child: SizedBox.shrink()),
                 ],
               ),
             ],
@@ -6242,6 +6351,18 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           'new': _birthDateController.text.trim(),
         });
       }
+      final reviewPrc = _prcNumberController.text.trim();
+      final reviewOldPrc = _initialPrcNumber.isNotEmpty
+          ? _initialPrcNumber
+          : (currentDoctor.prcNumber ?? '').trim();
+      if (reviewPrc.isNotEmpty && reviewPrc != reviewOldPrc) {
+        basicChanges.add({
+          'field': 'prc_number',
+          'label': 'PRC Number',
+          'old': reviewOldPrc.isNotEmpty ? reviewOldPrc : '-',
+          'new': reviewPrc,
+        });
+      }
       if (_selectedHcpType != null && _selectedHcpType != currentDoctor.hcpType) {
         basicChanges.add({
           'field': 'hcp_type',
@@ -6480,6 +6601,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   if (_birthDateController.text.trim().isNotEmpty) ...[
                     const SizedBox(height: 4),
                     Text('Birth Date: ${_birthDateController.text.trim()}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 12.5)),
+                  ],
+                  if (_prcNumberController.text.trim().isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text('PRC Number: ${_prcNumberController.text.trim()}', style: const TextStyle(color: Color(0xFF64748B), fontSize: 12.5)),
                   ],
                 ],
               ),

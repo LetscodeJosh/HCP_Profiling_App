@@ -11,6 +11,7 @@ class HcpProfileSubmission {
   final String? middleName;
   final String? lastName;
   final String? birthDate;
+  final String? prcNumber;
   final bool consentPrivacyUnderstood;
   final String? consentSignature;
   final String? consentPhoto;
@@ -116,6 +117,7 @@ class HcpProfileSubmission {
     this.middleName,
     this.lastName,
     this.birthDate,
+    this.prcNumber,
     this.consentPrivacyUnderstood = false,
     this.consentSignature,
     this.consentPhoto,
@@ -275,6 +277,9 @@ class HcpProfileSubmission {
       middleName: json['middle_name'],
       lastName: json['last_name'],
       birthDate: json['birth_date'],
+      prcNumber: json['prc_number'] != null && json['prc_number'].toString().trim().isNotEmpty
+          ? DataSanitizer.trim(json['prc_number'])
+          : null,
       consentPrivacyUnderstood: json['consent_privacy_understood'] == 1 || json['consent_privacy_understood'] == true,
       consentSignature: json['consent_signature'],
       consentPhoto: json['consent_photo'],
@@ -377,6 +382,7 @@ class HcpProfileSubmission {
         'last_name': ln,
         'show_hcp_form': 1,
         if (birthDate != null && birthDate!.isNotEmpty) 'birth_date': birthDate,
+        if (prcNumber != null && prcNumber!.trim().isNotEmpty) 'prc_number': prcNumber!.trim(),
         'consent_privacy_understood': consentPrivacyUnderstood ? 1 : 0,
         if (consentSignature != null) 'consent_signature': consentSignature,
         if (consentPhoto != null) 'consent_photo': consentPhoto,
@@ -446,6 +452,7 @@ class HcpProfileSubmission {
     String? middleName,
     String? lastName,
     String? birthDate,
+    String? prcNumber,
     bool? consentPrivacyUnderstood,
     String? consentSignature,
     String? consentPhoto,
@@ -497,6 +504,7 @@ class HcpProfileSubmission {
       middleName: middleName ?? this.middleName,
       lastName: lastName ?? this.lastName,
       birthDate: birthDate ?? this.birthDate,
+      prcNumber: prcNumber ?? this.prcNumber,
       consentPrivacyUnderstood: consentPrivacyUnderstood ?? this.consentPrivacyUnderstood,
       consentSignature: consentSignature ?? this.consentSignature,
       consentPhoto: consentPhoto ?? this.consentPhoto,
