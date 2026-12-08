@@ -16,6 +16,7 @@ import 'notification_service.dart';
 import 'app_logger.dart';
 import 'db_helper.dart';
 import 'geotag_service.dart';
+import 'institution_filter.dart';
 import 'offline_auth_crypto.dart';
 import 'territory_web_server.dart';
 
@@ -2187,13 +2188,17 @@ class ApiService extends ChangeNotifier {
   bool get institutionsLoadedFromServer => _institutionsLoadedFromServer;
 
   Future<List<Institution>> fetchInstitutions() async {
+    final bool isDental = AppConfig.isDentalApp;
+    final String instCacheFile = isDental ? 'dental_institutions_cache.json' : 'institutions_cache.json';
     if (_isOffline) {
-      final cache = await _readFromCache('institutions_cache.json');
+      final cache = await _readFromCache(instCacheFile) ??
+          (isDental ? await _readFromCache('institutions_cache.json') : null);
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
-          final list = dataList.map((json) => Institution.fromJson(json)).toList();
-          LocationResolver.registerInstitutions(list);
+          final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+          LocationResolver.registerInstitutions(rawList);
+          final list = InstitutionFilter.applyVariantScope(rawList);
           _cachedInstitutions = list;
           return list;
         } catch (_) {}
@@ -2202,9 +2207,10 @@ class ApiService extends ChangeNotifier {
       try {
         final String localData = (await rootBundle.loadString('assets/institutions.json')).replaceFirst('\uFEFF', '');
         final List<dynamic> dataList = jsonDecode(localData);
-        final list = dataList.map((json) => Institution.fromJson(json)).toList();
+        final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
         _institutionsLoadedFromServer = false;
-        LocationResolver.registerInstitutions(list);
+        LocationResolver.registerInstitutions(rawList);
+        final list = InstitutionFilter.applyVariantScope(rawList);
         _cachedInstitutions = list;
         return list;
       } catch (err) {
@@ -2213,9 +2219,25 @@ class ApiService extends ChangeNotifier {
       }
     }
     const int pageSize = 500;
+    final String dentalTypeFilterEncoded = Uri.encodeQueryComponent(
+      jsonEncode([
+        ['institution_type', '=', InstitutionFilter.dentalClinicType],
+      ]),
+    );
     final List<Uri Function(int offset)> queryTiers = [
+      if (isDental) ...[
+        (offset) => Uri.parse(
+              '$baseUrl/api/resource/Institution?fields=["*"]&filters=$dentalTypeFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+        (offset) => Uri.parse(
+              '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&filters=$dentalTypeFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+      ],
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+          ),
+      (offset) => Uri.parse(
+            '$baseUrl/api/resource/Institution?fields=["name","institution_name","institution_type","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -2228,6 +2250,9 @@ class ApiService extends ChangeNotifier {
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+          ),
+      (offset) => Uri.parse(
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","institution_type","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -2243,11 +2268,15 @@ class ApiService extends ChangeNotifier {
     try {
       final Map<String, Map<String, dynamic>> uniqueByName = {};
       bool fetchedAny = false;
+      bool dentalServerConfirmedEmpty = false;
       int? lastStatusCode;
 
-      for (final buildUrl in queryTiers) {
+      for (int tierIdx = 0; tierIdx < queryTiers.length; tierIdx++) {
+        final buildUrl = queryTiers[tierIdx];
+        final bool isDentalServerFilterTier = isDental && tierIdx < 2;
         int offset = 0;
         bool tierSucceeded = false;
+        bool tierGot200 = false;
 
         while (true) {
           final response = await http
@@ -2257,6 +2286,7 @@ class ApiService extends ChangeNotifier {
           if (response.statusCode != 200) {
             break;
           }
+          tierGot200 = true;
 
           final body = jsonDecode(response.body);
           final List<dynamic> rawList = (body['data'] is List)
@@ -2304,6 +2334,11 @@ class ApiService extends ChangeNotifier {
           fetchedAny = true;
           break;
         }
+        if (isDentalServerFilterTier && tierGot200) {
+          fetchedAny = true;
+          dentalServerConfirmedEmpty = true;
+          break;
+        }
       }
 
       // Desk ReportView fallback (for Sales User / MedRep roles blocked from direct resource list endpoints)
@@ -2317,6 +2352,7 @@ class ApiService extends ChangeNotifier {
               'fields': [
                 '`tabInstitution`.`name`',
                 '`tabInstitution`.`institution_name`',
+                '`tabInstitution`.`institution_type`',
                 '`tabInstitution`.`region_name`',
                 '`tabInstitution`.`province_name`',
                 '`tabInstitution`.`city_municipality`',
@@ -2326,6 +2362,10 @@ class ApiService extends ChangeNotifier {
                 '`tabInstitution`.`creation`',
                 '`tabInstitution`.`modified`',
               ],
+              if (isDental)
+                'filters': [
+                  ['Institution', 'institution_type', '=', InstitutionFilter.dentalClinicType],
+                ],
               'order_by': '`tabInstitution`.`name` desc',
               'start': offset,
               'page_length': pageSize,
@@ -2473,7 +2513,7 @@ class ApiService extends ChangeNotifier {
         } catch (_) {}
       }
 
-      if (fetchedAny && uniqueByName.isNotEmpty) {
+      if (fetchedAny && (uniqueByName.isNotEmpty || dentalServerConfirmedEmpty)) {
         _institutionsLoadedFromServer = true;
         final List<Map<String, dynamic>> dataList = uniqueByName.values.toList();
 
@@ -2595,18 +2635,23 @@ class ApiService extends ChangeNotifier {
           }
         } catch (_) {}
 
-        await _writeToCache('institutions_cache.json', jsonEncode(dataList));
-        final list = dataList.map((json) => Institution.fromJson(json)).toList();
+        final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+        LocationResolver.registerInstitutions(rawList);
+        final list = InstitutionFilter.applyVariantScope(rawList);
+        await _writeToCache(
+          instCacheFile,
+          jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
+        );
         // Keep any unsynced offline-proposed institutions visible at top until sync completes
         if (_pendingOfflineInstitutions.isNotEmpty) {
           final existingNames = list.map((e) => e.name.toLowerCase()).toSet();
-          for (final offInst in _pendingOfflineInstitutions.reversed) {
+          final pendingToInsert = InstitutionFilter.applyVariantScope(_pendingOfflineInstitutions);
+          for (final offInst in pendingToInsert.reversed) {
             if (!existingNames.contains(offInst.name.toLowerCase())) {
               list.insert(0, offInst);
             }
           }
         }
-        LocationResolver.registerInstitutions(list);
         _cachedInstitutions = list;
         _reconcileInstitutionStateAcrossCaches(list);
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
@@ -2618,16 +2663,18 @@ class ApiService extends ChangeNotifier {
     } catch (e) {
       AppLogger.d('ApiService', 'Fetch institutions API error, loading local cached fallback: $e');
       if (!_isOffline && _institutionsLoadedFromServer && _cachedInstitutions.isNotEmpty) {
-        return _cachedInstitutions;
+        return InstitutionFilter.applyVariantScope(_cachedInstitutions);
       }
       _institutionsLoadedFromServer = false;
-      final cache = await _readFromCache('institutions_cache.json');
+      final cache = await _readFromCache(instCacheFile) ??
+          (isDental ? await _readFromCache('institutions_cache.json') : null);
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
-          final list = dataList.map((json) => Institution.fromJson(json)).toList();
-          if (list.isNotEmpty) {
-            LocationResolver.registerInstitutions(list);
+          final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+          LocationResolver.registerInstitutions(rawList);
+          final list = InstitutionFilter.applyVariantScope(rawList);
+          if (list.isNotEmpty || isDental) {
             _cachedInstitutions = list;
             NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
             return list;
@@ -2635,13 +2682,14 @@ class ApiService extends ChangeNotifier {
         } catch (_) {}
       }
       if (!_isOffline && _cachedInstitutions.isNotEmpty) {
-        return _cachedInstitutions;
+        return InstitutionFilter.applyVariantScope(_cachedInstitutions);
       }
       try {
         final String localData = (await rootBundle.loadString('assets/institutions.json')).replaceFirst('\uFEFF', '');
         final List<dynamic> dataList = jsonDecode(localData);
-        final list = dataList.map((json) => Institution.fromJson(json)).toList();
-        LocationResolver.registerInstitutions(list);
+        final rawList = dataList.map((json) => Institution.fromJson(json)).toList();
+        LocationResolver.registerInstitutions(rawList);
+        final list = InstitutionFilter.applyVariantScope(rawList);
         _cachedInstitutions = list;
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
         return list;
