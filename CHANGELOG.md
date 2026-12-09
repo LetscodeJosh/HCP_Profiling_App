@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.4.1-alpha] - 2026-12-09
+### Shared `dev` Clean Rollback (`versionName: 1.4.1`, `versionCode: 27`) — Safely Unmerged `feature/shared-submission-draft` (`035dde5`)
+- **What's New (Summary)**: Safely unmerged the Draft submission and signature pad feature branch (`feature/shared-submission-draft`) from `dev` via a non-destructive forward revert while keeping all three modular Dental filtering features (`v.1.3.0-alpha`) and existing functionality 100% intact.
+- **Safe Forward Revert (Zero History Rewrite)**:
+  - Reverted merge commit `035dde5` (`feature/shared-submission-draft`), restoring `dev` code cleanly to the verified `v.1.3.0-alpha` baseline while preserving `feature/shared-submission-draft` (`6598ca1`) intact as an unmerged branch and retaining the on-demand binary build policy in `AGENTS.md`.
+  - Preserved `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.4.1-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.4.0-alpha] - 2026-12-09
 ### Shared `dev` Feature Release (`versionName: 1.4.0`, `versionCode: 25`) — Save as Draft, Direct Full-Form Draft Editing & Smooth Signature Pad
 - **What's New (Summary)**: MedReps can now save HCP Profile Submissions as Drafts, reopen and edit any Draft across Step 1 to Review anytime from the Submission Dashboard with accurate timestamp updates, and sign smoothly without cut-off strokes—all while keeping existing Submit for Processing and Submit for Approval workflows 100% untouched.

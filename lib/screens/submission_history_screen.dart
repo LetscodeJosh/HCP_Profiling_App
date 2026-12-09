@@ -1,14 +1,11 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../app_config.dart';
-import '../constants/dental_privacy_consent.dart';
 import '../models/submission.dart';
 import '../models/lookup_models.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
 import '../services/api_service.dart';
-import '../services/hcp_practice_resolver.dart';
 import 'components/app_drawer.dart';
 import 'components/user_initials_avatar.dart';
 import 'hcp_wizard_screen.dart';
@@ -37,8 +34,6 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   final TextEditingController _doctorNameFilterCtrl = TextEditingController();
   final TextEditingController _typeFilterCtrl = TextEditingController();
   String _practiceFilter = 'All';
-  List<String> _hcpPracticeOptions =
-      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   String _statusFilter = 'All';
   String _programFilter = 'All';
   bool _onlyMySubmissions = false;
@@ -95,18 +90,11 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         apiService.fetchSubmissions(),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
-        apiService
-            .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
-            .catchError((_) => apiService.cachedHcpPracticeOptions),
       ]);
       final items = results[0] as List<HcpProfileSubmission>;
-      final practiceOpts = results[3] as List<String>;
       if (!mounted) return;
       setState(() {
         _submissions = items;
-        _hcpPracticeOptions = practiceOpts.isNotEmpty
-            ? practiceOpts
-            : apiService.cachedHcpPracticeOptions;
         _isLoading = false;
         // Prune any selected items that no longer exist or are not pending approval
         _selectedSubmissionNames.removeWhere((id) =>
@@ -581,59 +569,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     ).then((_) => _loadSubmissions());
   }
 
-  bool _isDraftSubmission(HcpProfileSubmission item) {
-    if (item.isOfflinePendingSync) return false;
-    final rawWf = (item.workflowState ?? item.status ?? '').toLowerCase().trim();
-    return rawWf == 'draft' && item.docstatus == 0;
-  }
-
-  Future<void> _openDraftEditor(
-    HcpProfileSubmission draftSub, {
-    BuildContext? sheetContext,
-    bool alreadyLoadedFull = false,
-  }) async {
-    if (sheetContext != null && Navigator.of(sheetContext).canPop()) {
-      Navigator.of(sheetContext).pop();
-    }
-
-    HcpProfileSubmission targetSub = draftSub;
-    final apiService = Provider.of<ApiService>(context, listen: false);
-    if (!alreadyLoadedFull &&
-        !draftSub.isOfflinePendingSync &&
-        draftSub.name != null &&
-        draftSub.name!.isNotEmpty &&
-        apiService.isAuthenticated &&
-        !apiService.isOffline) {
-      try {
-        targetSub = await apiService
-            .fetchSubmissionDetail(draftSub.name!)
-            .timeout(const Duration(seconds: 12), onTimeout: () => draftSub);
-      } catch (_) {
-        targetSub = draftSub;
-      }
-    }
-
-    if (!mounted) return;
-    final result = await Navigator.push<bool>(
-      context,
-      MaterialPageRoute(
-        builder: (_) => HcpWizardScreen(
-          existingSubmission: targetSub,
-          isDraftEdit: true,
-        ),
-      ),
-    );
-    if (!mounted) return;
-    if (result == true) {
-      await _loadSubmissions();
-    }
-  }
-
   void _showSubmissionDetail(HcpProfileSubmission submission) {
     int activeDetailTab = 0;
     HcpProfileSubmission currentSub = submission;
     bool isFetchingFull = submission.name != null && !submission.isOfflinePendingSync;
-    bool hasLoadedFullDetail = submission.isOfflinePendingSync;
 
     showModalBottomSheet(
       context: context,
@@ -646,14 +585,11 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           if (isFetchingFull && submission.name != null) {
             final apiService = Provider.of<ApiService>(context, listen: false);
             apiService.fetchSubmissionDetail(submission.name!).then((full) {
-              if (!ctx.mounted) return;
               setModalState(() {
                 currentSub = full;
                 isFetchingFull = false;
-                hasLoadedFullDetail = true;
               });
             }).catchError((_) {
-              if (!ctx.mounted) return;
               setModalState(() {
                 isFetchingFull = false;
               });
@@ -676,7 +612,6 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     final apiService = Provider.of<ApiService>(context, listen: false);
                     final bool isOfflineQueued = currentSub.isOfflinePendingSync;
                     final rawWf = (currentSub.workflowState ?? currentSub.status ?? '').toLowerCase().trim();
-                    final bool isDraft = !isOfflineQueued && rawWf == 'draft' && currentSub.docstatus == 0;
                     final bool isProcessed = !isOfflineQueued && (rawWf == 'processed' || rawWf.contains('proc'));
                     final bool isApproved = !isOfflineQueued && ((rawWf == 'approved' || currentSub.docstatus == 1) && !rawWf.contains('pend'));
                     final bool isPending = !isOfflineQueued && ((rawWf.contains('pend') || rawWf.isEmpty) && currentSub.docstatus == 0 && rawWf != 'draft' && !isProcessed);
@@ -684,33 +619,27 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
 
                     final Color bannerBg = isOfflineQueued
                         ? const Color(0xFF4F46E5)
-                        : (isDraft
-                            ? const Color(0xFF0F766E)
-                            : (canApproveOrReject
-                                ? const Color(0xFF1E3A8A)
-                                : (isProcessed
-                                    ? const Color(0xFF1D4ED8)
-                                    : (isApproved ? const Color(0xFF047857) : const Color(0xFF0284C7)))));
+                        : (canApproveOrReject
+                            ? const Color(0xFF1E3A8A)
+                            : (isProcessed
+                                ? const Color(0xFF1D4ED8)
+                                : (isApproved ? const Color(0xFF047857) : const Color(0xFF0284C7))));
                     final IconData bannerIcon = isOfflineQueued
                         ? Icons.cloud_upload_rounded
-                        : (isDraft
-                            ? Icons.edit_document
-                            : (canApproveOrReject
-                                ? Icons.verified_user_rounded
-                                : (isProcessed
-                                    ? Icons.task_alt_rounded
-                                    : (isApproved ? Icons.check_circle_rounded : Icons.info_outline_rounded))));
+                        : (canApproveOrReject
+                            ? Icons.verified_user_rounded
+                            : (isProcessed
+                                ? Icons.task_alt_rounded
+                                : (isApproved ? Icons.check_circle_rounded : Icons.info_outline_rounded)));
                     final String bannerText = isOfflineQueued
                         ? 'Saved Offline — Safely queued on this device and will sync automatically when internet returns.'
-                        : (isDraft
-                            ? 'Draft Submission — Tap "Edit Draft" below to edit Step 1 through Review anytime.'
-                            : (canApproveOrReject
-                                ? 'Managerial Review — Action buttons (Approve / Reject) are available below.'
-                                : (isProcessed
-                                    ? 'Submission Finalized & Processed — Auto-merged into HCP Masterlist & HCP Account.'
-                                    : (isApproved
-                                        ? 'Submission Approved — Doctor profile active in universal HCP & program account.'
-                                        : 'This form is locked in accordance with ERPNext Workflow.'))));
+                        : (canApproveOrReject
+                            ? 'Managerial Review — Action buttons (Approve / Reject) are available below.'
+                            : (isProcessed
+                                ? 'Submission Finalized & Processed — Auto-merged into HCP Masterlist & HCP Account.'
+                                : (isApproved
+                                    ? 'Submission Approved — Doctor profile active in universal HCP & program account.'
+                                    : 'This form is locked in accordance with ERPNext Workflow.')));
 
                     return Container(
                       width: double.infinity,
@@ -829,14 +758,11 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                       );
                     }
                     final rawWf = (currentSub.workflowState ?? currentSub.status ?? '').toLowerCase().trim();
-                    final bool isDraft = rawWf == 'draft' && currentSub.docstatus == 0;
+                    final bool isDraft = rawWf == 'draft';
                     final bool isProcessed = rawWf == 'processed' || rawWf.contains('proc');
                     final bool isPending = (rawWf.contains('pend') || rawWf.isEmpty) && currentSub.docstatus == 0 && !isDraft && !isProcessed;
                     final bool isApproved = (rawWf == 'approved' || currentSub.docstatus == 1) && !isPending;
                     final bool isRejected = rawWf == 'rejected' || rawWf.contains('reject') || currentSub.docstatus == 2;
-
-                    // 0. Direct Draft Editing (Step 1 to Review — stays Draft when saved)
-                    final bool canEditDraft = isDraft && !currentSub.isOfflinePendingSync;
 
                     // 1. Draft -> Submit for Processing -> Processed (Sales User, System Manager, SFE)
                     final bool canSubmitForProcessing = (apiService.isMedRep || apiService.isAdmin || apiService.isSfe) && isDraft;
@@ -848,7 +774,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     // 3. Pending Approval -> Approve / Reject (Sales Manager, System Manager, SFE)
                     final bool canApproveOrReject = (apiService.isManager || apiService.isAdmin || apiService.isSfe) && isPending;
 
-                    if (!canEditDraft && !canSubmitForProcessing && !canSubmitForApproval && !canApproveOrReject) {
+                    if (!canSubmitForProcessing && !canSubmitForApproval && !canApproveOrReject) {
                       return Container(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                         decoration: const BoxDecoration(
@@ -911,34 +837,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          if (canEditDraft) ...[
-                            SizedBox(
-                              width: double.infinity,
-                              child: ElevatedButton.icon(
-                                key: const Key('submission_detail_edit_draft_button'),
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: const Color(0xFF0F766E),
-                                  foregroundColor: Colors.white,
-                                  padding: const EdgeInsets.symmetric(vertical: 13),
-                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                                ),
-                                icon: const Icon(Icons.edit_document, size: 18),
-                                label: const Text(
-                                  'Edit Draft (Step 1 – Review)',
-                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                                ),
-                                onPressed: () => _openDraftEditor(
-                                  currentSub,
-                                  sheetContext: ctx,
-                                  alreadyLoadedFull: hasLoadedFullDetail,
-                                ),
-                              ),
-                            ),
-                            if (canSubmitForProcessing || canSubmitForApproval || canApproveOrReject)
-                              const SizedBox(height: 10),
-                          ],
                           // Primary allowed actions row
-                          if (canSubmitForProcessing || canSubmitForApproval || canApproveOrReject)
                           Row(
                             children: [
                               // 1. Action: Submit for Processing (Draft -> Processed)
@@ -1352,31 +1251,6 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     switch (tabIdx) {
       case 0: // Step 1 View
         final apiService = Provider.of<ApiService>(context, listen: false);
-        final parsedChangesDentalConsent =
-            DentalConsentData.tryParseFromChangesJson(submission.changesJson);
-        final DentalConsentData? savedDentalConsent = submission.hasAnyPromotionalOptField
-            ? DentalConsentData(
-                formTitle: parsedChangesDentalConsent?.formTitle ??
-                    DentalPrivacyConsentContent.programSubtitle,
-                consentGiven: parsedChangesDentalConsent?.consentGiven ??
-                    submission.consentPrivacyUnderstood,
-                promotionalChannels: DentalConsentData.channelsFromOptFlags(
-                  optInPerson: submission.optInPerson,
-                  optEmail: submission.optEmail,
-                  optTelephone: submission.optTelephone,
-                  optSms: submission.optSms,
-                  optNoThanks: submission.optNoThanks,
-                ),
-                optOutPromotional: submission.optNoThanks,
-                hcpName: parsedChangesDentalConsent?.hcpName ?? '',
-                prcNumber: parsedChangesDentalConsent?.prcNumber ?? (submission.prcNumber ?? ''),
-                specialty: parsedChangesDentalConsent?.specialty ?? '',
-                clinicPractice: parsedChangesDentalConsent?.clinicPractice ?? '',
-                consentDate: parsedChangesDentalConsent?.consentDate ?? '',
-              )
-            : parsedChangesDentalConsent;
-        final bool showDentalConsentView =
-            AppConfig.isDentalApp || savedDentalConsent != null;
         final consentCompany = LocationResolver.resolveConsentCompanyDetails(
           activeProgram: (submission.accountOrProgram != null && submission.accountOrProgram!.trim().isNotEmpty)
               ? submission.accountOrProgram
@@ -1392,157 +1266,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (showDentalConsentView) ...[
-              const Text(
-                DentalPrivacyConsentContent.title,
-                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 4),
-              const Text(
-                DentalPrivacyConsentContent.programSubtitle,
-                style: TextStyle(color: Color(0xFF38BDF8), fontSize: 13, fontWeight: FontWeight.w700),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: const Color(0xFF27272A),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFF3F3F46)),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      DentalPrivacyConsentContent.section1Heading,
-                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    for (final p in DentalPrivacyConsentContent.section1Paragraphs) ...[
-                      Text(p, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.45)),
-                      const SizedBox(height: 6),
-                    ],
-                    const Text(
-                      DentalPrivacyConsentContent.section2Heading,
-                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      DentalPrivacyConsentContent.section2Intro,
-                      style: TextStyle(color: Colors.white70, fontSize: 12, height: 1.45),
-                    ),
-                    for (final b in DentalPrivacyConsentContent.section2Bullets)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8, top: 3),
-                        child: Text('• $b', style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4)),
-                      ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      DentalPrivacyConsentContent.section3Heading,
-                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    for (int i = 0; i < DentalPrivacyConsentContent.section3NumberedItems.length; i++)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8, top: 3),
-                        child: Text(
-                          '${i + 1}. ${DentalPrivacyConsentContent.section3NumberedItems[i]}',
-                          style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4),
-                        ),
-                      ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      DentalPrivacyConsentContent.section4Heading,
-                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    for (final p in DentalPrivacyConsentContent.section4Paragraphs) ...[
-                      Text(p, style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.45)),
-                      const SizedBox(height: 4),
-                    ],
-                    const SizedBox(height: 4),
-                    const Text(
-                      DentalPrivacyConsentContent.section5Heading,
-                      style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 4),
-                    for (final b in DentalPrivacyConsentContent.section5Bullets)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8, top: 3),
-                        child: Text('• $b', style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.4)),
-                      ),
-                    const SizedBox(height: 8),
-                    const Text(
-                      '${DentalPrivacyConsentContent.dpoCompany} — ${DentalPrivacyConsentContent.dpoTitle} (${DentalPrivacyConsentContent.dpoEmailLine})',
-                      style: TextStyle(color: Colors.white60, fontSize: 11.5),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                children: const [
-                  Icon(Icons.check_box, color: Color(0xFF38BDF8), size: 20),
-                  SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '${DentalPrivacyConsentContent.consentQuestion} Yes',
-                      style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
-                    ),
-                  ),
-                ],
-              ),
-              if (savedDentalConsent != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF27272A),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: const Color(0xFF3F3F46)),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        DentalPrivacyConsentContent.promoHeading,
-                        style: TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        savedDentalConsent.optOutPromotional
-                            ? DentalPrivacyConsentContent.channelOptOut
-                            : (savedDentalConsent.promotionalChannels.isNotEmpty
-                                ? savedDentalConsent.promotionalChannels.join(', ')
-                                : 'None selected'),
-                        style: const TextStyle(color: Colors.white70, fontSize: 12),
-                      ),
-                      if (savedDentalConsent.hcpName.isNotEmpty ||
-                          savedDentalConsent.prcNumber.isNotEmpty ||
-                          savedDentalConsent.specialty.isNotEmpty ||
-                          savedDentalConsent.clinicPractice.isNotEmpty ||
-                          savedDentalConsent.consentDate.isNotEmpty) ...[
-                        const Divider(height: 16, color: Color(0xFF3F3F46)),
-                        if (savedDentalConsent.hcpName.isNotEmpty)
-                          Text('HCP Name: ${savedDentalConsent.hcpName}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                        if (savedDentalConsent.prcNumber.isNotEmpty)
-                          Text('PRC Number: ${savedDentalConsent.prcNumber}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                        if (savedDentalConsent.specialty.isNotEmpty)
-                          Text('Specialty: ${savedDentalConsent.specialty}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                        if (savedDentalConsent.clinicPractice.isNotEmpty)
-                          Text('Clinic/Practice: ${savedDentalConsent.clinicPractice}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                        if (savedDentalConsent.consentDate.isNotEmpty)
-                          Text('Date: ${savedDentalConsent.consentDate}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-              const SizedBox(height: 20),
-            ] else ...[
-              const Text('PRIVACY NOTICE AND CONSENT', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
+            const Text('PRIVACY NOTICE AND CONSENT', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             const Text(
               'Please read the agreement carefully and then sign or take a group photo as proof of consent.',
@@ -1596,7 +1320,6 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.4),
             ),
             const SizedBox(height: 20),
-            ],
 
             const Text('Affix signature and/or take a group photo', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
             const SizedBox(height: 10),
@@ -1788,16 +1511,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               children: [
                 Expanded(child: _buildReadonlyField('First Name *', submission.firstName ?? 'N/A', isMandatory: true)),
                 const SizedBox(width: 8),
-                Expanded(
-                  child: _buildReadonlyField(
-                    'Middle Name',
-                    (submission.middleName != null &&
-                            submission.middleName!.trim().isNotEmpty &&
-                            submission.middleName!.trim() != '-')
-                        ? submission.middleName!.trim()
-                        : 'N/A',
-                  ),
-                ),
+                Expanded(child: _buildReadonlyField('Middle Name *', submission.middleName ?? 'N/A', isMandatory: true)),
               ],
             ),
             const SizedBox(height: 10),
@@ -1805,18 +1519,16 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               children: [
                 Expanded(child: _buildReadonlyField('Last Name *', submission.lastName ?? 'N/A', isMandatory: true)),
                 const SizedBox(width: 8),
-                Expanded(
-                  child: _buildReadonlyField(
-                    'PRC Number',
-                    (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty)
-                        ? submission.prcNumber!.trim()
-                        : 'N/A',
-                  ),
-                ),
+                Expanded(child: _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A')),
               ],
             ),
             const SizedBox(height: 10),
-            _buildReadonlyField('Birth Date', submission.birthDate ?? 'N/A'),
+            _buildReadonlyField(
+              'PRC Number',
+              (submission.prcNumber != null && submission.prcNumber!.trim().isNotEmpty)
+                  ? submission.prcNumber!.trim()
+                  : 'N/A',
+            ),
             const SizedBox(height: 20),
 
             const Text('SPECIALIZATION / TYPE / PRACTICE', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
@@ -3027,24 +2739,14 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     ),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
-                        value: _practiceFilter == 'All'
-                            ? 'All'
-                            : (HcpPracticeResolver.matchDropdownValue(
-                                  HcpPracticeResolver.ensureOptionPresent(
-                                    _hcpPracticeOptions,
-                                    _practiceFilter,
-                                  ),
-                                  _practiceFilter,
-                                ) ??
-                                'All'),
+                        value: _practiceFilter,
                         dropdownColor: const Color(0xFF0F172A),
                         style: const TextStyle(color: Colors.white, fontSize: 12),
-                        items: [
-                          const DropdownMenuItem(value: 'All', child: Text('Practice: All')),
-                          ...HcpPracticeResolver.ensureOptionPresent(
-                            _hcpPracticeOptions,
-                            _practiceFilter == 'All' ? null : _practiceFilter,
-                          ).map((p) => DropdownMenuItem<String>(value: p, child: Text(p))),
+                        items: const [
+                          DropdownMenuItem(value: 'All', child: Text('Practice: All')),
+                          DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
+                          DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
+                          DropdownMenuItem(value: 'Both', child: Text('Both')),
                         ],
                         onChanged: (val) {
                           if (val != null) setState(() => _practiceFilter = val);
@@ -3355,7 +3057,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                               ),
                               Container(width: 1, color: Colors.white24, margin: const EdgeInsets.symmetric(horizontal: 6)),
                               SizedBox(
-                                width: 68,
+                                width: 55,
                                 child: Builder(
                                   builder: (_) {
                                     final total = _getProgramTotalCount(apiService);
@@ -3528,45 +3230,11 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                     children: [
                                                       const Icon(Icons.calendar_today_rounded, size: 12, color: Color(0xFF64748B)),
                                                       const SizedBox(width: 4),
-                                                      Expanded(
-                                                        child: Text(
-                                                          _formatSubmissionDate12Hr(item.submissionDate),
-                                                          style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
-                                                          overflow: TextOverflow.ellipsis,
-                                                        ),
+                                                      Text(
+                                                        _formatSubmissionDate12Hr(item.submissionDate),
+                                                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
                                                       ),
-                                                      if (_isDraftSubmission(item)) ...[
-                                                        const SizedBox(width: 6),
-                                                        InkWell(
-                                                          key: Key('submission_card_edit_draft_${item.name ?? idx}'),
-                                                          borderRadius: BorderRadius.circular(6),
-                                                          onTap: () => _openDraftEditor(item),
-                                                          child: Container(
-                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                                            decoration: BoxDecoration(
-                                                              color: const Color(0xFFF0FDFA),
-                                                              borderRadius: BorderRadius.circular(6),
-                                                              border: Border.all(color: const Color(0xFF0F766E)),
-                                                            ),
-                                                            child: const Row(
-                                                              mainAxisSize: MainAxisSize.min,
-                                                              children: [
-                                                                Icon(Icons.edit_outlined, size: 12, color: Color(0xFF0F766E)),
-                                                                SizedBox(width: 4),
-                                                                Text(
-                                                                  'Edit Draft',
-                                                                  style: TextStyle(
-                                                                    color: Color(0xFF0F766E),
-                                                                    fontSize: 11,
-                                                                    fontWeight: FontWeight.bold,
-                                                                  ),
-                                                                ),
-                                                              ],
-                                                            ),
-                                                          ),
-                                                        ),
-                                                        const SizedBox(width: 6),
-                                                      ],
+                                                      const Spacer(),
                                                       Text(
                                                         item.name ?? '',
                                                         style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
@@ -3694,48 +3362,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                   ),
                                                 ),
                                                 const SizedBox(width: 6),
-                                                SizedBox(
-                                                  width: 68,
-                                                  child: _isDraftSubmission(item)
-                                                      ? Align(
-                                                          alignment: Alignment.centerRight,
-                                                          child: Tooltip(
-                                                            message: 'Edit Draft (Step 1 – Review)',
-                                                            child: InkWell(
-                                                              key: Key('submission_row_edit_draft_${item.name ?? idx}'),
-                                                              borderRadius: BorderRadius.circular(6),
-                                                              onTap: () => _openDraftEditor(item),
-                                                              child: Container(
-                                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                                                decoration: BoxDecoration(
-                                                                  color: const Color(0xFFF0FDFA),
-                                                                  borderRadius: BorderRadius.circular(6),
-                                                                  border: Border.all(color: const Color(0xFF0F766E)),
-                                                                ),
-                                                                child: const FittedBox(
-                                                                  fit: BoxFit.scaleDown,
-                                                                  child: Row(
-                                                                    mainAxisSize: MainAxisSize.min,
-                                                                    children: [
-                                                                      Icon(Icons.edit_outlined, size: 11, color: Color(0xFF0F766E)),
-                                                                      SizedBox(width: 2),
-                                                                      Text(
-                                                                        'Edit',
-                                                                        style: TextStyle(
-                                                                          color: Color(0xFF0F766E),
-                                                                          fontSize: 10,
-                                                                          fontWeight: FontWeight.bold,
-                                                                        ),
-                                                                      ),
-                                                                    ],
-                                                                  ),
-                                                                ),
-                                                              ),
-                                                            ),
-                                                          ),
-                                                        )
-                                                      : const SizedBox.shrink(),
-                                                ),
+                                                const SizedBox(width: 55),
                                               ],
                                             ),
                                           ),

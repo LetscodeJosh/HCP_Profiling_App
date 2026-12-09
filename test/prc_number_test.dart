@@ -6,19 +6,12 @@ import 'package:hcp_profiling/models/hcp.dart';
 import 'package:hcp_profiling/models/hcp_account.dart';
 import 'package:hcp_profiling/models/lookup_models.dart';
 import 'package:hcp_profiling/models/submission.dart';
-import 'package:hcp_profiling/screens/doctor_account_screen.dart';
 import 'package:hcp_profiling/screens/hcp_wizard_screen.dart';
 import 'package:hcp_profiling/services/api_service.dart';
 import 'package:hcp_profiling/services/db_helper.dart';
 
 class _MockPrcWizardApiService extends ApiService {
-  final List<HcpAccount> mockAccounts;
-  final List<Hcp> mockDoctors;
-
-  _MockPrcWizardApiService({
-    this.mockAccounts = const [],
-    this.mockDoctors = const [],
-  }) : super.forTest() {
+  _MockPrcWizardApiService() : super.forTest() {
     setOfflineStoreForTesting(InMemoryOfflineSyncStore());
     setOfflineModeForTesting(true);
     applyPositionForTesting(
@@ -31,14 +24,7 @@ class _MockPrcWizardApiService extends ApiService {
   }
 
   @override
-  Future<List<Hcp>> fetchDoctors({bool forceRefresh = false}) async => mockDoctors;
-
-  @override
-  Future<List<HcpAccount>> fetchHcpAccounts({
-    bool enableAutoRollover = true,
-    DateTime? referenceDate,
-  }) async =>
-      mockAccounts;
+  Future<List<Hcp>> fetchDoctors({bool forceRefresh = false}) async => const [];
 
   @override
   Future<List<Institution>> fetchInstitutions({bool forceRefresh = false}) async => const [];
@@ -211,8 +197,6 @@ void main() {
       final prcFieldFinder = find.byKey(const Key('wizard_step2_prc_number'));
       expect(prcFieldFinder, findsOneWidget);
       expect(find.text('0123456'), findsOneWidget);
-      expect(find.text('Middle Name'), findsOneWidget);
-      expect(find.text('Middle Name *'), findsNothing);
 
       await tester.enterText(prcFieldFinder, '0777888');
       await tester.pump();
@@ -259,86 +243,6 @@ void main() {
       final prcFieldFinder = find.byKey(const Key('wizard_step2_prc_number'));
       expect(prcFieldFinder, findsOneWidget);
       expect(find.text('0045678'), findsOneWidget);
-      expect(find.text('Middle Name'), findsOneWidget);
-      expect(find.text('Middle Name *'), findsNothing);
-
-      await tester.pumpWidget(const SizedBox.shrink());
-      api.dispose();
-    });
-  });
-
-  group('DoctorAccountScreen PRC Number display vs HCP ID fallback', () {
-    testWidgets('shows PRC Number instead of HCP Account ID when available, and falls back to ID when absent', (tester) async {
-      SharedPreferences.setMockInitialValues({});
-      tester.view.physicalSize = const Size(1280, 900);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      final api = _MockPrcWizardApiService(
-        mockDoctors: [
-          Hcp(
-            name: 'HCP-00101',
-            firstName: 'Maria',
-            lastName: 'Santos',
-            prcNumber: '0123456',
-            hcpType: 'HCP-TYPE-01',
-            hcpPractice: 'Dispensing',
-          ),
-          Hcp(
-            name: 'HCP-00102',
-            firstName: 'Juan',
-            lastName: 'Reyes',
-            hcpType: 'HCP-TYPE-01',
-            hcpPractice: 'Prescribing',
-          ),
-        ],
-        mockAccounts: [
-          HcpAccount(
-            name: 'HCP-ACC-00101',
-            accountName: 'Abbott Diabetes Care',
-            userId: 'medrep.dev@profinsights.biz',
-            hcp: 'HCP-00101',
-            hcpName: 'Maria Santos',
-            prcNumber: '0123456',
-            isActive: true,
-          ),
-          HcpAccount(
-            name: 'HCP-ACC-00102',
-            accountName: 'Abbott Diabetes Care',
-            userId: 'medrep.dev@profinsights.biz',
-            hcp: 'HCP-00102',
-            hcpName: 'Juan Reyes',
-            isActive: true,
-          ),
-        ],
-      );
-      api.applyPositionForTesting(
-        roleProfile: 'System Manager',
-        roleNames: ['System Manager'],
-        email: 'admin@profinsights.biz',
-        designation: 'System Manager',
-        branch: 'All',
-      );
-
-      await tester.pumpWidget(
-        ChangeNotifierProvider<ApiService>.value(
-          value: api,
-          child: const MaterialApp(
-            home: DoctorAccountScreen(),
-          ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
-      await tester.pump(const Duration(milliseconds: 300));
-
-      // Doctor with PRC displays PRC Number instead of HCP-ACC ID
-      expect(find.text('PRC: 0123456'), findsOneWidget);
-      expect(find.text('HCP-ACC-00101'), findsNothing);
-
-      // Doctor without PRC falls back gracefully to HCP Account ID
-      expect(find.text('HCP-ACC-00102'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       api.dispose();

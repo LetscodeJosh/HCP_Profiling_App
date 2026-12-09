@@ -161,9 +161,7 @@ class Hcp {
           : null,
       hcpPhoto: json['hcp_photo'],
       hcpType: DataSanitizer.cleanTrimProper(json['hcp_type'] ?? ''),
-      hcpPractice: (json['hcp_practice'] ?? '').toString().trim().isNotEmpty
-          ? (json['hcp_practice']).toString().trim()
-          : 'Both',
+      hcpPractice: DataSanitizer.cleanTrimProper(json['hcp_practice'] ?? 'Both'),
       isActive: json['is_active'] == 1 || json['is_active'] == true,
       isPendingApproval: json['is_pending_approval'] == 1 || json['is_pending_approval'] == true,
       specialties: (json['hcp_specialty'] as List? ?? json['specialties'] as List?)
