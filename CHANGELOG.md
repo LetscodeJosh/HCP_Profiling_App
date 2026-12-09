@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.1-alpha] - 2026-12-09
+### Shared `dev` Back-Merge Release (`versionName: 1.6.1`, `versionCode: 37`) — Back-Merge Signature Touch-Scroll & Human-Readable Review Tab Fixes
+- **What's New (Summary)**: Back-merged the Step 1 smooth finger-signing scroll lock and the human-readable Review tab Summary of Changes from `prod-dental` into `dev` so all future releases keep both fixes intact.
+- **Merged `fix/signature-touch-scroll` (`12dc5d5`)**:
+  - Replaced `GestureDetector` (`PanGestureRecognizer`) in `SignatureCanvas` with `RawGestureDetector` (`_SignatureDragGestureRecognizer`) claiming the Gesture Arena immediately on `PointerDownEvent`, preventing ancestor `SingleChildScrollView` from scrolling during finger signing.
+  - Added active-signing `NeverScrollableScrollPhysics` lock (`_isSigningNotifier` + `_step1ScrollController`), primary-pointer palm rejection, canvas bounds clamping, and smooth quadratic Bézier stroke rendering in `SignaturePainter`.
+- **Merged `fix/review_tab` (`738a922`)**:
+  - Replaced the raw `Changes JSON` monospace dump in `SubmissionHistoryScreen`'s Review tab (`case 4`) with clean, user-friendly **Summary of Changes** cards matching `HcpWizardScreen`'s Review screen (while silently stripping `geotag`).
+  - Added resolved `HCP Type` names, clear `[Empty]` markers, full child-table change summaries (`Added`, `Removed`, `Updated`, `Preferred`), **Survey & Detailing Assessment**, **Submission & Audit Summary**, and responsive `Wrap` headers.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.1-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.0-alpha] - 2026-12-09
 ### Shared `dev` Feature Release (`versionName: 1.6.0`, `versionCode: 33`) — Step 3 Survey Questionnaire (ERPNext HCP Survey Integration)
 - **What's New (Summary)**: Step 3 Survey Questionnaire now connects 1:1 to ERPNext `HCP Survey Template`, `HCP Survey Question`, `HCP Survey Answer`, and `HCP Survey Response`, linked directly with `HCP Profile Submission`.

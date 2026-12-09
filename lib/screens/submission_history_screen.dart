@@ -1869,31 +1869,73 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           ],
         );
 
-      case 4: // Changes View
+      case 4: // Review View (User-Friendly Summary of Changes)
         Map<String, dynamic>? parsedChanges;
         if (submission.changesJson != null && submission.changesJson!.trim().isNotEmpty) {
           try {
-            parsedChanges = jsonDecode(submission.changesJson!);
+            final decoded = jsonDecode(submission.changesJson!);
+            if (decoded is Map) {
+              parsedChanges = Map<String, dynamic>.from(decoded)..remove('geotag');
+            }
           } catch (_) {}
         }
 
-        final changesMap = parsedChanges != null && parsedChanges['changes'] is Map ? parsedChanges['changes'] as Map<String, dynamic> : null;
-        final basicInfoList = changesMap != null && changesMap['basic_information'] is List ? (changesMap['basic_information'] as List) : [];
-        final specAdded = changesMap != null && changesMap['specializations'] is Map && changesMap['specializations']['added'] is List ? (changesMap['specializations']['added'] as List) : [];
-        final specRemoved = changesMap != null && changesMap['specializations'] is Map && changesMap['specializations']['removed'] is List ? (changesMap['specializations']['removed'] as List) : [];
-        final wpAdded = changesMap != null && changesMap['workplaces'] is Map && changesMap['workplaces']['added'] is List ? (changesMap['workplaces']['added'] as List) : [];
-        final wpRemoved = changesMap != null && changesMap['workplaces'] is Map && changesMap['workplaces']['removed'] is List ? (changesMap['workplaces']['removed'] as List) : [];
-        final contactAdded = changesMap != null && changesMap['contact_information'] is Map && changesMap['contact_information']['added'] is List ? (changesMap['contact_information']['added'] as List) : [];
-        final contactRemoved = changesMap != null && changesMap['contact_information'] is Map && changesMap['contact_information']['removed'] is List ? (changesMap['contact_information']['removed'] as List) : [];
+        final Map<String, dynamic>? changesMap = parsedChanges != null
+            ? (parsedChanges['changes'] is Map
+                ? Map<String, dynamic>.from(parsedChanges['changes'] as Map)
+                : parsedChanges)
+            : null;
+        List<dynamic> readList(dynamic section, String key) {
+          if (section is Map && section[key] is List) {
+            return section[key] as List;
+          }
+          return const [];
+        }
+        dynamic readPreferred(dynamic section) {
+          if (section is Map) {
+            final pref = section['preferred'];
+            if (pref is Map && pref.isNotEmpty) return pref;
+            if (pref is String && pref.trim().isNotEmpty) return pref.trim();
+          }
+          return null;
+        }
+
+        final basicInfoList = changesMap != null && changesMap['basic_information'] is List
+            ? (changesMap['basic_information'] as List)
+            : const [];
+        final specSection = changesMap?['specializations'];
+        final specAdded = readList(specSection, 'added');
+        final specRemoved = readList(specSection, 'removed');
+        final specModified = readList(specSection, 'modified');
+        final specPreferred = readPreferred(specSection);
+
+        final wpSection = changesMap?['workplaces'];
+        final wpAdded = readList(wpSection, 'added');
+        final wpRemoved = readList(wpSection, 'removed');
+        final wpModified = readList(wpSection, 'modified');
+        final wpPreferred = readPreferred(wpSection);
+
+        final contactSection = changesMap?['contact_information'];
+        final contactAdded = readList(contactSection, 'added');
+        final contactRemoved = readList(contactSection, 'removed');
+        final contactModified = readList(contactSection, 'modified');
+        final contactPreferred = readPreferred(contactSection);
+
         final bool isNewDoc = submission.isNewDoctorSubmission;
         final bool isExistingDoc = !isNewDoc;
         final bool hasRecordedChanges = basicInfoList.isNotEmpty ||
             specAdded.isNotEmpty ||
             specRemoved.isNotEmpty ||
+            specModified.isNotEmpty ||
+            specPreferred != null ||
             wpAdded.isNotEmpty ||
             wpRemoved.isNotEmpty ||
+            wpModified.isNotEmpty ||
+            wpPreferred != null ||
             contactAdded.isNotEmpty ||
-            contactRemoved.isNotEmpty;
+            contactRemoved.isNotEmpty ||
+            contactModified.isNotEmpty ||
+            contactPreferred != null;
 
         final doctorDisplay = (submission.hcpFullName != null && submission.hcpFullName!.isNotEmpty)
             ? submission.hcpFullName!
@@ -1903,23 +1945,27 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   const Text('Summary of Changes', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF59E0B).withOpacity(0.18),
+                          color: const Color(0xFFF59E0B).withValues(alpha: 0.18),
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(color: const Color(0xFFF59E0B)),
                         ),
-                        child: Row(
+                        child: const Row(
                           mainAxisSize: MainAxisSize.min,
-                          children: const [
+                          children: [
                             Icon(Icons.person_add_alt_1_rounded, color: Color(0xFFF59E0B), size: 14),
                             SizedBox(width: 4),
                             Text(
@@ -1929,7 +1975,6 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                         decoration: BoxDecoration(
@@ -2173,6 +2218,12 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                 ),
                 const SizedBox(height: 16),
               ],
+
+              _buildReviewSurveyAndAuditSummary(
+                submission,
+                isNewDoc: true,
+                doctorDisplay: doctorDisplay,
+              ),
             ],
           );
         }
@@ -2180,23 +2231,27 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 const Text('Summary of Changes', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
                   children: [
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF2563EB).withOpacity(0.18),
+                        color: const Color(0xFF2563EB).withValues(alpha: 0.18),
                         borderRadius: BorderRadius.circular(12),
                         border: Border.all(color: const Color(0xFF2563EB)),
                       ),
-                      child: Row(
+                      child: const Row(
                         mainAxisSize: MainAxisSize.min,
-                        children: const [
+                        children: [
                           Icon(Icons.verified_user_rounded, color: Color(0xFF60A5FA), size: 14),
                           SizedBox(width: 4),
                           Text(
@@ -2206,7 +2261,6 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                         ],
                       ),
                     ),
-                    const SizedBox(width: 8),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
@@ -2260,170 +2314,223 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
             if (basicInfoList.isNotEmpty) ...[
               const Text('Basic Information', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              ...basicInfoList.map((b) => Padding(
-                padding: const EdgeInsets.only(bottom: 8.0),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF27272A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF3F3F46)),
+                ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(b['label'] ?? b['field'] ?? 'Field', style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 2),
-                    Text('From: "${b['old'] ?? ''}" → To: "${b['new'] ?? ''}"', style: const TextStyle(color: Colors.white, fontSize: 13)),
-                  ],
+                  children: basicInfoList.whereType<Map>().map((b) {
+                    final fieldKey = (b['field'] ?? '').toString().trim();
+                    final label = (b['label'] ?? _humanizeFieldName(fieldKey)).toString().trim();
+                    final oldVal = _formatChangeScalarValue(b['old'], fieldName: fieldKey);
+                    final newVal = _formatChangeScalarValue(b['new'], fieldName: fieldKey);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            label.isNotEmpty ? label : 'Field',
+                            style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'From: $oldVal  →  To: $newVal',
+                            style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
                 ),
-              )),
+              ),
               const SizedBox(height: 16),
             ],
 
             // Specializations Changes
-            if (specAdded.isNotEmpty || specRemoved.isNotEmpty) ...[
+            if (specAdded.isNotEmpty || specRemoved.isNotEmpty || specModified.isNotEmpty || specPreferred != null) ...[
               const Text('Specializations', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              if (specAdded.isNotEmpty) ...[
-                Row(
-                  children: const [
-                    Icon(Icons.check, color: Color(0xFF38BDF8), size: 16),
-                    SizedBox(width: 6),
-                    Text('Added', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13)),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF27272A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF3F3F46)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (specAdded.isNotEmpty) ...[
+                      const Row(
+                        children: [
+                          Icon(Icons.check, color: Color(0xFF38BDF8), size: 16),
+                          SizedBox(width: 6),
+                          Text('Added', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...specAdded.map((s) => Padding(
+                            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+                            child: Text(_formatSpecialtyChangeEntry(s), style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                          )),
+                    ],
+                    if (specRemoved.isNotEmpty) ...[
+                      if (specAdded.isNotEmpty) const SizedBox(height: 8),
+                      const Row(
+                        children: [
+                          Icon(Icons.remove_circle_outline, color: Color(0xFFEF4444), size: 16),
+                          SizedBox(width: 6),
+                          Text('Removed', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.bold, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...specRemoved.map((s) => Padding(
+                            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+                            child: Text(_formatSpecialtyChangeEntry(s), style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13)),
+                          )),
+                    ],
+                    if (specModified.isNotEmpty) ...[
+                      if (specAdded.isNotEmpty || specRemoved.isNotEmpty) const SizedBox(height: 8),
+                      _buildModifiedEntriesSection(specModified, _formatSpecialtyChangeEntry),
+                    ],
+                    if (specPreferred != null) ...[
+                      if (specAdded.isNotEmpty || specRemoved.isNotEmpty || specModified.isNotEmpty) const SizedBox(height: 8),
+                      _buildPreferredChangeSection('Preferred Specialty', specPreferred, _formatSpecialtyChangeEntry),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 4),
-                ...specAdded.map((s) {
-                  final rawSpec = (s['specialty_name'] ?? s['hcp_specialty'] ?? '').toString();
-                  final specName = LocationResolver.resolveSpecialtyName(rawSpec);
-                  final rawSub = (s['sub_specialty_name'] ?? s['sub_specialty'] ?? '').toString();
-                  final subName = (rawSub != '-' && rawSub.isNotEmpty) ? LocationResolver.resolveSpecialtyName(rawSub) : '';
-                  return Padding(
-                    padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
-                    child: Text('Specialty: ${specName.isNotEmpty ? specName : rawSpec}${subName.isNotEmpty ? ', Sub: $subName' : ''}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                  );
-                }),
-              ],
-              if (specRemoved.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: const [
-                    Icon(Icons.remove_circle_outline, color: Color(0xFFEF4444), size: 16),
-                    SizedBox(width: 6),
-                    Text('Removed', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.bold, fontSize: 13)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                ...specRemoved.map((s) {
-                  final rawSpec = (s['specialty_name'] ?? s['hcp_specialty'] ?? '').toString();
-                  final specName = LocationResolver.resolveSpecialtyName(rawSpec);
-                  return Padding(
-                    padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
-                    child: Text('Specialty: ${specName.isNotEmpty ? specName : rawSpec}', style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13)),
-                  );
-                }),
-              ],
+              ),
               const SizedBox(height: 16),
             ],
 
             // Workplaces Changes
-            if (wpAdded.isNotEmpty || wpRemoved.isNotEmpty) ...[
+            if (wpAdded.isNotEmpty || wpRemoved.isNotEmpty || wpModified.isNotEmpty || wpPreferred != null) ...[
               const Text('Workplaces', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              if (wpAdded.isNotEmpty) ...[
-                Row(
-                  children: const [
-                    Icon(Icons.check, color: Color(0xFF38BDF8), size: 16),
-                    SizedBox(width: 6),
-                    Text('Added', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13)),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF27272A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF3F3F46)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (wpAdded.isNotEmpty) ...[
+                      const Row(
+                        children: [
+                          Icon(Icons.check, color: Color(0xFF38BDF8), size: 16),
+                          SizedBox(width: 6),
+                          Text('Added', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...wpAdded.map((w) => Padding(
+                            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+                            child: Text(_formatWorkplaceChangeEntry(w), style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                          )),
+                    ],
+                    if (wpRemoved.isNotEmpty) ...[
+                      if (wpAdded.isNotEmpty) const SizedBox(height: 8),
+                      const Row(
+                        children: [
+                          Icon(Icons.remove_circle_outline, color: Color(0xFFEF4444), size: 16),
+                          SizedBox(width: 6),
+                          Text('Removed', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.bold, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...wpRemoved.map((w) => Padding(
+                            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+                            child: Text(_formatWorkplaceChangeEntry(w), style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13)),
+                          )),
+                    ],
+                    if (wpModified.isNotEmpty) ...[
+                      if (wpAdded.isNotEmpty || wpRemoved.isNotEmpty) const SizedBox(height: 8),
+                      _buildModifiedEntriesSection(wpModified, _formatWorkplaceChangeEntry),
+                    ],
+                    if (wpPreferred != null) ...[
+                      if (wpAdded.isNotEmpty || wpRemoved.isNotEmpty || wpModified.isNotEmpty) const SizedBox(height: 8),
+                      _buildPreferredChangeSection('Preferred Workplace', wpPreferred, _formatWorkplaceChangeEntry),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 4),
-                ...wpAdded.map((w) {
-                  final rawWp = (w['workplace_name'] ?? w['hcp_workplace'] ?? '').toString();
-                  final wpName = LocationResolver.resolveInstitutionName(rawWp);
-                  final rawProv = (w['province_name'] ?? w['province_title'] ?? '').toString();
-                  final provName = LocationResolver.resolveProvinceName(rawProv);
-                  return Padding(
-                    padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
-                    child: Text('${wpName.isNotEmpty ? wpName : rawWp}${provName.isNotEmpty ? " ($provName)" : ""}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                  );
-                }),
-              ],
-              if (wpRemoved.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: const [
-                    Icon(Icons.remove_circle_outline, color: Color(0xFFEF4444), size: 16),
-                    SizedBox(width: 6),
-                    Text('Removed', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.bold, fontSize: 13)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                ...wpRemoved.map((w) {
-                  final rawWp = (w['workplace_name'] ?? w['hcp_workplace'] ?? '').toString();
-                  final wpName = LocationResolver.resolveInstitutionName(rawWp);
-                  return Padding(
-                    padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
-                    child: Text(wpName.isNotEmpty ? wpName : rawWp, style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13)),
-                  );
-                }),
-              ],
+              ),
               const SizedBox(height: 16),
             ],
 
             // Contact Information Changes
-            if (contactAdded.isNotEmpty || contactRemoved.isNotEmpty) ...[
+            if (contactAdded.isNotEmpty || contactRemoved.isNotEmpty || contactModified.isNotEmpty || contactPreferred != null) ...[
               const Text('Contact Information', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
               const SizedBox(height: 8),
-              if (contactAdded.isNotEmpty) ...[
-                Row(
-                  children: const [
-                    Icon(Icons.check, color: Color(0xFF38BDF8), size: 16),
-                    SizedBox(width: 6),
-                    Text('Added', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13)),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF27272A),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFF3F3F46)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (contactAdded.isNotEmpty) ...[
+                      const Row(
+                        children: [
+                          Icon(Icons.check, color: Color(0xFF38BDF8), size: 16),
+                          SizedBox(width: 6),
+                          Text('Added', style: TextStyle(color: Color(0xFF38BDF8), fontWeight: FontWeight.bold, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...contactAdded.map((c) => Padding(
+                            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+                            child: Text(_formatContactChangeEntry(c), style: const TextStyle(color: Colors.white70, fontSize: 13)),
+                          )),
+                    ],
+                    if (contactRemoved.isNotEmpty) ...[
+                      if (contactAdded.isNotEmpty) const SizedBox(height: 8),
+                      const Row(
+                        children: [
+                          Icon(Icons.remove_circle_outline, color: Color(0xFFEF4444), size: 16),
+                          SizedBox(width: 6),
+                          Text('Removed', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.bold, fontSize: 13)),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...contactRemoved.map((c) => Padding(
+                            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+                            child: Text(_formatContactChangeEntry(c), style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13)),
+                          )),
+                    ],
+                    if (contactModified.isNotEmpty) ...[
+                      if (contactAdded.isNotEmpty || contactRemoved.isNotEmpty) const SizedBox(height: 8),
+                      _buildModifiedEntriesSection(contactModified, _formatContactChangeEntry),
+                    ],
+                    if (contactPreferred != null) ...[
+                      if (contactAdded.isNotEmpty || contactRemoved.isNotEmpty || contactModified.isNotEmpty) const SizedBox(height: 8),
+                      _buildPreferredChangeSection('Preferred Contact', contactPreferred, _formatContactChangeEntry),
+                    ],
                   ],
                 ),
-                const SizedBox(height: 4),
-                ...contactAdded.map((c) => Padding(
-                  padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
-                  child: Text('Contact No.: ${c['contact_number'] ?? "N/A"}, Email: ${c['email_address'] ?? "None"}', style: const TextStyle(color: Colors.white70, fontSize: 13)),
-                )),
-              ],
-              if (contactRemoved.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Row(
-                  children: const [
-                    Icon(Icons.remove_circle_outline, color: Color(0xFFEF4444), size: 16),
-                    SizedBox(width: 6),
-                    Text('Removed', style: TextStyle(color: Color(0xFFEF4444), fontWeight: FontWeight.bold, fontSize: 13)),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                ...contactRemoved.map((c) => Padding(
-                  padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
-                  child: Text('Contact No.: ${c['contact_number'] ?? "N/A"}, Email: ${c['email_address'] ?? "None"}', style: const TextStyle(color: Color(0xFFFCA5A5), fontSize: 13)),
-                )),
-              ],
+              ),
               const SizedBox(height: 16),
             ],
 
-            const SizedBox(height: 8),
-            const Text('Changes JSON', style: TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600)),
-            const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF0F172A),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFF334155)),
-              ),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Text(
-                  const JsonEncoder.withIndent('  ').convert(
-                    parsedChanges == null
-                        ? <String, dynamic>{}
-                        : (Map<String, dynamic>.from(parsedChanges)..remove('geotag')),
-                  ),
-                  style: const TextStyle(color: Color(0xFF38BDF8), fontFamily: 'monospace', fontSize: 11),
-                ),
-              ),
+            // User-Friendly Survey & Submission Audit Summary (matching HCP Profile Submission Review tab)
+            _buildReviewSurveyAndAuditSummary(
+              submission,
+              isNewDoc: false,
+              doctorDisplay: doctorDisplay,
             ),
             const SizedBox(height: 16),
           ],
@@ -2432,6 +2539,279 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       default:
         return const SizedBox();
     }
+  }
+
+  String _humanizeFieldName(String rawField) {
+    final cleaned = rawField.trim();
+    if (cleaned.isEmpty) return 'Field';
+    return cleaned
+        .split('_')
+        .where((part) => part.isNotEmpty)
+        .map((part) {
+          final lower = part.toLowerCase();
+          if (lower == 'hcp') return 'HCP';
+          if (lower == 'prc') return 'PRC';
+          if (lower == 'id') return 'ID';
+          return '${lower[0].toUpperCase()}${lower.substring(1)}';
+        })
+        .join(' ');
+  }
+
+  String _formatChangeScalarValue(dynamic raw, {String? fieldName}) {
+    if (raw == null) return '[Empty]';
+    final text = raw.toString().trim();
+    if (text.isEmpty || text == '-' || text.toLowerCase() == 'null') {
+      return '[Empty]';
+    }
+    final field = (fieldName ?? '').trim().toLowerCase();
+    if (field == 'hcp_type') {
+      final resolved = LocationResolver.resolveHcpTypeName(text);
+      return resolved.isNotEmpty ? resolved : text;
+    }
+    if (field == 'hcp_specialty' || field == 'sub_specialty') {
+      final resolved = LocationResolver.resolveSpecialtyName(text);
+      return resolved.isNotEmpty ? resolved : text;
+    }
+    if (field == 'hcp_workplace' || field == 'institution') {
+      final resolved = LocationResolver.resolveInstitutionName(text);
+      return resolved.isNotEmpty ? resolved : text;
+    }
+    return text;
+  }
+
+  String _formatSpecialtyChangeEntry(dynamic entry) {
+    if (entry is Map) {
+      final rawSpec = (entry['specialty_name'] ?? entry['hcp_specialty'] ?? entry['specialty'] ?? '').toString().trim();
+      final specName = LocationResolver.resolveSpecialtyName(rawSpec);
+      final rawSub = (entry['sub_specialty_name'] ?? entry['sub_specialty'] ?? '').toString().trim();
+      final subName = (rawSub.isNotEmpty && rawSub != '-') ? LocationResolver.resolveSpecialtyName(rawSub) : '';
+      final primarySpec = specName.isNotEmpty ? specName : (rawSpec.isNotEmpty ? rawSpec : 'Specialty');
+      return 'Specialty: $primarySpec${subName.isNotEmpty ? ', Sub: $subName' : ''}';
+    }
+    final raw = (entry ?? '').toString().trim();
+    if (raw.isEmpty) return '[Empty]';
+    final resolved = LocationResolver.resolveSpecialtyName(raw);
+    return resolved.isNotEmpty ? resolved : raw;
+  }
+
+  String _formatWorkplaceChangeEntry(dynamic entry) {
+    if (entry is Map) {
+      final rawWp = (entry['workplace_name'] ?? entry['hcp_workplace'] ?? entry['workplace'] ?? '').toString().trim();
+      final wpName = LocationResolver.resolveInstitutionName(rawWp);
+      final rawCity = (entry['city_title'] ?? entry['city_municipality'] ?? '').toString().trim();
+      final cityName = rawCity.isNotEmpty ? LocationResolver.resolveCityName(rawCity) : '';
+      final rawProv = (entry['province_title'] ?? entry['province_name'] ?? '').toString().trim();
+      final provName = rawProv.isNotEmpty ? LocationResolver.resolveProvinceName(rawProv) : '';
+      final locParts = [cityName, provName].where((v) => v.isNotEmpty).join(', ');
+      final displayWp = wpName.isNotEmpty ? wpName : (rawWp.isNotEmpty ? rawWp : 'Workplace');
+      return locParts.isNotEmpty ? '$displayWp ($locParts)' : displayWp;
+    }
+    final raw = (entry ?? '').toString().trim();
+    if (raw.isEmpty) return '[Empty]';
+    final resolved = LocationResolver.resolveInstitutionName(raw);
+    return resolved.isNotEmpty ? resolved : raw;
+  }
+
+  String _formatContactChangeEntry(dynamic entry) {
+    if (entry is Map) {
+      final phone = (entry['contact_number'] ?? '').toString().trim();
+      final email = (entry['email_address'] ?? '').toString().trim();
+      return 'Contact No.: ${phone.isNotEmpty ? phone : "N/A"}, Email: ${email.isNotEmpty ? email : "None"}';
+    }
+    final raw = (entry ?? '').toString().trim();
+    return raw.isNotEmpty ? raw : '[Empty]';
+  }
+
+  Widget _buildModifiedEntriesSection(List<dynamic> items, String Function(dynamic) formatter) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Row(
+          children: [
+            Icon(Icons.edit_outlined, color: Color(0xFFF59E0B), size: 16),
+            SizedBox(width: 6),
+            Text('Updated', style: TextStyle(color: Color(0xFFF59E0B), fontWeight: FontWeight.bold, fontSize: 13)),
+          ],
+        ),
+        const SizedBox(height: 4),
+        ...items.map((item) {
+          if (item is Map && (item.containsKey('old') || item.containsKey('new') || item.containsKey('from') || item.containsKey('to'))) {
+            final fromText = formatter(item['old'] ?? item['from']);
+            final toText = formatter(item['new'] ?? item['to']);
+            return Padding(
+              padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+              child: Text('From: $fromText  →  To: $toText', style: const TextStyle(color: Colors.white70, fontSize: 13)),
+            );
+          }
+          return Padding(
+            padding: const EdgeInsets.only(left: 22.0, bottom: 4.0),
+            child: Text(formatter(item), style: const TextStyle(color: Colors.white70, fontSize: 13)),
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildPreferredChangeSection(String title, dynamic preferredRaw, String Function(dynamic) formatter) {
+    String detail;
+    if (preferredRaw is Map &&
+        (preferredRaw.containsKey('old') ||
+            preferredRaw.containsKey('new') ||
+            preferredRaw.containsKey('from') ||
+            preferredRaw.containsKey('to'))) {
+      final fromText = formatter(preferredRaw['old'] ?? preferredRaw['from']);
+      final toText = formatter(preferredRaw['new'] ?? preferredRaw['to']);
+      detail = 'From: $fromText  →  To: $toText';
+    } else {
+      detail = formatter(preferredRaw);
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Icon(Icons.star_rounded, color: Color(0xFF10B981), size: 16),
+            const SizedBox(width: 6),
+            Text(title, style: const TextStyle(color: Color(0xFF10B981), fontWeight: FontWeight.bold, fontSize: 13)),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Padding(
+          padding: const EdgeInsets.only(left: 22.0, bottom: 2.0),
+          child: Text(detail, style: const TextStyle(color: Colors.white70, fontSize: 13)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildReviewSummaryRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8.0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 130,
+            child: Text(
+              label,
+              style: const TextStyle(color: Color(0xFFA1A1AA), fontSize: 12, fontWeight: FontWeight.w600),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReviewSurveyAndAuditSummary(
+    HcpProfileSubmission submission, {
+    required bool isNewDoc,
+    required String doctorDisplay,
+  }) {
+    final targetDisplay = submission.hcpName.trim().isNotEmpty && doctorDisplay.isNotEmpty
+        ? '${submission.hcpName.trim()} ($doctorDisplay)'
+        : (doctorDisplay.isNotEmpty ? doctorDisplay : (submission.hcpName.trim().isNotEmpty ? submission.hcpName.trim() : 'New Doctor'));
+    final workflowActionLabel = isNewDoc
+        ? 'Submit for Approval (Requires SFE Approval)'
+        : 'Submit for Processing (Direct Auto-Merge)';
+    final medrepDisplay = (submission.salesPerson != null && submission.salesPerson!.trim().isNotEmpty)
+        ? submission.salesPerson!.trim()
+        : (submission.medrepEmail ?? submission.userId ?? submission.owner ?? '-');
+    final consentLabel = submission.consentPrivacyUnderstood ? 'Verified & Acknowledged' : 'Pending Confirmation';
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (submission.answers.isNotEmpty) ...[
+          const Text('Survey & Detailing Assessment', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: const Color(0xFF27272A),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: const Color(0xFF3F3F46)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if ((submission.surveyTemplateTitle ?? submission.surveyTemplate ?? '').trim().isNotEmpty) ...[
+                  Text(
+                    (submission.surveyTemplateTitle ?? '').trim().isNotEmpty
+                        ? submission.surveyTemplateTitle!.trim()
+                        : submission.surveyTemplate!.trim(),
+                    style: const TextStyle(color: Color(0xFF38BDF8), fontSize: 12.5, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+                ...submission.answers.map((entry) {
+                  final qText = entry.questionText.trim().isNotEmpty ? entry.questionText.trim() : entry.surveyQuestion.trim();
+                  final ansText = SubmissionAnswer.formatAnswerForDisplay(entry.answer);
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.quiz_outlined, size: 14, color: Color(0xFF38BDF8)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: RichText(
+                            text: TextSpan(
+                              style: const TextStyle(color: Colors.white, fontSize: 12.5),
+                              children: [
+                                TextSpan(text: '$qText: ', style: const TextStyle(fontWeight: FontWeight.w600, color: Colors.white70)),
+                                TextSpan(text: ansText, style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF38BDF8))),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+              ],
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+
+        const Text('Submission & Audit Summary', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+        const SizedBox(height: 8),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: const Color(0xFF27272A),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: const Color(0xFF3F3F46)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildReviewSummaryRow('Doctor Target', targetDisplay),
+              _buildReviewSummaryRow('Workflow Action', workflowActionLabel),
+              _buildReviewSummaryRow('Workflow State', submission.workflowState ?? submission.status ?? 'Draft'),
+              _buildReviewSummaryRow('Active Program', (submission.accountOrProgram ?? '').trim().isNotEmpty ? submission.accountOrProgram!.trim() : 'General'),
+              _buildReviewSummaryRow('Profiling MedRep', medrepDisplay),
+              _buildReviewSummaryRow('Specializations', '${submission.specialties.length} specialty affiliation(s) encoded'),
+              _buildReviewSummaryRow('Workplaces', '${submission.workplaces.length} institution affiliation(s) encoded'),
+              _buildReviewSummaryRow('Contacts', '${submission.contacts.length} communication channel(s) registered'),
+              _buildReviewSummaryRow('Consent Status', consentLabel),
+              if (submission.answers.isNotEmpty)
+                _buildReviewSummaryRow('Survey Responses', '${submission.answers.length} question(s) answered in Step 3'),
+              _buildReviewSummaryRow('Timestamp', _formatSubmissionDate12Hr(submission.submissionDate)),
+            ],
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _buildReadonlyField(String label, String value, {bool isMandatory = false}) {
