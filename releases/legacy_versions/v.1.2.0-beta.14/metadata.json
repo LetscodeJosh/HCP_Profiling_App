@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.14",
+  "versionName": "1.2.0",
+  "buildNumber": 36,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.14",
+  "binariesDeferred": true,
+  "highlights": [
+    "Replaced raw Changes JSON dump in Submission History Review tab with a user-friendly Summary of Changes matching the HCP Profile Submission Review tab",
+    "Added resolved HCP Type labels, clean [Empty] markers, and Updated / Preferred change display for Specializations, Workplaces, and Contacts",
+    "Added Survey & Detailing Assessment and Submission & Audit Summary cards plus responsive Wrap header to eliminate mobile horizontal overflow",
+    "Preserved Environment.production (hris.pmii-marketing.com), Step 1 signature touch-scroll lock, Dental Consent + 5 opt_* fields, dynamic HCP Practice, Local Drafts, and Step 3 Survey Questionnaire"
+  ]
+}

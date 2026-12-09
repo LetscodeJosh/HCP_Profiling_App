@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.14] - 2026-12-09 (prod-dental, Build 36)
+### Dental Production Bug Fix (`versionName: 1.2.0`, `versionCode: 36`, `prod-dental`) — User-Friendly Summary of Changes in Review Tab
+- **What's New (Summary)**: Replaced the raw `Changes JSON` code block in the HCP Profile Submission Review tab with a clear, human-readable **Summary of Changes** matching the profiling wizard's Review screen.
+- **Merged `fix/review_tab` (`738a922`) into `prod-dental`**:
+  - Removed the raw `Changes JSON` monospace block from `SubmissionHistoryScreen`'s Review tab (`case 4`), while preserving silent `geotag` stripping before display.
+  - Upgraded the structured **Summary of Changes** renderer to display resolved `HCP Type` names, clean `[Empty]` labels for blank values, and full child-table changes (`Added`, `Removed`, `Updated`, and `Preferred` changes for Specializations, Workplaces, and Contacts) inside clean bordered cards.
+  - Added **Survey & Detailing Assessment** and **Submission & Audit Summary** cards to the Review tab for both New Doctor and Existing Doctor submissions, matching `HcpWizardScreen`'s Review tab 1:1, and fixed responsive header wrapping to prevent horizontal overflow on narrow mobile screens.
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), Step 1 signature touch-scroll lock, Dental Privacy Consent + 5 `opt_*` promotional checkboxes, dynamic `HCP Practice`, Local-First Save as Draft, and Step 3 Survey Questionnaire 100% intact.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.14` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.13] - 2026-12-09 (prod-dental, Build 35)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 35`, `prod-dental`) — Step 3 Survey Questionnaire (ERPNext HCP Survey Integration)
 - **What's New (Summary)**: Promoted Step 3 Survey Questionnaire (`staging-dental` `v.1.2.0-beta.12`) to `prod-dental`, connecting 1:1 to ERPNext `HCP Survey Template`, `HCP Survey Question`, `HCP Survey Answer`, and `HCP Survey Response` linked with `HCP Profile Submission`—while preserving `Environment.production` (`https://hris.pmii-marketing.com`), the Step 1 signature touch-scroll fix, Betadine URT Dental Privacy Consent, all 5 `opt_*` promotional consent checkboxes, dynamic `HCP Practice`, and Local-First Save as Draft 100% intact.
