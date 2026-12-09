@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../models/local_submission_draft.dart';
 import '../models/submission.dart';
 import '../models/lookup_models.dart';
 import '../models/hcp.dart';
@@ -21,6 +22,7 @@ class SubmissionHistoryScreen extends StatefulWidget {
 
 class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   List<HcpProfileSubmission> _submissions = [];
+  Map<String, LocalSubmissionDraft> _localDraftsById = {};
   bool _isLoading = true;
   ApiService? _listeningApiService;
   int _lastObservedSyncVersion = 0;
@@ -88,12 +90,22 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     try {
       final results = await Future.wait([
         apiService.fetchSubmissions(),
+        apiService.fetchLocalSubmissionDrafts().catchError((_) => <LocalSubmissionDraft>[]),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
       ]);
-      final items = results[0] as List<HcpProfileSubmission>;
+      final serverItems = results[0] as List<HcpProfileSubmission>;
+      final localDrafts = results[1] as List<LocalSubmissionDraft>;
+      final draftMap = <String, LocalSubmissionDraft>{
+        for (final d in localDrafts) d.draftId: d,
+      };
+      final items = <HcpProfileSubmission>[
+        ...localDrafts.map((d) => d.toDisplaySubmission()),
+        ...serverItems,
+      ];
       if (!mounted) return;
       setState(() {
+        _localDraftsById = draftMap;
         _submissions = items;
         _isLoading = false;
         // Prune any selected items that no longer exist or are not pending approval
@@ -381,8 +393,11 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     }
 
     // District / Territory Isolation for both DSM (managed district) and MedRep (assigned territory)
+    // Local unsent Drafts are already owner-scoped to the signed-in user, so always keep them visible.
     if (!apiService.isAdmin && !apiService.isSfe) {
-      list = list.where((item) => apiService.canCurrentUserAccessSubmission(item)).toList();
+      list = list
+          .where((item) => item.isSavedLocalDraft || apiService.canCurrentUserAccessSubmission(item))
+          .toList();
     }
 
     // 2. Optional personal submissions filter for Admin / SFE
@@ -460,8 +475,11 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     }
 
     // District / Territory Isolation for both DSM (managed district) and MedRep (assigned territory)
+    // Local unsent Drafts are already owner-scoped to the signed-in user, so always keep them visible.
     if (!apiService.isAdmin && !apiService.isSfe) {
-      list = list.where((item) => apiService.canCurrentUserAccessSubmission(item)).toList();
+      list = list
+          .where((item) => item.isSavedLocalDraft || apiService.canCurrentUserAccessSubmission(item))
+          .toList();
     }
 
     // 2. Optional personal submissions filter for Admin / SFE
@@ -569,7 +587,68 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     ).then((_) => _loadSubmissions());
   }
 
+  Future<void> _openLocalDraft(HcpProfileSubmission item) async {
+    final draftId = item.localDraftId ?? item.name ?? '';
+    if (draftId.isEmpty) return;
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final draft = _localDraftsById[draftId] ?? await apiService.getLocalSubmissionDraftById(draftId);
+    if (!mounted) return;
+    if (draft == null) {
+      await _loadSubmissions();
+      return;
+    }
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => HcpWizardScreen(localDraft: draft)),
+    );
+    if (!mounted) return;
+    await _loadSubmissions();
+  }
+
+  Future<void> _confirmDeleteLocalDraft(HcpProfileSubmission item) async {
+    final draftId = item.localDraftId ?? item.name ?? '';
+    if (draftId.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dlgCtx) => AlertDialog(
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+        title: const Text(
+          'Discard Local Draft?',
+          style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.bold, fontSize: 16),
+        ),
+        content: Text(
+          'Delete "${item.hcpFullName ?? draftId}" from this device? This local draft has not been submitted to ERPNext.',
+          style: const TextStyle(color: Color(0xFF475569), fontSize: 13),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dlgCtx, false),
+            child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B))),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(dlgCtx, true),
+            child: const Text('Discard'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    await apiService.deleteLocalSubmissionDraft(draftId);
+    if (!mounted) return;
+    await _loadSubmissions();
+  }
+
   void _showSubmissionDetail(HcpProfileSubmission submission) {
+    if (submission.isSavedLocalDraft) {
+      _openLocalDraft(submission);
+      return;
+    }
     int activeDetailTab = 0;
     HcpProfileSubmission currentSub = submission;
     bool isFetchingFull = submission.name != null && !submission.isOfflinePendingSync;
@@ -2342,6 +2421,29 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   }
 
   Widget _buildStatusBadge(HcpProfileSubmission item) {
+    if (item.isSavedLocalDraft) {
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0F766E),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.save_outlined, color: Colors.white, size: 12),
+              SizedBox(width: 4),
+              Text(
+                'Draft (Local)',
+                style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     if (item.isOfflinePendingSync) {
       final hasErr = item.syncError != null && item.syncError!.trim().isNotEmpty;
       return Container(
@@ -3057,7 +3159,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                               ),
                               Container(width: 1, color: Colors.white24, margin: const EdgeInsets.symmetric(horizontal: 6)),
                               SizedBox(
-                                width: 55,
+                                width: 84,
                                 child: Builder(
                                   builder: (_) {
                                     final total = _getProgramTotalCount(apiService);
@@ -3230,17 +3332,61 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                     children: [
                                                       const Icon(Icons.calendar_today_rounded, size: 12, color: Color(0xFF64748B)),
                                                       const SizedBox(width: 4),
-                                                      Text(
-                                                        _formatSubmissionDate12Hr(item.submissionDate),
-                                                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                                                      Expanded(
+                                                        child: Text(
+                                                          _formatSubmissionDate12Hr(item.submissionDate),
+                                                          style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
                                                       ),
-                                                      const Spacer(),
-                                                      Text(
-                                                        item.name ?? '',
-                                                        style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
-                                                      ),
-                                                      const SizedBox(width: 2),
-                                                      const Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFF94A3B8)),
+                                                      if (item.isSavedLocalDraft) ...[
+                                                        const SizedBox(width: 6),
+                                                        InkWell(
+                                                          key: Key('submission_card_resume_draft_${item.name ?? idx}'),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                          onTap: () => _openLocalDraft(item),
+                                                          child: Container(
+                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                            decoration: BoxDecoration(
+                                                              color: const Color(0xFFF0FDFA),
+                                                              borderRadius: BorderRadius.circular(6),
+                                                              border: Border.all(color: const Color(0xFF0F766E)),
+                                                            ),
+                                                            child: const Row(
+                                                              mainAxisSize: MainAxisSize.min,
+                                                              children: [
+                                                                Icon(Icons.edit_outlined, size: 12, color: Color(0xFF0F766E)),
+                                                                SizedBox(width: 4),
+                                                                Text(
+                                                                  'Resume',
+                                                                  style: TextStyle(
+                                                                    color: Color(0xFF0F766E),
+                                                                    fontSize: 11,
+                                                                    fontWeight: FontWeight.bold,
+                                                                  ),
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 4),
+                                                        InkWell(
+                                                          key: Key('submission_delete_draft_${item.name ?? idx}'),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                          onTap: () => _confirmDeleteLocalDraft(item),
+                                                          child: const Padding(
+                                                            padding: EdgeInsets.all(4),
+                                                            child: Icon(Icons.delete_outline_rounded, size: 16, color: Color(0xFFDC2626)),
+                                                          ),
+                                                        ),
+                                                      ] else ...[
+                                                        Text(
+                                                          item.name ?? '',
+                                                          style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
+                                                        ),
+                                                        const SizedBox(width: 2),
+                                                        const Icon(Icons.chevron_right_rounded, size: 16, color: Color(0xFF94A3B8)),
+                                                      ],
                                                     ],
                                                   ),
                                                 ],
@@ -3362,7 +3508,58 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                   ),
                                                 ),
                                                 const SizedBox(width: 6),
-                                                const SizedBox(width: 55),
+                                                SizedBox(
+                                                  width: 84,
+                                                  child: item.isSavedLocalDraft
+                                                      ? FittedBox(
+                                                          fit: BoxFit.scaleDown,
+                                                          alignment: Alignment.centerRight,
+                                                          child: Row(
+                                                            mainAxisSize: MainAxisSize.min,
+                                                            children: [
+                                                              InkWell(
+                                                                key: Key('submission_row_resume_draft_${item.name ?? idx}'),
+                                                                borderRadius: BorderRadius.circular(6),
+                                                                onTap: () => _openLocalDraft(item),
+                                                                child: Container(
+                                                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                                                  decoration: BoxDecoration(
+                                                                    color: const Color(0xFFF0FDFA),
+                                                                    borderRadius: BorderRadius.circular(6),
+                                                                    border: Border.all(color: const Color(0xFF0F766E)),
+                                                                  ),
+                                                                  child: const Row(
+                                                                    mainAxisSize: MainAxisSize.min,
+                                                                    children: [
+                                                                      Icon(Icons.edit_outlined, size: 11, color: Color(0xFF0F766E)),
+                                                                      SizedBox(width: 3),
+                                                                      Text(
+                                                                        'Edit',
+                                                                        style: TextStyle(
+                                                                          color: Color(0xFF0F766E),
+                                                                          fontSize: 10,
+                                                                          fontWeight: FontWeight.bold,
+                                                                        ),
+                                                                      ),
+                                                                    ],
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                              const SizedBox(width: 4),
+                                                              InkWell(
+                                                                key: Key('submission_delete_draft_${item.name ?? idx}'),
+                                                                borderRadius: BorderRadius.circular(6),
+                                                                onTap: () => _confirmDeleteLocalDraft(item),
+                                                                child: const Padding(
+                                                                  padding: EdgeInsets.all(3),
+                                                                  child: Icon(Icons.delete_outline_rounded, size: 15, color: Color(0xFFDC2626)),
+                                                                ),
+                                                              ),
+                                                            ],
+                                                          ),
+                                                        )
+                                                      : const SizedBox.shrink(),
+                                                ),
                                               ],
                                             ),
                                           ),

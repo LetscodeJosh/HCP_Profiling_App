@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
+import '../models/local_submission_draft.dart';
 import '../models/submission.dart';
 import '../models/lookup_models.dart';
 import '../services/api_service.dart';
@@ -24,6 +25,7 @@ class HcpWizardScreen extends StatefulWidget {
   final bool isNewDoctor;
   final HcpProfileSubmission? existingSubmission;
   final bool isResubmission;
+  final LocalSubmissionDraft? localDraft;
 
   const HcpWizardScreen({
     Key? key,
@@ -31,6 +33,7 @@ class HcpWizardScreen extends StatefulWidget {
     this.isNewDoctor = false,
     this.existingSubmission,
     this.isResubmission = false,
+    this.localDraft,
   }) : super(key: key);
 
   @override
@@ -40,6 +43,17 @@ class HcpWizardScreen extends StatefulWidget {
 class _HcpWizardScreenState extends State<HcpWizardScreen> {
   int _currentStep = 0;
   bool _isLoading = false;
+
+  // Local-First Draft State (saved strictly on-device until submitted for approval or processing)
+  String? _activeLocalDraftId;
+  String? _savedLocalConsentSignature;
+  String? _lastDraftSavedAt;
+  bool _isSavingDraft = false;
+  bool _hasBeenSubmitted = false;
+  bool _consentPhotoExplicitlyRemoved = false;
+
+  bool get _canShowSaveDraftButton => !widget.isResubmission && !_hasBeenSubmitted;
+  bool get _isLocalDraftSession => widget.localDraft != null || _activeLocalDraftId != null;
 
   // Step 1: Consent State
   bool _consentGiven = false;
@@ -97,7 +111,93 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.isResubmission && widget.existingSubmission != null) {
+    if (widget.localDraft != null) {
+      final draft = widget.localDraft!;
+      final sub = draft.submission;
+      _activeLocalDraftId = draft.draftId;
+      _lastDraftSavedAt = draft.updatedAt;
+      _savedLocalConsentSignature = sub.consentSignature;
+      _isCreatingNewDoctor = draft.isNewDoctor;
+      _consentGiven = sub.consentPrivacyUnderstood;
+      _capturedGeotag = sub.geotag;
+      _selectedHcpType = sub.hcpType ?? 'HCP-TYPE-01';
+      _selectedPractice = sub.hcpPractice ?? 'Dispensing';
+      if (sub.accountOrProgram != null && sub.accountOrProgram!.isNotEmpty) {
+        _selectedProgram = sub.accountOrProgram!;
+      } else if (draft.program.isNotEmpty) {
+        _selectedProgram = draft.program;
+      }
+      if (sub.territory != null && sub.territory!.isNotEmpty) {
+        _selectedTerritory = sub.territory!;
+      }
+      _territoryManagerController = TextEditingController(text: sub.salesPerson ?? '');
+      final rawFull = (sub.hcpFullName ?? '').trim();
+      final computedName = '${sub.firstName ?? ''} ${sub.lastName ?? ''}'.trim();
+      _hcpFullNameController = TextEditingController(
+        text: (rawFull.isNotEmpty && !rawFull.startsWith('Untitled Draft')) ? rawFull : computedName,
+      );
+      _firstNameController = TextEditingController(text: sub.firstName ?? '');
+      _middleNameController = TextEditingController(
+        text: (sub.middleName != null && sub.middleName != '-') ? sub.middleName! : '',
+      );
+      _lastNameController = TextEditingController(text: sub.lastName ?? '');
+      _birthDateController = TextEditingController(text: sub.birthDate ?? '');
+      _prcNumberController = TextEditingController(text: sub.prcNumber ?? '');
+      _initialPrcNumber = (sub.prcNumber ?? '').trim();
+      _doctorPhotoUrl = sub.hcpPhoto;
+
+      _selectedSpecialties.addAll(sub.specialties);
+      _selectedWorkplaces.addAll(sub.workplaces);
+      _contacts.addAll(sub.contacts);
+
+      for (final ans in sub.answers) {
+        final q = ans.surveyQuestion.isNotEmpty ? ans.surveyQuestion : ans.questionText;
+        if (q.isNotEmpty) {
+          _surveyAnswers[q] = ans.answer;
+        }
+      }
+
+      final restoredOffsets = draft.decodeSignatureOffsets();
+      if (restoredOffsets.isNotEmpty) {
+        _signaturePoints.value = restoredOffsets;
+      }
+
+      if (!draft.isNewDoctor && sub.hcpName.isNotEmpty) {
+        _selectedDoctor = Hcp(
+          name: sub.hcpName,
+          firstName: sub.firstName ?? '',
+          middleName: sub.middleName,
+          lastName: sub.lastName ?? '',
+          prcNumber: sub.prcNumber,
+          hcpType: sub.hcpType ?? '',
+          hcpPractice: sub.hcpPractice ?? 'Dispensing',
+        );
+      }
+
+      _currentStep = draft.lastStep.clamp(0, 3);
+
+      // Hydrate locally saved consent/doctor photos asynchronously from local storage
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        final api = Provider.of<ApiService>(context, listen: false);
+        try {
+          final media = await api.readLocalDraftMedia(draft);
+          if (!mounted) return;
+          if (media.consentPhotoBytes != null || media.doctorPhotoBytes != null) {
+            setState(() {
+              if (media.consentPhotoBytes != null && _consentPhotoBytes == null && !_consentPhotoExplicitlyRemoved) {
+                _consentPhotoBytes = media.consentPhotoBytes;
+              }
+              if (media.doctorPhotoBytes != null && _doctorPhotoBytes == null) {
+                _doctorPhotoBytes = media.doctorPhotoBytes;
+              }
+            });
+          }
+        } catch (e) {
+          AppLogger.d('HcpWizard', 'Local draft media hydrate notice: $e');
+        }
+      });
+    } else if (widget.isResubmission && widget.existingSubmission != null) {
       final sub = widget.existingSubmission!;
       _liveRejectionRemarks = sub.rejectionRemarks;
       _liveRejectedBy = sub.rejectedBy;
@@ -672,10 +772,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         _allSurveyTemplates = templates;
         _programs = programs;
 
-        final sub = widget.existingSubmission;
-        if (widget.isResubmission && sub != null) {
+        final sub = widget.localDraft?.submission ?? widget.existingSubmission;
+        if ((widget.isResubmission || widget.localDraft != null) && sub != null) {
           if (sub.accountOrProgram != null && sub.accountOrProgram!.isNotEmpty) {
             _selectedProgram = sub.accountOrProgram!;
+          } else if (widget.localDraft != null && widget.localDraft!.program.isNotEmpty) {
+            _selectedProgram = widget.localDraft!.program;
           } else {
             _selectedProgram = userProg;
           }
@@ -692,7 +794,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             _territoryManagerController.text = resolvedTerritory.territoryManager;
           }
 
-          if (!sub.hcpName.isEmpty && !_isCreatingNewDoctor) {
+          if (sub.hcpName.isNotEmpty && !_isCreatingNewDoctor) {
             try {
               _selectedDoctor = doctors.firstWhere((d) => d.name == sub.hcpName);
             } catch (_) {}
@@ -707,7 +809,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           _selectedHcpType = _hcpTypes.first.name;
         }
 
-        _updateActiveSurveyForProgram(_selectedProgram, preserveExisting: widget.isResubmission);
+        _updateActiveSurveyForProgram(
+          _selectedProgram,
+          preserveExisting: widget.isResubmission || widget.localDraft != null,
+        );
         _isLoading = false;
       });
     } catch (e) {
@@ -1730,7 +1835,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         hcpType: _selectedHcpType,
         hcpPractice: _selectedPractice,
         consentPrivacyUnderstood: _consentGiven,
-        consentSignature: sigUri.isNotEmpty ? sigUri : widget.existingSubmission?.consentSignature,
+        consentSignature: sigUri.isNotEmpty
+            ? sigUri
+            : (_savedLocalConsentSignature ?? widget.existingSubmission?.consentSignature),
         consentPhoto: uploadedConsentPhotoUrl ?? widget.existingSubmission?.consentPhoto,
         hcpPhoto: uploadedDoctorPhotoUrl ?? widget.existingSubmission?.hcpPhoto,
         specialties: _selectedSpecialties,
@@ -1786,6 +1893,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         doctorPhotoBytes: pendingDoctorBytes,
       );
 
+      if (!mounted) return;
+      _hasBeenSubmitted = true;
+      final submittedDraftId = _activeLocalDraftId;
+      if (submittedDraftId != null && submittedDraftId.isNotEmpty) {
+        await apiService.deleteLocalSubmissionDraft(submittedDraftId);
+        _activeLocalDraftId = null;
+      }
       if (!mounted) return;
       setState(() => _isLoading = false);
 
@@ -1847,6 +1961,174 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           ),
         );
       }
+    }
+  }
+
+  /// Saves all entered form information strictly locally on this device in `Draft` state.
+  /// Accessible at any step (Step 1 through Review) until the form is submitted for
+  /// approval or processing, without sending any request to ERPNext.
+  Future<void> _saveDraftLocally() async {
+    if (_isSavingDraft || _isLoading || _hasBeenSubmitted || widget.isResubmission) return;
+    setState(() => _isSavingDraft = true);
+
+    try {
+      final apiService = Provider.of<ApiService>(context, listen: false);
+
+      final sigUri = _signaturePoints.value.isNotEmpty
+          ? await _pointsToPngDataUri(_signaturePoints.value)
+          : (_savedLocalConsentSignature ?? '');
+
+      Uint8List? pendingConsentBytes;
+      if (_consentPhotoBytes != null && _consentPhotoBytes!.isNotEmpty) {
+        pendingConsentBytes = _consentPhotoBytes;
+      } else if (_consentPhotoFile != null) {
+        try {
+          pendingConsentBytes = await _consentPhotoFile!.readAsBytes();
+        } catch (_) {}
+      }
+      final Uint8List? pendingDoctorBytes =
+          (_doctorPhotoBytes != null && _doctorPhotoBytes!.isNotEmpty) ? _doctorPhotoBytes : null;
+
+      final List<SubmissionAnswer> answersList = [];
+      if (_activeSurvey != null && _activeSurvey!.questions.isNotEmpty) {
+        for (final q in _activeSurvey!.questions) {
+          final val = _surveyAnswers[q.question]?.trim() ?? '';
+          if (val.isNotEmpty) {
+            answersList.add(SubmissionAnswer(
+              surveyQuestion: q.question,
+              questionText: q.question,
+              answer: val,
+            ));
+          }
+        }
+      } else if (_surveyAnswers.isNotEmpty) {
+        _surveyAnswers.forEach((qText, ansText) {
+          if (qText.trim().isNotEmpty && ansText.trim().isNotEmpty) {
+            answersList.add(SubmissionAnswer(
+              surveyQuestion: qText.trim(),
+              questionText: qText.trim(),
+              answer: ansText.trim(),
+            ));
+          }
+        });
+      }
+
+      final fn = _firstNameController.text.trim();
+      final mn = _middleNameController.text.trim();
+      final ln = _lastNameController.text.trim();
+      final nameParts = [
+        if (fn.isNotEmpty) fn,
+        if (mn.isNotEmpty && mn != '-') mn,
+        if (ln.isNotEmpty) ln,
+      ];
+      final fullDoctorName = nameParts.join(' ');
+      final bool isExistingDoc = !_isCreatingNewDoctor &&
+          _selectedDoctor != null &&
+          (_selectedDoctor!.name?.isNotEmpty ?? false);
+
+      final primaryWp = _selectedWorkplaces.where((w) => w.preferred).firstOrNull ??
+          (_selectedWorkplaces.isNotEmpty ? _selectedWorkplaces.first : null);
+      final primaryLoc = primaryWp != null
+          ? LocationResolver.resolveCompleteWorkplaceLocation(
+              institutionIdOrName: primaryWp.hcpWorkplace,
+              institutionName: primaryWp.workplaceName,
+              cityIdOrName: primaryWp.cityMunicipality ?? primaryWp.cityTitle,
+              provinceIdOrName: primaryWp.provinceName ?? primaryWp.provinceTitle,
+              regionIdOrName: primaryWp.regionName ?? primaryWp.regionTitle,
+              institutions: _institutions,
+            )
+          : null;
+
+      final draftSubmission = HcpProfileSubmission(
+        name: _activeLocalDraftId,
+        hcpName: isExistingDoc ? (_selectedDoctor!.name ?? '') : '',
+        hcpFullName: fullDoctorName.isNotEmpty ? fullDoctorName : null,
+        firstName: fn,
+        middleName: mn.isNotEmpty ? mn : '-',
+        lastName: ln,
+        birthDate: _birthDateController.text.trim(),
+        prcNumber: _prcNumberController.text.trim(),
+        profileAction: isExistingDoc ? 'Existing HCP' : 'New HCP',
+        hcpType: _selectedHcpType,
+        hcpPractice: _selectedPractice,
+        consentPrivacyUnderstood: _consentGiven,
+        consentSignature: sigUri.isNotEmpty ? sigUri : null,
+        hcpPhoto: _doctorPhotoUrl,
+        specialties: List<SubmissionSpecialty>.from(_selectedSpecialties),
+        workplaces: List<SubmissionWorkplace>.from(_selectedWorkplaces),
+        contacts: List<SubmissionContact>.from(_contacts),
+        regionName: primaryLoc?.regionId,
+        provinceName: primaryLoc?.provinceId,
+        cityMunicipality: primaryLoc?.cityId,
+        institution: primaryLoc?.workplaceId,
+        accountOrProgram: LocationResolver.resolveProgramBranch(_selectedProgram),
+        territory: _selectedTerritory,
+        salesPerson: _territoryManagerController.text.trim().isNotEmpty
+            ? _territoryManagerController.text.trim()
+            : apiService.getTerritoryManagerForTerritory(_selectedTerritory),
+        userId: apiService.loggedInEmail,
+        medrepEmail: apiService.loggedInEmail,
+        surveyTemplate: _activeSurvey?.name ?? widget.localDraft?.submission.surveyTemplate,
+        surveyTemplateTitle: _activeSurvey?.templateName ?? widget.localDraft?.submission.surveyTemplateTitle,
+        answers: answersList,
+        workflowState: 'Draft',
+        status: 'Draft',
+        applicationStatus: 'Not Applied',
+        docstatus: 0,
+        isLocalDraft: true,
+        localDraftId: _activeLocalDraftId,
+        geotag: _capturedGeotag,
+      );
+
+      final saved = await apiService.saveLocalSubmissionDraft(
+        existingDraftId: _activeLocalDraftId,
+        submission: draftSubmission,
+        lastStep: _currentStep,
+        isNewDoctor: !isExistingDoc,
+        program: _selectedProgram,
+        signaturePoints: LocalSubmissionDraft.encodeSignatureOffsets(_signaturePoints.value),
+        consentPhotoBytes: pendingConsentBytes,
+        doctorPhotoBytes: pendingDoctorBytes,
+        clearConsentPhoto: _consentPhotoExplicitlyRemoved && pendingConsentBytes == null,
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _activeLocalDraftId = saved.draftId;
+        _lastDraftSavedAt = saved.updatedAt;
+        _savedLocalConsentSignature = saved.submission.consentSignature;
+        _consentPhotoExplicitlyRemoved = false;
+        _isSavingDraft = false;
+      });
+
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFF0F766E),
+          duration: const Duration(seconds: 3),
+          content: Row(
+            children: [
+              const Icon(Icons.save_rounded, color: Colors.white, size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Draft saved locally (${saved.draftId}) — Stored on this device until submitted.',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _isSavingDraft = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFFDC2626),
+          content: Text('Could not save local draft: $e'),
+        ),
+      );
     }
   }
 
@@ -3338,6 +3620,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool _isStep1Accomplished() {
     return _consentGiven &&
         (_signaturePoints.value.isNotEmpty ||
+            (_savedLocalConsentSignature?.isNotEmpty ?? false) ||
             _consentPhotoBytes != null ||
             _consentPhotoFile != null ||
             widget.isResubmission ||
@@ -3359,6 +3642,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool _isStep2Complete() => _isStep2Accomplished();
 
   bool _isStepActive(int idx) {
+    if (_isLocalDraftSession) return true;
     if (idx == 0) return true;
     if (idx == 1) return _isStep1Accomplished();
     if (idx == 2) return _isStep1Accomplished() && _isStep2Accomplished();
@@ -3551,9 +3835,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         title: Text(
           widget.isResubmission
               ? 'Edit HCP Profile Submission (${widget.existingSubmission?.name ?? ''})'
-              : (_selectedDoctor != null
-                  ? 'New HCP Profile Submission (Dr. ${_selectedDoctor!.firstName} ${_selectedDoctor!.lastName})'
-                  : 'New HCP Profile Submission'),
+              : (_isLocalDraftSession
+                  ? 'Draft HCP Profile Submission'
+                  : (_selectedDoctor != null
+                      ? 'New HCP Profile Submission (Dr. ${_selectedDoctor!.firstName} ${_selectedDoctor!.lastName})'
+                      : 'New HCP Profile Submission')),
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white),
           overflow: TextOverflow.ellipsis,
           maxLines: 1,
@@ -3561,6 +3847,33 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         backgroundColor: const Color(0xFF0B192C),
         foregroundColor: Colors.white,
         elevation: 0,
+        actions: [
+          if (_canShowSaveDraftButton)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
+              child: TextButton.icon(
+                key: const Key('wizard_appbar_save_draft_button'),
+                style: TextButton.styleFrom(
+                  backgroundColor: const Color(0xFF0F766E),
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                ),
+                icon: _isSavingDraft
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      )
+                    : const Icon(Icons.save_outlined, size: 16, color: Colors.white),
+                label: const Text(
+                  'Save',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.white),
+                ),
+                onPressed: (_isSavingDraft || _isLoading) ? null : _saveDraftLocally,
+              ),
+            ),
+        ],
       ),
       body: _isLoading
           ? const Center(
@@ -3569,6 +3882,30 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           : Column(
               children: [
                 _buildStepHeader(),
+                if (_activeLocalDraftId != null && !_hasBeenSubmitted)
+                  Container(
+                    key: const Key('wizard_local_draft_banner'),
+                    width: double.infinity,
+                    color: const Color(0xFFF0FDFA),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.save_as_rounded, size: 16, color: Color(0xFF0F766E)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Draft saved locally${_lastDraftSavedAt != null ? ' • Updated $_lastDraftSavedAt' : ''} — Stored on this device until submitted.',
+                            style: const TextStyle(
+                              color: Color(0xFF0F766E),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 Expanded(child: _buildStepBody()),
               ],
             ),
@@ -3581,11 +3918,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       case 0:
         return _buildStep1Consent();
       case 1:
-        return _isStep1Accomplished() ? _buildStep2DoctorInfo() : _buildStep1Consent();
+        return (_isLocalDraftSession || _isStep1Accomplished()) ? _buildStep2DoctorInfo() : _buildStep1Consent();
       case 2:
-        return (_isStep1Accomplished() && _isStep2Accomplished()) ? _buildStep3Survey() : _buildStep2DoctorInfo();
+        return (_isLocalDraftSession || (_isStep1Accomplished() && _isStep2Accomplished())) ? _buildStep3Survey() : _buildStep2DoctorInfo();
       case 3:
-        return (_isStep1Accomplished() && _isStep2Accomplished()) ? _buildChangesStep() : _buildStep2DoctorInfo();
+        return (_isLocalDraftSession || (_isStep1Accomplished() && _isStep2Accomplished())) ? _buildChangesStep() : _buildStep2DoctorInfo();
       default:
         return const SizedBox();
     }
@@ -3872,6 +4209,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                   setState(() {
                                     _consentPhotoFile = null;
                                     _consentPhotoBytes = null;
+                                    _consentPhotoExplicitlyRemoved = true;
                                   });
                                 },
                                 child: Row(
@@ -6897,85 +7235,149 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           else
             const SizedBox.shrink(),
           if (isLast) ...[
-            Builder(
-              builder: (ctx) {
-                final currentFn = _firstNameController.text.trim().toLowerCase();
-                final currentLn = _lastNameController.text.trim().toLowerCase();
-                final bool isDoctorExisting = !_isCreatingNewDoctor &&
-                    ((_selectedDoctor != null && (_selectedDoctor!.name?.isNotEmpty ?? false)) ||
-                        _allDoctors.any((d) =>
-                            d.firstName.trim().toLowerCase() == currentFn && d.lastName.trim().toLowerCase() == currentLn));
+            Flexible(
+              child: Builder(
+                builder: (ctx) {
+                  final currentFn = _firstNameController.text.trim().toLowerCase();
+                  final currentLn = _lastNameController.text.trim().toLowerCase();
+                  final bool isDoctorExisting = !_isCreatingNewDoctor &&
+                      ((_selectedDoctor != null && (_selectedDoctor!.name?.isNotEmpty ?? false)) ||
+                          _allDoctors.any((d) =>
+                              d.firstName.trim().toLowerCase() == currentFn && d.lastName.trim().toLowerCase() == currentLn));
 
-                if (widget.isResubmission) {
-                  return ElevatedButton.icon(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFFD97706),
-                      disabledBackgroundColor: const Color(0xFFD97706).withOpacity(0.4),
-                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                  if (widget.isResubmission) {
+                    return ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFFD97706),
+                        disabledBackgroundColor: const Color(0xFFD97706).withValues(alpha: 0.4),
+                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: const Icon(Icons.replay_rounded, size: 18, color: Colors.white),
+                      label: const Text(
+                        'Resubmit for Approval',
+                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                          ? null
+                          : () {
+                              _submitForm(workflowAction: 'Submit for Approval');
+                            },
+                    );
+                  }
+
+                  final Widget saveDraftBtn = OutlinedButton.icon(
+                    key: const Key('wizard_bottom_save_draft_button'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF0F766E),
+                      backgroundColor: const Color(0xFFF0FDFA),
+                      side: const BorderSide(color: Color(0xFF0F766E), width: 1.5),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: const Icon(Icons.replay_rounded, size: 18, color: Colors.white),
+                    icon: const Icon(Icons.save_outlined, size: 17),
                     label: const Text(
-                      'Resubmit for Approval',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                      'Save',
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                     ),
-                    onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
-                        ? null
-                        : () {
-                            _submitForm(workflowAction: 'Submit for Approval');
-                          },
+                    onPressed: (_isSavingDraft || _isLoading) ? null : _saveDraftLocally,
                   );
-                }
 
-                return isDoctorExisting
-                    ? ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFF2563EB),
-                          disabledBackgroundColor: const Color(0xFF2563EB).withOpacity(0.4),
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        icon: const Icon(Icons.playlist_add_check_rounded, size: 18, color: Colors.white),
-                        label: const Text(
-                          'Submit for Processing',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                        ),
-                        onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
-                            ? null
-                            : () {
-                                _submitForm(workflowAction: 'Submit for Processing');
-                              },
-                      )
-                    : ElevatedButton.icon(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: const Color(0xFFD97706),
-                          disabledBackgroundColor: const Color(0xFFD97706).withOpacity(0.4),
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        ),
-                        icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                        label: const Text(
-                          'Submit for Approval',
-                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                        ),
-                        onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
-                            ? null
-                            : () {
-                                _submitForm(workflowAction: 'Submit for Approval');
-                              },
-                      );
-              },
+                  final Widget primarySubmitBtn = isDoctorExisting
+                      ? ElevatedButton.icon(
+                          key: const Key('wizard_review_submit_processing_button'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2563EB),
+                            disabledBackgroundColor: const Color(0xFF2563EB).withValues(alpha: 0.4),
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.playlist_add_check_rounded, size: 18, color: Colors.white),
+                          label: const Text(
+                            'Submit for Processing',
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                              ? null
+                              : () {
+                                  _submitForm(workflowAction: 'Submit for Processing');
+                                },
+                        )
+                      : ElevatedButton.icon(
+                          key: const Key('wizard_review_submit_approval_button'),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFFD97706),
+                            disabledBackgroundColor: const Color(0xFFD97706).withValues(alpha: 0.4),
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          ),
+                          icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
+                          label: const Text(
+                            'Submit for Approval',
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                          ),
+                          onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                              ? null
+                              : () {
+                                  _submitForm(workflowAction: 'Submit for Approval');
+                                },
+                        );
+
+                  return Wrap(
+                    alignment: WrapAlignment.end,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 14,
+                    runSpacing: 10,
+                    children: [
+                      if (_canShowSaveDraftButton) saveDraftBtn,
+                      primarySubmitBtn,
+                    ],
+                  );
+                },
+              ),
             ),
           ] else ...[
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF0B192C),
-                disabledBackgroundColor: const Color(0xFF0B192C).withOpacity(0.4),
-                padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-              ),
-              onPressed: () {
-                if (_currentStep == 0) {
+            Flexible(
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 12,
+                runSpacing: 8,
+                children: [
+                  if (_canShowSaveDraftButton)
+                    OutlinedButton.icon(
+                      key: const Key('wizard_bottom_save_draft_button'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFF0F766E),
+                        backgroundColor: const Color(0xFFF0FDFA),
+                        side: const BorderSide(color: Color(0xFF0F766E), width: 1.5),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      icon: const Icon(Icons.save_outlined, size: 17),
+                      label: const Text(
+                        'Save',
+                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      ),
+                      onPressed: (_isSavingDraft || _isLoading) ? null : _saveDraftLocally,
+                    ),
+                  ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF0B192C),
+                      disabledBackgroundColor: const Color(0xFF0B192C).withValues(alpha: 0.4),
+                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    onPressed: () {
+                      if (_isLocalDraftSession) {
+                        if (_currentStep == 1 && !_hasAvailableSurvey && _surveyAnswers.isEmpty) {
+                          setState(() => _currentStep = 3);
+                          return;
+                        }
+                        setState(() => _currentStep++);
+                        return;
+                      }
+                      if (_currentStep == 0) {
                   if (!_isStep1Accomplished()) {
                     ScaffoldMessenger.of(context).hideCurrentSnackBar();
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -7063,6 +7465,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 setState(() => _currentStep++);
               },
               child: const Text('Next', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
+            ),
+                ],
+              ),
             ),
           ],
         ],
