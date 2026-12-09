@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.11] - 2026-12-09 (prod-dental, Build 32)
+### Dental Production Bug Fix (`versionName: 1.2.0`, `versionCode: 32`, `prod-dental`) — Fix Signature Field Touch-Scroll Dragging
+- **What's New (Summary)**: Fixed screen scrolling while signing with a finger on Step 1 so doctors can sign smoothly without dragging the page.
+- **Merged `fix/signature-touch-scroll` (`12dc5d5`) into `prod-dental`**:
+  - Replaced `GestureDetector` (`PanGestureRecognizer`) in `SignatureCanvas` with `RawGestureDetector` (`_SignatureDragGestureRecognizer`) claiming the Flutter Gesture Arena immediately on `PointerDownEvent`, preventing ancestor `SingleChildScrollView` from hijacking vertical or angled finger strokes and removing the 18px touch-slop delay.
+  - Added active-signing `NeverScrollableScrollPhysics` lock (`_isSigningNotifier` + `_step1ScrollController`) on both Dental and General Step 1 consent scroll views, unlocking immediately on pointer up, cancel, or disposal with zero scroll jump.
+  - Added primary-pointer tracking (secondary palm rejection), canvas bounds clamping, and fluid quadratic Bézier stroke rendering in `SignaturePainter`.
+  - Preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), Betadine URT Dental Privacy Consent, all 5 `opt_*` promotional consent checkboxes, dynamic `HCP Practice`, and Local-First Save as Draft 100% intact.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.11` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.10] - 2026-12-09 (prod-dental, Build 31)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 31`, `prod-dental`) — Local-First Save as Draft (Accessible Anywhere in Form)
 - **What's New (Summary)**: Promoted the local-first **Save as Draft** feature from `staging-dental` (`v.1.2.0-beta.9`) to `prod-dental` so Dental MedReps can save in-progress HCP Profile Submissions strictly locally from any step (Step 1 through Review) and resume anytime until submission—while preserving `Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice`, and all 5 `opt_*` promotional consent checkboxes 100% intact.

@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.11",
+  "versionName": "1.2.0",
+  "buildNumber": 32,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.11",
+  "binariesDeferred": true,
+  "highlights": [
+    "Fixed Step 1 screen dragging/scrolling while signing with a finger inside the signature box",
+    "Added eager single-pointer gesture capture in SignatureCanvas paired with active-signing scroll lock on Dental and General Step 1 consent views",
+    "Added palm rejection, canvas bounds clamping, and smooth quadratic Bezier signature rendering",
+    "Preserved Environment.production (hris.pmii-marketing.com), Dental Privacy Consent, all 5 opt_* promotional checkboxes, dynamic HCP Practice, and Local-First Save as Draft"
+  ]
+}
