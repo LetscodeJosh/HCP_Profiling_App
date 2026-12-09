@@ -1,0 +1,16 @@
+{
+  "version": "v.1.6.1-alpha",
+  "versionName": "1.6.1",
+  "buildNumber": 37,
+  "releaseDate": "2026-12-09",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.1-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Back-merged fix/signature-touch-scroll (12dc5d5) into dev to lock Step 1 page scrolling during finger signing with eager gesture capture, palm rejection, and smooth Bezier strokes",
+    "Back-merged fix/review_tab (738a922) into dev to replace raw Changes JSON in Submission History Review tab with human-readable Summary of Changes, Survey, and Audit Summary cards",
+    "Preserved AppVariant.general and Environment.development (https://dev.pmii-marketing.com) plus Step 3 Survey Questionnaire and Local-First Save as Draft"
+  ]
+}

@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.17] - 2026-12-10 (prod-dental, Build 41)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 41`, `prod-dental`) — Map Account/Program Directly from ERPNext `Employee.branch` (`iNova-Dental`) & Remove `COREnergy` Fallback
+- **What's New (Summary)**: Fixed first-time login after updating the app in Production so MedReps automatically see their real ERPNext `Employee.branch` (`iNova-Dental`) instead of falling back to `COREnergy`.
+- **Promoted `staging-dental` (`v.1.2.0-beta.16` / `dental-v1.2.0-beta.16` / `fix/account_or_program`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, and Step 3 Survey Questionnaire 100% intact.
+  - Removed the hardcoded `'COREnergy'` fallback on `ApiService.selectedProgram` and cleared `selectedProgram` cleanly on `logout()` and fresh sign-in.
+  - Mapped `Account/Program` directly from ERPNext `Employee.branch` (`iNova-Dental`), fetching live `Branch` records during login, hardening `Employee` lookups with URL-encoded filters, 15s timeouts, and `frappe.client.get_value` / self-scoped fallbacks, and overriding any stale `'COREnergy'` persisted in the SQLite offline vault by earlier app versions.
+  - Updated `HcpWizardScreen` Step 3 and `LocationResolver.canonicalizeProgram()` so `iNova-Dental` displays cleanly in dropdowns and auto-activates matching INova/INV survey templates.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.17` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.14] - 2026-12-09 (prod-dental, Build 36)
 ### Dental Production Bug Fix (`versionName: 1.2.0`, `versionCode: 36`, `prod-dental`) — User-Friendly Summary of Changes in Review Tab
 - **What's New (Summary)**: Replaced the raw `Changes JSON` code block in the HCP Profile Submission Review tab with a clear, human-readable **Summary of Changes** matching the profiling wizard's Review screen.

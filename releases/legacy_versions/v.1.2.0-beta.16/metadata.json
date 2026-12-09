@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.16",
+  "versionName": "1.2.0",
+  "buildNumber": 40,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.16",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted fix/account_or_program from dev (v.1.6.2-alpha): removed hardcoded COREnergy fallback and mapped Account/Program directly from ERPNext Employee.branch (e.g., iNova-Dental)",
+    "Fixed post-update offline vault and legacy biometric restores so Employee.branch overrides any stale COREnergy value saved by earlier app versions",
+    "Updated HcpWizardScreen Step 3 and LocationResolver so iNova-Dental displays cleanly and auto-matches INova/INV survey templates",
+    "Preserved AppVariant.dental, Environment.staging (staging.pmii-marketing.com), Dental Privacy Consent, Dental filters, Local Drafts, Step 3 Survey, signature scroll lock, and Review Tab Summary"
+  ]
+}

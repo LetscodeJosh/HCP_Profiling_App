@@ -438,7 +438,7 @@ class ApiService extends ChangeNotifier {
 
   String get userInitials => computeInitials(loggedInFullName, email: loggedInEmail);
 
-  String selectedProgram = 'COREnergy';
+  String selectedProgram = '';
   List<String> availablePrograms = [
     'Abbott Diabetes Care',
     'Bayer Consumer Health - Team 1',
@@ -453,6 +453,7 @@ class ApiService extends ChangeNotifier {
     'FONTERRA ANMUM',
     'FONTERRA ANLENE',
     'iGROW - Pediasure',
+    'iNova-Dental',
     'NES',
     'Nurturemed',
     'PBEAT',
@@ -468,6 +469,14 @@ class ApiService extends ChangeNotifier {
     'TSTACC1',
     'Vivaro',
   ];
+
+  void _ensureProgramInAvailableList(String program) {
+    final trimmed = program.trim();
+    if (trimmed.isEmpty || trimmed.toLowerCase() == 'all') return;
+    if (!availablePrograms.contains(trimmed)) {
+      availablePrograms = {...availablePrograms, trimmed}.toList()..sort();
+    }
+  }
 
   // Offline Mode & Zero-Leftover Sync Engine variables
   bool _isOffline = false;
@@ -759,6 +768,11 @@ class ApiService extends ChangeNotifier {
       if (existing == null) return;
       final updated = existing.copyWith(
         fullName: loggedInFullName ?? existing.fullName,
+        employeeId: employeeId ?? existing.employeeId,
+        employeeReportsTo: employeeReportsTo ?? existing.employeeReportsTo,
+        employeeCompany: employeeCompany ?? existing.employeeCompany,
+        employeeDepartment: employeeDepartment ?? existing.employeeDepartment,
+        employeeBranch: employeeBranch ?? existing.employeeBranch,
         selectedProgram: selectedProgram,
         availablePrograms: availablePrograms.isNotEmpty
             ? List<String>.from(availablePrograms)
@@ -1102,8 +1116,12 @@ class ApiService extends ChangeNotifier {
   }
 
   void setProgram(String program) {
-    if (selectedProgram != program) {
-      selectedProgram = program;
+    final trimmed = program.trim();
+    if (trimmed.isNotEmpty) {
+      _ensureProgramInAvailableList(trimmed);
+    }
+    if (selectedProgram != trimmed) {
+      selectedProgram = trimmed;
       notifyListeners();
     }
   }
@@ -1444,8 +1462,13 @@ class ApiService extends ChangeNotifier {
         final mergedPrograms = {...availablePrograms, ...record.availablePrograms}.toList()..sort();
         availablePrograms = mergedPrograms;
       }
-      if (record.selectedProgram.isNotEmpty) {
-        selectedProgram = record.selectedProgram;
+      selectedProgram = '';
+      _autoDetectProgram();
+      // Only fall back to persisted selectedProgram if Employee.branch / department did not resolve one
+      if (selectedProgram.isEmpty && record.selectedProgram.trim().isNotEmpty) {
+        final savedProg = record.selectedProgram.trim();
+        _ensureProgramInAvailableList(savedProg);
+        selectedProgram = savedProg;
       }
       if (record.territoryInfos.isNotEmpty) {
         _territoryInfos = record.territoryInfos.map(TerritoryInfo.fromJson).toList();
@@ -1506,7 +1529,7 @@ class ApiService extends ChangeNotifier {
             final cachedEmp = await _readFromCache('employee_profile_cache.json');
             if (cachedEmp != null) {
               final empMap = jsonDecode(cachedEmp);
-              if (empMap is Map<String, dynamic>) {
+              if (empMap is Map<String, dynamic> && _employeeMapMatchesEmail(empMap, loggedInEmail ?? '')) {
                 employeeId ??= empMap['name']?.toString();
                 employeeReportsTo ??= empMap['reports_to']?.toString();
                 employeeCompany ??= empMap['company']?.toString();
@@ -1519,6 +1542,8 @@ class ApiService extends ChangeNotifier {
               }
             }
           } catch (_) {}
+          selectedProgram = '';
+          _autoDetectProgram();
           final savedPos = savedCreds['position'] ?? '';
           _applyPositionFromRoleProfile(
             roleProfile: savedPos,
@@ -1606,6 +1631,15 @@ class ApiService extends ChangeNotifier {
                 );
           }
 
+          // Clear prior session program/employee fields before resolving fresh Employee.branch
+          selectedProgram = '';
+          employeeId = null;
+          employeeReportsTo = null;
+          employeeCompany = null;
+          employeeDepartment = null;
+          employeeBranch = null;
+
+          await fetchPrograms();
           await fetchAvailablePrograms();
           await fetchLoggedInUserInfo();
 
@@ -1677,29 +1711,53 @@ class ApiService extends ChangeNotifier {
     }
   }
 
-  /// Fetch Employee record and Designation from ERPNext Employee doctype (https://dev.pmii-marketing.com/app/employee)
+  bool _employeeMapMatchesEmail(Map<String, dynamic> emp, String userEmail) {
+    final target = userEmail.trim().toLowerCase();
+    if (target.isEmpty) return true;
+    final userId = (emp['user_id'] ?? '').toString().trim().toLowerCase();
+    final companyEmail = (emp['company_email'] ?? '').toString().trim().toLowerCase();
+    final personalEmail = (emp['personal_email'] ?? '').toString().trim().toLowerCase();
+    if (userId.isEmpty && companyEmail.isEmpty && personalEmail.isEmpty) {
+      return false;
+    }
+    return userId == target || companyEmail == target || personalEmail == target;
+  }
+
+  /// Fetch Employee record and Designation from ERPNext Employee doctype (including `branch`)
   Future<Map<String, dynamic>?> fetchEmployeeDesignation(String userEmail) async {
+    final cleanEmail = userEmail.trim();
     if (_isOffline) {
       final cached = await _readFromCache('employee_profile_cache.json');
       if (cached != null) {
         try {
-          return jsonDecode(cached) as Map<String, dynamic>;
+          final emp = jsonDecode(cached) as Map<String, dynamic>;
+          if (_employeeMapMatchesEmail(emp, cleanEmail)) {
+            return emp;
+          }
         } catch (_) {}
       }
       return null;
     }
 
+    const fullFieldsJson =
+        '["name","employee_name","first_name","middle_name","last_name","designation","user_id","company_email","personal_email","company","department","branch","reports_to"]';
+    const coreFieldsJson =
+        '["name","employee_name","designation","user_id","company_email","company","department","branch","reports_to"]';
+
     // 1. Query Employee by user_id
     try {
+      final filtersJson = jsonEncode([
+        ['user_id', '=', cleanEmail]
+      ]);
       final empUrl = Uri.parse(
-        '$baseUrl/api/resource/Employee?filters=[["user_id","=","$userEmail"]]&fields=["name","employee_name","first_name","middle_name","last_name","designation","user_id","company_email","personal_email","company","department","branch","reports_to"]&limit=1',
+        '$baseUrl/api/resource/Employee?filters=${Uri.encodeQueryComponent(filtersJson)}&fields=${Uri.encodeQueryComponent(fullFieldsJson)}&limit=1',
       );
-      final empResp = await http.get(empUrl, headers: _headers);
+      final empResp = await http.get(empUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (empResp.statusCode == 200) {
         final body = jsonDecode(empResp.body);
         final List<dynamic> data = body['data'] ?? [];
         if (data.isNotEmpty) {
-          final emp = data.first as Map<String, dynamic>;
+          final emp = Map<String, dynamic>.from(data.first as Map);
           await _writeToCache('employee_profile_cache.json', jsonEncode(emp));
           return emp;
         }
@@ -1710,15 +1768,18 @@ class ApiService extends ChangeNotifier {
 
     // 2. Query Employee by company_email
     try {
+      final filtersJson = jsonEncode([
+        ['company_email', '=', cleanEmail]
+      ]);
       final empUrl = Uri.parse(
-        '$baseUrl/api/resource/Employee?filters=[["company_email","=","$userEmail"]]&fields=["name","employee_name","first_name","middle_name","last_name","designation","user_id","company_email","personal_email","company","department","branch","reports_to"]&limit=1',
+        '$baseUrl/api/resource/Employee?filters=${Uri.encodeQueryComponent(filtersJson)}&fields=${Uri.encodeQueryComponent(fullFieldsJson)}&limit=1',
       );
-      final empResp = await http.get(empUrl, headers: _headers);
+      final empResp = await http.get(empUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (empResp.statusCode == 200) {
         final body = jsonDecode(empResp.body);
         final List<dynamic> data = body['data'] ?? [];
         if (data.isNotEmpty) {
-          final emp = data.first as Map<String, dynamic>;
+          final emp = Map<String, dynamic>.from(data.first as Map);
           await _writeToCache('employee_profile_cache.json', jsonEncode(emp));
           return emp;
         }
@@ -1729,15 +1790,18 @@ class ApiService extends ChangeNotifier {
 
     // 3. Query Employee by personal_email
     try {
+      final filtersJson = jsonEncode([
+        ['personal_email', '=', cleanEmail]
+      ]);
       final empUrl = Uri.parse(
-        '$baseUrl/api/resource/Employee?filters=[["personal_email","=","$userEmail"]]&fields=["name","employee_name","first_name","middle_name","last_name","designation","user_id","company_email","personal_email","company","department","branch","reports_to"]&limit=1',
+        '$baseUrl/api/resource/Employee?filters=${Uri.encodeQueryComponent(filtersJson)}&fields=${Uri.encodeQueryComponent(fullFieldsJson)}&limit=1',
       );
-      final empResp = await http.get(empUrl, headers: _headers);
+      final empResp = await http.get(empUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (empResp.statusCode == 200) {
         final body = jsonDecode(empResp.body);
         final List<dynamic> data = body['data'] ?? [];
         if (data.isNotEmpty) {
-          final emp = data.first as Map<String, dynamic>;
+          final emp = Map<String, dynamic>.from(data.first as Map);
           await _writeToCache('employee_profile_cache.json', jsonEncode(emp));
           return emp;
         }
@@ -1746,30 +1810,79 @@ class ApiService extends ChangeNotifier {
       AppLogger.d('ApiService', 'Employee query by personal_email error: $e');
     }
 
-    // 4. Whitelisted client RPC method fallback
+    // 4. Whitelisted client RPC get_list fallback (core permlevel-0 fields including branch)
     try {
+      final filtersJson = jsonEncode([
+        ['user_id', '=', cleanEmail]
+      ]);
       final clientUrl = Uri.parse(
-        '$baseUrl/api/method/frappe.client.get_list?doctype=Employee&filters=[["user_id","=","$userEmail"]]&fields=["name","employee_name","first_name","last_name","designation","user_id","company_email","company","department","branch","reports_to"]&limit_page_length=1',
+        '$baseUrl/api/method/frappe.client.get_list?doctype=Employee&filters=${Uri.encodeQueryComponent(filtersJson)}&fields=${Uri.encodeQueryComponent(coreFieldsJson)}&limit_page_length=1',
       );
       final clientResp = await http.get(clientUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (clientResp.statusCode == 200) {
         final body = jsonDecode(clientResp.body);
         final List<dynamic> data = body['message'] ?? body['data'] ?? [];
         if (data.isNotEmpty) {
-          final emp = data.first as Map<String, dynamic>;
+          final emp = Map<String, dynamic>.from(data.first as Map);
           await _writeToCache('employee_profile_cache.json', jsonEncode(emp));
           return emp;
         }
       }
     } catch (e) {
-      AppLogger.d('ApiService', 'Employee client method query error: $e');
+      AppLogger.d('ApiService', 'Employee client get_list query error: $e');
     }
 
-    // 5. Cache fallback
+    // 4b. Whitelisted frappe.client.get_value fallback (resolves Employee.branch cleanly under strict role perms)
+    try {
+      final filtersObj = jsonEncode({'user_id': cleanEmail});
+      final valUrl = Uri.parse(
+        '$baseUrl/api/method/frappe.client.get_value?doctype=Employee&filters=${Uri.encodeQueryComponent(filtersObj)}&fieldname=${Uri.encodeQueryComponent(coreFieldsJson)}',
+      );
+      final valResp = await http.get(valUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      if (valResp.statusCode == 200) {
+        final body = jsonDecode(valResp.body);
+        final msg = body['message'];
+        if (msg is Map && msg.isNotEmpty) {
+          final emp = Map<String, dynamic>.from(msg);
+          await _writeToCache('employee_profile_cache.json', jsonEncode(emp));
+          return emp;
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Employee client get_value query error: $e');
+    }
+
+    // 4c. User-Permission scoped Employee fallback (handles case-variant user_id when server restricts to self)
+    try {
+      final scopedUrl = Uri.parse(
+        '$baseUrl/api/resource/Employee?fields=${Uri.encodeQueryComponent(coreFieldsJson)}&limit=5',
+      );
+      final scopedResp = await http.get(scopedUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      if (scopedResp.statusCode == 200) {
+        final body = jsonDecode(scopedResp.body);
+        final List<dynamic> data = body['data'] ?? [];
+        for (final raw in data) {
+          if (raw is Map) {
+            final emp = Map<String, dynamic>.from(raw);
+            if (_employeeMapMatchesEmail(emp, cleanEmail)) {
+              await _writeToCache('employee_profile_cache.json', jsonEncode(emp));
+              return emp;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Employee scoped fallback query error: $e');
+    }
+
+    // 5. Cache fallback (strictly verified to match the current user email)
     final cached = await _readFromCache('employee_profile_cache.json');
     if (cached != null) {
       try {
-        return jsonDecode(cached) as Map<String, dynamic>;
+        final emp = jsonDecode(cached) as Map<String, dynamic>;
+        if (_employeeMapMatchesEmail(emp, cleanEmail)) {
+          return emp;
+        }
       } catch (_) {}
     }
 
@@ -1783,11 +1896,13 @@ class ApiService extends ChangeNotifier {
         if (cachedEmp != null) {
           try {
             final empMap = jsonDecode(cachedEmp) as Map<String, dynamic>;
-            employeeId ??= empMap['name']?.toString();
-            employeeReportsTo ??= empMap['reports_to']?.toString();
-            employeeCompany ??= empMap['company']?.toString();
-            employeeDepartment ??= empMap['department']?.toString();
-            employeeBranch ??= empMap['branch']?.toString();
+            if (_employeeMapMatchesEmail(empMap, loggedInEmail ?? '')) {
+              employeeId ??= empMap['name']?.toString();
+              employeeReportsTo ??= empMap['reports_to']?.toString();
+              employeeCompany ??= empMap['company']?.toString();
+              employeeDepartment ??= empMap['department']?.toString();
+              employeeBranch ??= empMap['branch']?.toString();
+            }
           } catch (_) {}
         }
       }
@@ -1797,6 +1912,7 @@ class ApiService extends ChangeNotifier {
         email: loggedInEmail ?? '',
         designation: _userDesignation,
       );
+      _autoDetectProgram();
       return;
     }
     try {
@@ -1967,28 +2083,38 @@ class ApiService extends ChangeNotifier {
     }
   }
 
-  /// Auto-detect the user's program from their ERPNext department or branch
+  /// Auto-detect the user's Account/Program directly from ERPNext `Employee.branch`
+  /// (falling back to department/heuristics only when `Employee.branch` is blank — never hardcoded to COREnergy).
   void _autoDetectProgram() {
+    final rawBranch = (employeeBranch ?? '').trim();
+    final branchLower = rawBranch.toLowerCase();
     final dept = (employeeDepartment ?? '').toLowerCase().trim();
-    final branch = (employeeBranch ?? '').toLowerCase().trim();
     final lowerEmail = (loggedInEmail ?? '').toLowerCase().trim();
-    final combined = '$dept $branch $lowerEmail';
 
-    // 1. Dynamic exact & bidirectional substring match against all programs in availablePrograms
-    for (final prog in availablePrograms) {
-      final pLower = prog.toLowerCase().trim();
-      if (dept.isNotEmpty && (dept == pLower || dept.contains(pLower) || pLower.contains(dept))) {
-        selectedProgram = prog;
-        return;
-      }
-      if (branch.isNotEmpty && (branch == pLower || branch.contains(pLower) || pLower.contains(branch))) {
-        selectedProgram = prog;
-        return;
+    // 1. Authoritative Source of Truth: ERPNext Employee.branch (Link -> Branch, e.g. "iNova-Dental")
+    if (rawBranch.isNotEmpty) {
+      _ensureProgramInAvailableList(rawBranch);
+      selectedProgram = rawBranch;
+      return;
+    }
+
+    // 2. Fallback when Employee.branch is empty: match Employee.department against availablePrograms
+    if (dept.isNotEmpty) {
+      for (final prog in availablePrograms) {
+        final pLower = prog.toLowerCase().trim();
+        if (dept == pLower || dept.contains(pLower) || pLower.contains(dept)) {
+          selectedProgram = prog;
+          return;
+        }
       }
     }
 
-    // 2. Keyword, team, and email heuristics fallback
-    if (combined.contains('abbott') || combined.contains('adc') || lowerEmail.contains('mengorio') || lowerEmail == 'admendoza@profinsights.biz') {
+    // 3. Keyword, team, and email heuristics fallback (only when Employee.branch is missing)
+    final combined = '$dept $branchLower $lowerEmail';
+    if (combined.contains('inova') || branchLower == 'inv' || dept == 'inv') {
+      _ensureProgramInAvailableList('iNova-Dental');
+      selectedProgram = 'iNova-Dental';
+    } else if (combined.contains('abbott') || combined.contains('adc') || lowerEmail.contains('mengorio') || lowerEmail == 'admendoza@profinsights.biz') {
       selectedProgram = 'Abbott Diabetes Care';
     } else if (combined.contains('bayer') || combined.contains('bch') || lowerEmail.contains('sanjuan') || lowerEmail == 'aodimaano@profinsights.biz') {
       if (combined.contains('team 3')) {
@@ -2033,7 +2159,11 @@ class ApiService extends ChangeNotifier {
     } else if (combined.contains('tstacc1')) {
       selectedProgram = 'TSTACC1';
     }
-    // Admin stays on whatever default or last-used program
+  }
+
+  @visibleForTesting
+  void autoDetectProgramForTesting() {
+    _autoDetectProgram();
   }
 
   /// Determine user permissions based on role_profile_name and ERPNext roles,
@@ -2231,6 +2361,7 @@ class ApiService extends ChangeNotifier {
     employeeCompany = null;
     employeeDepartment = null;
     employeeBranch = null;
+    selectedProgram = '';
     _userPosition = UserPosition.medRep;
     _sfeModeOverride = false;
     _hasSfeRole = false;
@@ -13127,38 +13258,68 @@ class ApiService extends ChangeNotifier {
 
   /// Retrieve list of Programs / Branches from ERPNext (with offline disk cache)
   Future<List<String>> fetchPrograms() async {
+    List<String> mergeCurrentBranch(List<String> base) {
+      final list = List<String>.from(base);
+      final empBranch = (employeeBranch ?? '').trim();
+      final currProg = selectedProgram.trim();
+      if (empBranch.isNotEmpty && !list.contains(empBranch)) {
+        list.add(empBranch);
+      }
+      if (currProg.isNotEmpty && currProg.toLowerCase() != 'all' && !list.contains(currProg)) {
+        list.add(currProg);
+      }
+      list.sort();
+      return list;
+    }
+
     if (_isOffline) {
       final cached = await _readFromCache('programs_cache.json');
       if (cached != null) {
         try {
           final List<dynamic> decoded = jsonDecode(cached);
-          final list = decoded.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+          final list = decoded.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
           if (list.isNotEmpty) {
-            availablePrograms = list;
-            return list;
+            availablePrograms = mergeCurrentBranch(list);
+            return availablePrograms;
           }
         } catch (_) {}
       }
+      availablePrograms = mergeCurrentBranch(availablePrograms);
       return availablePrograms;
     }
     try {
+      List<dynamic> dataList = [];
       final branchUrl = Uri.parse('$baseUrl/api/resource/Branch?fields=["name","branch"]&limit=500');
       final resp = await http.get(branchUrl, headers: _headers).timeout(const Duration(seconds: 15));
       if (resp.statusCode == 200) {
         final body = jsonDecode(resp.body);
-        final List<dynamic> dataList = body['data'] ?? [];
-        final List<String> list = [];
-        for (var item in dataList) {
-          final name = (item['name'] ?? item['branch'] ?? '').toString();
-          if (name.isNotEmpty && !list.contains(name)) {
-            list.add(name);
+        dataList = body['data'] ?? [];
+      }
+      if (dataList.isEmpty) {
+        try {
+          final rpcUrl = Uri.parse(
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Branch&fields=["name","branch"]&limit_page_length=500',
+          );
+          final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+          if (rpcResp.statusCode == 200) {
+            final body = jsonDecode(rpcResp.body);
+            final dynamic msg = body['message'] ?? body['data'];
+            if (msg is List) dataList = msg;
           }
+        } catch (_) {}
+      }
+      final List<String> list = [];
+      for (var item in dataList) {
+        if (item is! Map) continue;
+        final name = (item['name'] ?? item['branch'] ?? '').toString().trim();
+        if (name.isNotEmpty && !list.contains(name)) {
+          list.add(name);
         }
-        if (list.isNotEmpty) {
-          availablePrograms = list;
-          await _writeToCache('programs_cache.json', jsonEncode(list));
-          return list;
-        }
+      }
+      if (list.isNotEmpty) {
+        availablePrograms = mergeCurrentBranch(list);
+        await _writeToCache('programs_cache.json', jsonEncode(availablePrograms));
+        return availablePrograms;
       }
     } catch (e) {
       AppLogger.d('ApiService', 'Fetch programs error: $e');
@@ -13166,14 +13327,15 @@ class ApiService extends ChangeNotifier {
       if (cached != null) {
         try {
           final List<dynamic> decoded = jsonDecode(cached);
-          final list = decoded.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+          final list = decoded.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
           if (list.isNotEmpty) {
-            availablePrograms = list;
-            return list;
+            availablePrograms = mergeCurrentBranch(list);
+            return availablePrograms;
           }
         } catch (_) {}
       }
     }
+    availablePrograms = mergeCurrentBranch(availablePrograms);
     return availablePrograms;
   }
 }
