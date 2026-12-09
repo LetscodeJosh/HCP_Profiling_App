@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.13] - 2026-12-09 (prod-dental, Build 35)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 35`, `prod-dental`) — Step 3 Survey Questionnaire (ERPNext HCP Survey Integration)
+- **What's New (Summary)**: Promoted Step 3 Survey Questionnaire (`staging-dental` `v.1.2.0-beta.12`) to `prod-dental`, connecting 1:1 to ERPNext `HCP Survey Template`, `HCP Survey Question`, `HCP Survey Answer`, and `HCP Survey Response` linked with `HCP Profile Submission`—while preserving `Environment.production` (`https://hris.pmii-marketing.com`), the Step 1 signature touch-scroll fix, Betadine URT Dental Privacy Consent, all 5 `opt_*` promotional consent checkboxes, dynamic `HCP Practice`, and Local-First Save as Draft 100% intact.
+- **Promoted `staging-dental` (`v.1.2.0-beta.12` / `dental-v1.2.0-beta.12`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`).
+  - Connected Step 3 to `HCP Survey Template` + `HCP Survey Question` (`Single choice`, `Multiple choice` JSON arrays, `Text or number/s`, `required` flags, `sequence`/`idx` ordering).
+  - Implemented bi-directional `HCP Survey Response` + `HCP Survey Answer` creation and `survey_response` back-linking onto `HCP Profile Submission` before workflow submission, plus detail hydration and Local Draft persistence.
+  - Preserved dynamic ERPNext `HCP Practice` (`fetchHcpPracticeOptions` / `HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, and the Step 1 signature touch-scroll fix (`_SignatureDragGestureRecognizer` + scroll lock).
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.13` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.11] - 2026-12-09 (prod-dental, Build 32)
 ### Dental Production Bug Fix (`versionName: 1.2.0`, `versionCode: 32`, `prod-dental`) — Fix Signature Field Touch-Scroll Dragging
 - **What's New (Summary)**: Fixed screen scrolling while signing with a finger on Step 1 so doctors can sign smoothly without dragging the page.

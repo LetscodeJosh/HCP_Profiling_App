@@ -634,11 +634,12 @@ class PsgcLocation {
 }
 
 class HcpSurveyTemplate {
-  final String name; // ID
+  final String name; // ID, e.g. SVY-TMP-00001
   final String templateName;
   final bool isActive;
   final String? accountOrProgram;
   final String? description;
+  final int docstatus; // 0: Draft, 1: Submitted, 2: Cancelled
   final List<HcpSurveyQuestion> questions;
 
   HcpSurveyTemplate({
@@ -647,6 +648,7 @@ class HcpSurveyTemplate {
     this.isActive = true,
     this.accountOrProgram,
     this.description,
+    this.docstatus = 0,
     this.questions = const [],
   });
 
@@ -665,8 +667,33 @@ class HcpSurveyTemplate {
         (json['account_or_program'] ?? json['program'] ?? json['account'])
             ?.toString()
             .trim();
+    final int parsedDocstatus = json['docstatus'] is int
+        ? json['docstatus'] as int
+        : (int.tryParse('${json['docstatus'] ?? 0}') ?? 0);
     final dynamic rawQs =
         json['questions'] ?? json['survey_questions'] ?? json['table_questions'];
+
+    final List<HcpSurveyQuestion> parsedQuestions = (rawQs is List)
+        ? rawQs
+            .whereType<Map>()
+            .map((e) => HcpSurveyQuestion.fromJson(
+                Map<String, dynamic>.from(e)))
+            .where((q) => q.surveyQuestion.trim().isNotEmpty)
+            .toList()
+        : <HcpSurveyQuestion>[];
+
+    // Sort by ERPNext sequence (1-based ascending) when configured, preserving idx order otherwise
+    final bool hasExplicitSequence = parsedQuestions.any((q) => q.sequence > 0);
+    if (hasExplicitSequence) {
+      parsedQuestions.sort((a, b) {
+        final aKey = a.sequence > 0 ? a.sequence : (1000000 + a.idx);
+        final bKey = b.sequence > 0 ? b.sequence : (1000000 + b.idx);
+        final cmp = aKey.compareTo(bKey);
+        return cmp != 0 ? cmp : a.idx.compareTo(b.idx);
+      });
+    } else if (parsedQuestions.any((q) => q.idx > 0)) {
+      parsedQuestions.sort((a, b) => a.idx.compareTo(b.idx));
+    }
 
     return HcpSurveyTemplate(
       name: rawName,
@@ -675,14 +702,8 @@ class HcpSurveyTemplate {
       accountOrProgram:
           (rawProgram != null && rawProgram.isNotEmpty) ? rawProgram : null,
       description: json['description']?.toString(),
-      questions: (rawQs is List)
-          ? rawQs
-              .whereType<Map>()
-              .map((e) => HcpSurveyQuestion.fromJson(
-                  Map<String, dynamic>.from(e)))
-              .where((q) => q.question.trim().isNotEmpty)
-              .toList()
-          : [],
+      docstatus: parsedDocstatus,
+      questions: parsedQuestions,
     );
   }
 
@@ -691,6 +712,7 @@ class HcpSurveyTemplate {
       'name': name,
       'template_name': templateName,
       'is_active': isActive ? 1 : 0,
+      'docstatus': docstatus,
       if (accountOrProgram != null) 'account_or_program': accountOrProgram,
       if (description != null) 'description': description,
       'questions': questions.map((e) => e.toJson()).toList(),
@@ -698,35 +720,144 @@ class HcpSurveyTemplate {
   }
 }
 
+/// Child table row of `HCP Survey Template` (`HCP Survey Question`, `istable=1`).
+///
+/// ERPNext fields:
+/// - `name`: Question ID (e.g. `HCP-SVY-QST-00001`) referenced by `HCP Profile Submission Answer` & `HCP Survey Answer`
+/// - `survey_question`: Human-readable question prompt
+/// - `answer_type`: `Text or number/s` | `Single choice` | `Multiple choice`
+/// - `required`: 0/1 Check
+/// - `choices`: JSON array string (e.g. `["Choice A", "Choice B"]`)
+/// - `sequence`: 1-based display order (falls back to `idx`)
 class HcpSurveyQuestion {
-  final String question; // e.g., "What products do you prescribe?"
-  final String questionType; // Select, Multi-select, Data, etc.
-  final String? options; // newline-separated choices
+  final String name; // ERPNext child row ID, e.g. HCP-SVY-QST-00001
+  final String surveyQuestion; // Human-readable question text
+  final String answerType; // Text or number/s, Single choice, Multiple choice
+  final bool required;
+  final List<String> choices;
+  final int sequence;
+  final int idx;
 
   HcpSurveyQuestion({
-    required this.question,
-    required this.questionType,
-    this.options,
-  });
+    this.name = '',
+    String? surveyQuestion,
+    String? question,
+    String? answerType,
+    String? questionType,
+    this.required = false,
+    List<String>? choices,
+    String? options,
+    this.sequence = 0,
+    this.idx = 0,
+  })  : surveyQuestion = (surveyQuestion ?? question ?? '').trim(),
+        answerType = (answerType ?? questionType ?? 'Text or number/s').trim(),
+        choices = choices ?? parseChoices(options);
+
+  /// Backward-compatible alias for [surveyQuestion].
+  String get question => surveyQuestion;
+
+  /// Backward-compatible alias for [answerType].
+  String get questionType => answerType;
+
+  /// Canonical question identifier stored in `survey_question` on both
+  /// `HCP Profile Submission Answer` and `HCP Survey Answer`.
+  String get questionId => name.trim().isNotEmpty ? name.trim() : surveyQuestion;
+
+  /// Legacy newline-formatted options string (for compatibility).
+  String? get options => choices.isNotEmpty ? choices.join('\n') : null;
+
+  bool get isSingleChoice {
+    final norm = answerType.trim().toLowerCase();
+    return norm == 'single choice' ||
+        norm == 'single-choice' ||
+        norm == 'select' ||
+        norm == 'radio';
+  }
+
+  bool get isMultipleChoice {
+    final norm = answerType.trim().toLowerCase();
+    return norm == 'multiple choice' ||
+        norm == 'multiple-choice' ||
+        norm == 'multi-select' ||
+        norm == 'multiselect' ||
+        norm == 'multicheck' ||
+        norm == 'multi check';
+  }
+
+  bool get isTextOrNumber => !isSingleChoice && !isMultipleChoice;
+
+  /// Defensively parses ERPNext `choices` (JSON array string, List, or newline-delimited string).
+  static List<String> parseChoices(dynamic raw) {
+    if (raw == null) return const [];
+    if (raw is List) {
+      return raw
+          .map((e) => e?.toString().trim() ?? '')
+          .where((s) => s.isNotEmpty)
+          .toList();
+    }
+    final str = raw.toString().trim();
+    if (str.isEmpty) return const [];
+    if (str.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(str);
+        if (decoded is List) {
+          return decoded
+              .map((e) => e?.toString().trim() ?? '')
+              .where((s) => s.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+    return str
+        .split(RegExp(r'[\r\n]+'))
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toList();
+  }
 
   factory HcpSurveyQuestion.fromJson(Map<String, dynamic> json) {
+    final rawId = (json['name'] ?? '').toString().trim();
+    final rawText =
+        (json['survey_question'] ?? json['question'] ?? json['question_text'] ?? json['title'] ?? '')
+            .toString()
+            .trim();
+    final rawType =
+        (json['answer_type'] ?? json['question_type'] ?? json['fieldtype'] ?? 'Text or number/s')
+            .toString()
+            .trim();
+    final dynamic rawReq = json['required'] ?? json['reqd'] ?? json['is_required'];
+    final bool isReq = rawReq == 1 ||
+        rawReq == true ||
+        rawReq?.toString().trim().toLowerCase() == 'true' ||
+        rawReq?.toString().trim() == '1';
+    final parsedChoices = parseChoices(json['choices'] ?? json['options']);
+    final int parsedSeq = json['sequence'] is int
+        ? json['sequence'] as int
+        : (int.tryParse('${json['sequence'] ?? 0}') ?? 0);
+    final int parsedIdx = json['idx'] is int
+        ? json['idx'] as int
+        : (int.tryParse('${json['idx'] ?? 0}') ?? 0);
+
     return HcpSurveyQuestion(
-      question: (json['question'] ?? json['question_text'] ?? json['title'] ?? '')
-          .toString()
-          .trim(),
-      questionType:
-          (json['question_type'] ?? json['fieldtype'] ?? 'Data')
-              .toString()
-              .trim(),
-      options: json['options']?.toString(),
+      name: rawId,
+      surveyQuestion: rawText,
+      answerType: rawType.isNotEmpty ? rawType : 'Text or number/s',
+      required: isReq,
+      choices: parsedChoices,
+      sequence: parsedSeq,
+      idx: parsedIdx,
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
-      'question': question,
-      'question_type': questionType,
-      if (options != null) 'options': options,
+      if (name.isNotEmpty) 'name': name,
+      'survey_question': surveyQuestion,
+      'answer_type': answerType,
+      'required': required ? 1 : 0,
+      if (choices.isNotEmpty) 'choices': jsonEncode(choices),
+      'sequence': sequence,
+      if (idx > 0) 'idx': idx,
     };
   }
 }
@@ -773,67 +904,111 @@ class HcpType {
   }
 }
 
+/// ERPNext `HCP Survey Response` (`istable=0`, `is_submittable=0`, `SVY-RSP-.YYYY.-.`).
+///
+/// Linked bi-directionally with `HCP Profile Submission`:
+/// - `HCP Survey Response.hcp_profile_submission` -> `HCP Profile Submission`
+/// - `HCP Profile Submission.survey_response` -> `HCP Survey Response`
+/// - `HCP Survey Response.survey_template` -> `HCP Survey Template`
+/// - `HCP Survey Response.survey_answers` -> Child Table `HCP Survey Answer`
 class HcpSurveyResponse {
   final String? name;
   final String surveyTemplate; // Link -> HCP Survey Template
-  final String hcp; // Link -> HCP
-  final String? surveyDate;
-  final String? respondent; // Medrep email or username
-  final List<HcpSurveyAnswer> answers;
+  final String hcp; // Link -> HCP (optional for New HCP before approval)
+  final String? hcpProfileSubmission; // Link -> HCP Profile Submission
+  final String? responseDate; // Datetime (response_date)
+  final String? accountOrProgram; // Link -> Branch
+  final String? respondent; // Optional metadata
+  final List<HcpSurveyAnswer> surveyAnswers;
 
   HcpSurveyResponse({
     this.name,
     required this.surveyTemplate,
-    required this.hcp,
-    this.surveyDate,
+    this.hcp = '',
+    this.hcpProfileSubmission,
+    String? responseDate,
+    String? surveyDate,
+    this.accountOrProgram,
     this.respondent,
-    this.answers = const [],
-  });
+    List<HcpSurveyAnswer>? surveyAnswers,
+    List<HcpSurveyAnswer>? answers,
+  })  : responseDate = responseDate ?? surveyDate,
+        surveyAnswers = surveyAnswers ?? answers ?? const [];
+
+  /// Backward-compatible alias for [responseDate].
+  String? get surveyDate => responseDate;
+
+  /// Backward-compatible alias for [surveyAnswers].
+  List<HcpSurveyAnswer> get answers => surveyAnswers;
 
   factory HcpSurveyResponse.fromJson(Map<String, dynamic> json) {
+    final rawAnswers = json['survey_answers'] ?? json['answers'];
     return HcpSurveyResponse(
-      name: json['name'],
-      surveyTemplate: json['survey_template'] ?? '',
-      hcp: json['hcp'] ?? '',
-      surveyDate: json['survey_date'],
-      respondent: json['respondent'],
-      answers: (json['answers'] as List?)
-              ?.map((e) => HcpSurveyAnswer.fromJson(e))
-              .toList() ?? [],
+      name: json['name']?.toString(),
+      surveyTemplate: (json['survey_template'] ?? '').toString().trim(),
+      hcp: (json['hcp'] ?? '').toString().trim(),
+      hcpProfileSubmission: json['hcp_profile_submission']?.toString().trim(),
+      responseDate: (json['response_date'] ?? json['survey_date'])?.toString().trim(),
+      accountOrProgram: json['account_or_program']?.toString().trim(),
+      respondent: json['respondent']?.toString(),
+      surveyAnswers: (rawAnswers is List)
+          ? rawAnswers
+              .whereType<Map>()
+              .map((e) => HcpSurveyAnswer.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+          : const [],
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
-      if (name != null) 'name': name,
-      'survey_template': surveyTemplate,
-      'hcp': hcp,
-      if (surveyDate != null) 'survey_date': surveyDate,
-      if (respondent != null) 'respondent': respondent,
-      'answers': answers.map((e) => e.toJson()).toList(),
+      'doctype': 'HCP Survey Response',
+      if (name != null && name!.trim().isNotEmpty) 'name': name!.trim(),
+      'survey_template': surveyTemplate.trim(),
+      if (hcp.trim().isNotEmpty) 'hcp': hcp.trim(),
+      if (hcpProfileSubmission != null && hcpProfileSubmission!.trim().isNotEmpty)
+        'hcp_profile_submission': hcpProfileSubmission!.trim(),
+      if (responseDate != null && responseDate!.trim().isNotEmpty)
+        'response_date': responseDate!.trim(),
+      if (accountOrProgram != null && accountOrProgram!.trim().isNotEmpty)
+        'account_or_program': accountOrProgram!.trim(),
+      'survey_answers': surveyAnswers
+          .where((a) => a.surveyQuestion.trim().isNotEmpty && a.answer.trim().isNotEmpty)
+          .map((e) => e.toJson())
+          .toList(),
     };
   }
 }
 
+/// Child table row of `HCP Survey Response` (`HCP Survey Answer`, `istable=1`).
+///
+/// ERPNext fields:
+/// - `survey_question` (Data, REQD): Question ID (`HCP-SVY-QST-00001`)
+/// - `answer` (Data, REQD): Answer value (JSON array string for Multiple choice)
 class HcpSurveyAnswer {
-  final String question; // Link -> HCP Survey Question or question text
-  final String answer; // Answer selection / input text
+  final String surveyQuestion; // Question ID -> HCP Survey Question.name
+  final String answer; // Answer text or JSON array string
 
   HcpSurveyAnswer({
-    required this.question,
+    String? surveyQuestion,
+    String? question,
     required this.answer,
-  });
+  }) : surveyQuestion = (surveyQuestion ?? question ?? '').trim();
+
+  /// Backward-compatible alias for [surveyQuestion].
+  String get question => surveyQuestion;
 
   factory HcpSurveyAnswer.fromJson(Map<String, dynamic> json) {
     return HcpSurveyAnswer(
-      question: json['question'] ?? '',
-      answer: json['answer'] ?? '',
+      surveyQuestion: (json['survey_question'] ?? json['question'] ?? '').toString().trim(),
+      answer: (json['answer'] ?? '').toString().trim(),
     );
   }
 
   Map<String, dynamic> toJson() {
     return {
-      'question': question,
+      'doctype': 'HCP Survey Answer',
+      'survey_question': surveyQuestion,
       'answer': answer,
     };
   }

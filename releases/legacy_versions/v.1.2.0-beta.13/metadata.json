@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.13",
+  "versionName": "1.2.0",
+  "buildNumber": 35,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.13",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted Step 3 Survey Questionnaire (ERPNext HCP Survey Template, Question, Answer, and Response integration) from staging-dental to prod-dental",
+    "Implemented bi-directional HCP Survey Response creation and survey_response back-linking onto HCP Profile Submission before workflow transition",
+    "Rendered Single choice, Multiple choice (JSON array), and Text or number/s questions with required enforcement and Local Draft persistence",
+    "Preserved Environment.production (hris.pmii-marketing.com), Step 1 signature touch-scroll fix, dynamic HCP Practice, all 5 opt_* promotional checkboxes, and Local-First Save as Draft"
+  ]
+}

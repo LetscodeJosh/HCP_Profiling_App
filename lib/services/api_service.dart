@@ -801,6 +801,15 @@ class ApiService extends ChangeNotifier {
   Future<String?> Function(Uint8List bytes, String filename, String? doctype)? uploadFileOverrideForTesting;
   @visibleForTesting
   Future<bool> Function(String submissionName, SubmissionGeotag geotag)? postGeotagAuditOverrideForTesting;
+  @visibleForTesting
+  Future<List<HcpSurveyTemplate>> Function()? fetchSurveyTemplatesOverrideForTesting;
+  @visibleForTesting
+  Future<HcpSurveyResponse?> Function(HcpSurveyResponse response)? createOrUpdateSurveyResponseOverrideForTesting;
+  @visibleForTesting
+  Future<HcpSurveyResponse?> Function(String responseName)? fetchSurveyResponseOverrideForTesting;
+
+  List<HcpSurveyTemplate> _cachedSurveyTemplates = [];
+  List<HcpSurveyTemplate> get cachedSurveyTemplates => List.unmodifiable(_cachedSurveyTemplates);
 
   /// Detects connectivity drops (Wi-Fi off, airplane mode, blackholed hospital sockets, DNS failure).
   static bool isConnectivityError(Object error) {
@@ -6964,7 +6973,8 @@ class ApiService extends ChangeNotifier {
       final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
-        final base = HcpProfileSubmission.fromJson(body['data']);
+        var base = HcpProfileSubmission.fromJson(body['data']);
+        base = await _hydrateSubmissionSurveyAnswers(base);
         final isRej = base.isRejected;
         if (!isRej) {
           return base.copyWith(rejectionRemarks: null, rejectedBy: null);
@@ -7002,7 +7012,8 @@ class ApiService extends ChangeNotifier {
         final body = jsonDecode(resp.body);
         final data = body['message'] ?? body['data'];
         if (data != null) {
-          final base = HcpProfileSubmission.fromJson(data);
+          var base = HcpProfileSubmission.fromJson(data);
+          base = await _hydrateSubmissionSurveyAnswers(base);
           final isRej = base.isRejected;
           if (!isRej) {
             return base.copyWith(rejectionRemarks: null, rejectedBy: null);
@@ -7469,6 +7480,8 @@ class ApiService extends ChangeNotifier {
         'changes_json',
         'docstatus',
       };
+      _sanitizeSubmissionSurveyPayload(payload, submission);
+
       payload.removeWhere((k, _) => !allowedDoctypeFields.contains(k));
 
       await ensureCsrfToken();
@@ -7585,10 +7598,23 @@ class ApiService extends ChangeNotifier {
         }
       }
 
-      // After creation, apply exact Workflow State & Status as defined by ERPNext HCP Profile Submission WF
+      // After creation, link HCP Survey Response (while still Draft/docstatus=0) and apply exact Workflow State
       if (createdName != null && createdName.isNotEmpty) {
         final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
         final updateUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(createdName)}');
+
+        // Create and link HCP Survey Response + HCP Survey Answer rows while submission is still editable (docstatus == 0)
+        String? linkedSurveyResponseName = submission.surveyResponse;
+        if ((submission.surveyTemplate ?? '').trim().isNotEmpty &&
+            submission.answers.any((a) => SubmissionAnswer.isAnswerPopulated(a.answer))) {
+          final createdSurveyResp = await createOrUpdateSurveyResponse(
+            submission: submission,
+            submissionName: createdName,
+          );
+          if (createdSurveyResp?.name != null && createdSurveyResp!.name!.trim().isNotEmpty) {
+            linkedSurveyResponseName = createdSurveyResp.name!.trim();
+          }
+        }
 
         // Fetch fresh live doc from ERPNext so workflow engine has full doc context
         Map<String, dynamic> liveDoc = {};
@@ -7609,6 +7635,8 @@ class ApiService extends ChangeNotifier {
           'doctype': 'HCP Profile Submission',
           'name': createdName,
           'profile_action': effectiveProfileAction,
+          if (linkedSurveyResponseName != null && linkedSurveyResponseName.isNotEmpty)
+            'survey_response': linkedSurveyResponseName,
         };
 
         // Apply exact Workflow State & Status as defined by ERPNext HCP Profile Submission WF
@@ -7825,6 +7853,11 @@ class ApiService extends ChangeNotifier {
             rawData['consent_signature'] = submittedSig;
           }
           var freshSub = HcpProfileSubmission.fromJson(rawData);
+          if ((freshSub.surveyResponse == null || freshSub.surveyResponse!.trim().isEmpty) &&
+              linkedSurveyResponseName != null &&
+              linkedSurveyResponseName.isNotEmpty) {
+            freshSub = freshSub.copyWith(surveyResponse: linkedSurveyResponseName);
+          }
           if (freshSub.geotag == null && submission.geotag != null) {
             freshSub = freshSub.copyWith(geotag: submission.geotag);
           }
@@ -9026,6 +9059,8 @@ class ApiService extends ChangeNotifier {
         'changes_json',
         'answers',
       };
+      _sanitizeSubmissionSurveyPayload(payload, submission);
+
       payload.removeWhere((k, _) => !allowedDoctypeFields.contains(k));
 
       await ensureCsrfToken();
@@ -9113,6 +9148,19 @@ class ApiService extends ChangeNotifier {
           }
           payload['name'] = submissionName;
           updatedResult = HcpProfileSubmission.fromJson(payload);
+        }
+      }
+
+      if ((submission.surveyTemplate ?? '').trim().isNotEmpty &&
+          submission.answers.any((a) => SubmissionAnswer.isAnswerPopulated(a.answer))) {
+        final syncedSurveyResp = await createOrUpdateSurveyResponse(
+          submission: submission.copyWith(
+            surveyResponse: submission.surveyResponse ?? updatedResult.surveyResponse,
+          ),
+          submissionName: submissionName,
+        );
+        if (syncedSurveyResp?.name != null && syncedSurveyResp!.name!.trim().isNotEmpty) {
+          updatedResult = updatedResult.copyWith(surveyResponse: syncedSurveyResp.name!.trim());
         }
       }
 
@@ -11058,22 +11106,113 @@ class ApiService extends ChangeNotifier {
     }
   }
 
-  /// Retrieve active Survey Templates with multi-tier & cache-aside resilience
+  /// Sanitizes `survey_template`, `survey_response`, and `answers` (`HCP Profile Submission Answer`)
+  /// inside an outbound `HCP Profile Submission` payload so Frappe Link & REQD validations succeed 100%.
+  void _sanitizeSubmissionSurveyPayload(Map<String, dynamic> payload, HcpProfileSubmission submission) {
+    final tmpl = (payload['survey_template'] ?? submission.surveyTemplate ?? '').toString().trim();
+    if (tmpl.isEmpty) {
+      payload.remove('survey_template');
+      payload.remove('survey_template_title');
+    } else {
+      payload['survey_template'] = tmpl;
+      final title = (payload['survey_template_title'] ?? submission.surveyTemplateTitle ?? '').toString().trim();
+      if (title.isNotEmpty) {
+        payload['survey_template_title'] = title;
+      } else {
+        payload.remove('survey_template_title');
+      }
+    }
+
+    final respId = (payload['survey_response'] ?? submission.surveyResponse ?? '').toString().trim();
+    if (respId.isEmpty) {
+      payload.remove('survey_response');
+    } else {
+      payload['survey_response'] = respId;
+    }
+
+    final cleanAnswers = submission.answers
+        .where((a) => SubmissionAnswer.isAnswerPopulated(a.answer))
+        .map((a) => a.toJson())
+        .where((m) =>
+            (m['survey_question'] ?? '').toString().trim().isNotEmpty &&
+            (m['question_text'] ?? '').toString().trim().isNotEmpty &&
+            (m['answer'] ?? '').toString().trim().isNotEmpty)
+        .toList();
+    payload['answers'] = cleanAnswers;
+  }
+
+  /// Hydrates `HCP Profile Submission.answers` from its linked `HCP Survey Response`
+  /// when the submission doc has `survey_response` populated but `answers` is empty.
+  Future<HcpProfileSubmission> _hydrateSubmissionSurveyAnswers(HcpProfileSubmission base) async {
+    if (base.answers.isNotEmpty) return base;
+    final respId = (base.surveyResponse ?? '').trim();
+    if (respId.isEmpty) return base;
+
+    try {
+      final resp = await fetchSurveyResponse(respId);
+      if (resp == null || resp.surveyAnswers.isEmpty) return base;
+
+      final Map<String, String> questionLabels = {};
+      if (_cachedSurveyTemplates.isEmpty && !_isOffline) {
+        await fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]);
+      }
+      for (final tmpl in _cachedSurveyTemplates) {
+        for (final q in tmpl.questions) {
+          if (q.questionId.isNotEmpty) {
+            questionLabels[q.questionId] = q.surveyQuestion;
+          }
+        }
+      }
+
+      final hydrated = resp.surveyAnswers
+          .where((a) => SubmissionAnswer.isAnswerPopulated(a.answer))
+          .map((a) => SubmissionAnswer(
+                surveyQuestion: a.surveyQuestion,
+                questionText: questionLabels[a.surveyQuestion] ?? a.surveyQuestion,
+                answer: a.answer,
+              ))
+          .toList();
+      if (hydrated.isEmpty) return base;
+      return base.copyWith(
+        surveyTemplate: (base.surveyTemplate != null && base.surveyTemplate!.trim().isNotEmpty)
+            ? base.surveyTemplate
+            : (resp.surveyTemplate.isNotEmpty ? resp.surveyTemplate : null),
+        answers: hydrated,
+      );
+    } catch (e) {
+      AppLogger.d('ApiService', 'Hydrate survey response ($respId) notice: $e');
+      return base;
+    }
+  }
+
+  /// Retrieve active `HCP Survey Template` records (including child `HCP Survey Question` rows)
+  /// with multi-tier & cache-aside resilience.
   Future<List<HcpSurveyTemplate>> fetchSurveyTemplates() async {
+    if (fetchSurveyTemplatesOverrideForTesting != null) {
+      final list = await fetchSurveyTemplatesOverrideForTesting!();
+      final filtered = list.where((t) => t.isActive && t.docstatus != 2).toList()
+        ..sort((a, b) => b.docstatus.compareTo(a.docstatus));
+      _cachedSurveyTemplates = filtered;
+      return filtered;
+    }
+
     Future<List<HcpSurveyTemplate>> readCachedTemplates() async {
       final cache = await _readFromCache('survey_templates_cache.json');
       if (cache != null) {
         try {
           final List<dynamic> list = jsonDecode(cache);
-          return list
+          final parsed = list
               .whereType<Map>()
               .map((e) => HcpSurveyTemplate.fromJson(
                   Map<String, dynamic>.from(e)))
-              .where((t) => t.isActive)
-              .toList();
+              .where((t) => t.isActive && t.docstatus != 2)
+              .toList()
+            ..sort((a, b) => b.docstatus.compareTo(a.docstatus));
+          _cachedSurveyTemplates = parsed;
+          return parsed;
         } catch (_) {}
       }
-      return [];
+      return _cachedSurveyTemplates;
     }
 
     if (_isOffline) {
@@ -11122,6 +11261,7 @@ class ApiService extends ChangeNotifier {
         final docName = (itemMap['name'] ?? '').toString().trim();
         HcpSurveyTemplate parsed = HcpSurveyTemplate.fromJson(itemMap);
         if (docName.isNotEmpty) {
+          bool detailLoaded = false;
           try {
             final detailUrl = Uri.parse(
               '$baseUrl/api/resource/HCP%20Survey%20Template/${Uri.encodeComponent(docName)}',
@@ -11133,16 +11273,37 @@ class ApiService extends ChangeNotifier {
                 parsed = HcpSurveyTemplate.fromJson(
                   Map<String, dynamic>.from(detailBody['data'] as Map),
                 );
+                detailLoaded = true;
               }
             }
           } catch (e) {
             AppLogger.d('ApiService', 'Fetch survey template detail ($docName) error: $e');
           }
+          if (!detailLoaded) {
+            try {
+              final rpcDetailUrl = Uri.parse(
+                '$baseUrl/api/method/frappe.client.get?doctype=HCP%20Survey%20Template&name=${Uri.encodeComponent(docName)}',
+              );
+              final rpcDetailResp = await http.get(rpcDetailUrl, headers: _headers).timeout(const Duration(seconds: 15));
+              if (rpcDetailResp.statusCode == 200) {
+                final detailBody = jsonDecode(rpcDetailResp.body);
+                final docData = detailBody is Map ? (detailBody['message'] ?? detailBody['data']) : null;
+                if (docData is Map) {
+                  parsed = HcpSurveyTemplate.fromJson(Map<String, dynamic>.from(docData));
+                }
+              }
+            } catch (e) {
+              AppLogger.d('ApiService', 'Fetch survey template detail RPC ($docName) error: $e');
+            }
+          }
         }
-        if (parsed.isActive) {
+        if (parsed.isActive && parsed.docstatus != 2) {
           templates.add(parsed);
         }
       }
+      // Prefer submitted templates (docstatus=1) before draft templates (docstatus=0)
+      templates.sort((a, b) => b.docstatus.compareTo(a.docstatus));
+      _cachedSurveyTemplates = templates;
       await _writeToCache(
         'survey_templates_cache.json',
         jsonEncode(templates.map((t) => t.toJson()).toList()),
@@ -11295,6 +11456,253 @@ class ApiService extends ChangeNotifier {
       }
     }
     return List<String>.from(_cachedHcpPracticeOptions);
+  }
+
+  /// Fetch a single `HCP Survey Response` record (including `survey_answers` child rows)
+  /// with REST + RPC fallback and cache-aside resilience.
+  Future<HcpSurveyResponse?> fetchSurveyResponse(String responseName) async {
+    final trimmed = responseName.trim();
+    if (trimmed.isEmpty) return null;
+
+    if (fetchSurveyResponseOverrideForTesting != null) {
+      return fetchSurveyResponseOverrideForTesting!(trimmed);
+    }
+
+    final safeCacheKey = 'survey_response_${trimmed.replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '_')}.json';
+    Future<HcpSurveyResponse?> readCache() async {
+      final cached = await _readFromCache(safeCacheKey);
+      if (cached != null) {
+        try {
+          final decoded = jsonDecode(cached);
+          if (decoded is Map) {
+            return HcpSurveyResponse.fromJson(Map<String, dynamic>.from(decoded));
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
+    if (_isOffline) {
+      return readCache();
+    }
+
+    try {
+      final url = Uri.parse(
+        '$baseUrl/api/resource/HCP%20Survey%20Response/${Uri.encodeComponent(trimmed)}',
+      );
+      final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        if (body is Map && body['data'] is Map) {
+          final parsed = HcpSurveyResponse.fromJson(Map<String, dynamic>.from(body['data'] as Map));
+          await _writeToCache(safeCacheKey, jsonEncode(parsed.toJson()));
+          return parsed;
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Fetch survey response primary ($trimmed) error: $e');
+    }
+
+    try {
+      final rpcUrl = Uri.parse(
+        '$baseUrl/api/method/frappe.client.get?doctype=HCP%20Survey%20Response&name=${Uri.encodeComponent(trimmed)}',
+      );
+      final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      if (rpcResp.statusCode == 200) {
+        final body = jsonDecode(rpcResp.body);
+        final docData = body is Map ? (body['message'] ?? body['data']) : null;
+        if (docData is Map) {
+          final parsed = HcpSurveyResponse.fromJson(Map<String, dynamic>.from(docData));
+          await _writeToCache(safeCacheKey, jsonEncode(parsed.toJson()));
+          return parsed;
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Fetch survey response fallback ($trimmed) error: $e');
+    }
+
+    return readCache();
+  }
+
+  /// Creates or updates an `HCP Survey Response` record (with child `HCP Survey Answer` rows)
+  /// linked bi-directionally to `HCP Profile Submission` (`hcp_profile_submission` <-> `survey_response`).
+  ///
+  /// Gracefully degrades (logs warning and returns `null`) if the server role lacks permission
+  /// on `HCP Survey Response`, so `HCP Profile Submission` is never blocked or rolled back.
+  Future<HcpSurveyResponse?> createOrUpdateSurveyResponse({
+    required HcpProfileSubmission submission,
+    required String submissionName,
+  }) async {
+    final templateId = (submission.surveyTemplate ?? '').trim();
+    final populatedAnswers = submission.answers
+        .where((a) => SubmissionAnswer.isAnswerPopulated(a.answer))
+        .map((a) => a.toSurveyAnswer())
+        .where((a) => a.surveyQuestion.isNotEmpty && a.answer.isNotEmpty)
+        .toList();
+
+    if (templateId.isEmpty || populatedAnswers.isEmpty || submissionName.trim().isEmpty) {
+      return null;
+    }
+
+    final rawDate = (submission.submissionDate ?? '').trim();
+    final normalizedDate = rawDate.isNotEmpty
+        ? rawDate.replaceFirst('T', ' ').split('.').first
+        : DateTime.now().toIso8601String().replaceFirst('T', ' ').split('.').first;
+
+    final rawProgram = (submission.accountOrProgram ?? '').trim();
+    final resolvedProgram = rawProgram.isNotEmpty ? LocationResolver.resolveProgramBranch(rawProgram) : null;
+    final existingRespId = (submission.surveyResponse ?? '').trim();
+
+    final surveyResp = HcpSurveyResponse(
+      name: existingRespId.isNotEmpty ? existingRespId : null,
+      surveyTemplate: templateId,
+      hcp: submission.hcpName.trim(),
+      hcpProfileSubmission: submissionName.trim(),
+      responseDate: normalizedDate,
+      accountOrProgram: resolvedProgram,
+      surveyAnswers: populatedAnswers,
+    );
+
+    if (createOrUpdateSurveyResponseOverrideForTesting != null) {
+      return createOrUpdateSurveyResponseOverrideForTesting!(surveyResp);
+    }
+
+    if (_isOffline) return null;
+
+    try {
+      await ensureCsrfToken();
+      final payload = surveyResp.toJson();
+      String? savedName;
+      Map<String, dynamic>? savedData;
+
+      if (existingRespId.isNotEmpty) {
+        final putUrl = Uri.parse(
+          '$baseUrl/api/resource/HCP%20Survey%20Response/${Uri.encodeComponent(existingRespId)}',
+        );
+        var resp = await http
+            .put(putUrl, headers: _headers, body: jsonEncode(payload))
+            .timeout(const Duration(seconds: 15));
+        if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+          _csrfToken = null;
+          await ensureCsrfToken();
+          resp = await http
+              .put(putUrl, headers: _headers, body: jsonEncode(payload))
+              .timeout(const Duration(seconds: 15));
+        }
+        if (resp.statusCode == 200) {
+          final body = jsonDecode(resp.body);
+          if (body is Map && body['data'] is Map) {
+            savedData = Map<String, dynamic>.from(body['data'] as Map);
+            savedName = (savedData['name'] ?? existingRespId).toString().trim();
+          }
+        } else {
+          final saveUrl = Uri.parse('$baseUrl/api/method/frappe.client.save');
+          final rpcResp = await http
+              .post(saveUrl, headers: _headers, body: jsonEncode({'doc': payload}))
+              .timeout(const Duration(seconds: 15));
+          if (rpcResp.statusCode == 200) {
+            final body = jsonDecode(rpcResp.body);
+            final doc = body is Map ? (body['message'] ?? body['data']) : null;
+            if (doc is Map) {
+              savedData = Map<String, dynamic>.from(doc);
+              savedName = (savedData['name'] ?? existingRespId).toString().trim();
+            }
+          }
+        }
+      } else {
+        final postUrl = Uri.parse('$baseUrl/api/resource/HCP%20Survey%20Response');
+        var resp = await http
+            .post(postUrl, headers: _headers, body: jsonEncode(payload))
+            .timeout(const Duration(seconds: 15));
+        if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+          _csrfToken = null;
+          await ensureCsrfToken();
+          resp = await http
+              .post(postUrl, headers: _headers, body: jsonEncode(payload))
+              .timeout(const Duration(seconds: 15));
+        }
+        if (resp.statusCode == 200) {
+          final body = jsonDecode(resp.body);
+          if (body is Map && body['data'] is Map) {
+            savedData = Map<String, dynamic>.from(body['data'] as Map);
+            savedName = (savedData['name'] ?? '').toString().trim();
+          }
+        } else {
+          final insertUrl = Uri.parse('$baseUrl/api/method/frappe.client.insert');
+          final rpcResp = await http
+              .post(insertUrl, headers: _headers, body: jsonEncode({'doc': payload}))
+              .timeout(const Duration(seconds: 15));
+          if (rpcResp.statusCode == 200) {
+            final body = jsonDecode(rpcResp.body);
+            final doc = body is Map ? (body['message'] ?? body['data']) : null;
+            if (doc is Map) {
+              savedData = Map<String, dynamic>.from(doc);
+              savedName = (savedData['name'] ?? '').toString().trim();
+            }
+          } else {
+            AppLogger.w(
+              'ApiService',
+              'Create HCP Survey Response non-200 for $submissionName: REST ${resp.statusCode}, RPC ${rpcResp.statusCode}',
+            );
+          }
+        }
+      }
+
+      if (savedName == null || savedName.isEmpty) {
+        return null;
+      }
+
+      // Link survey_response back onto HCP Profile Submission (while editable)
+      if (existingRespId != savedName) {
+        bool linked = false;
+        try {
+          final linkPutUrl = Uri.parse(
+            '$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(submissionName)}',
+          );
+          final linkResp = await http
+              .put(linkPutUrl, headers: _headers, body: jsonEncode({'survey_response': savedName}))
+              .timeout(const Duration(seconds: 15));
+          linked = linkResp.statusCode == 200;
+        } catch (_) {}
+        if (!linked) {
+          try {
+            final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
+            await http
+                .post(
+                  setValUrl,
+                  headers: _headers,
+                  body: jsonEncode({
+                    'doctype': 'HCP Profile Submission',
+                    'name': submissionName,
+                    'fieldname': 'survey_response',
+                    'value': savedName,
+                  }),
+                )
+                .timeout(const Duration(seconds: 15));
+          } catch (e) {
+            AppLogger.w('ApiService', 'Link survey_response ($savedName -> $submissionName) notice: $e');
+          }
+        }
+      }
+
+      final result = savedData != null
+          ? HcpSurveyResponse.fromJson(savedData)
+          : HcpSurveyResponse(
+              name: savedName,
+              surveyTemplate: templateId,
+              hcp: submission.hcpName.trim(),
+              hcpProfileSubmission: submissionName.trim(),
+              responseDate: normalizedDate,
+              accountOrProgram: resolvedProgram,
+              surveyAnswers: populatedAnswers,
+            );
+      final safeCacheKey = 'survey_response_${savedName.replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '_')}.json';
+      await _writeToCache(safeCacheKey, jsonEncode(result.toJson()));
+      return result;
+    } catch (e) {
+      AppLogger.w('ApiService', 'createOrUpdateSurveyResponse ($submissionName) non-fatal error: $e');
+      return null;
+    }
   }
 
   /// Retrieve list of HCP Types (used as Link values for hcp_type field) with cache & local fallback

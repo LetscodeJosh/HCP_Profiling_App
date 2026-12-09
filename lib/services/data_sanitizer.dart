@@ -164,7 +164,15 @@ class DataSanitizer {
             k.contains('url') ||
             k.endsWith('_json') ||
             k.endsWith('_html') ||
+            k == 'doctype' ||
+            k == 'hcp' ||
+            k == 'hcp_profile_submission' ||
             k == 'survey_response' ||
+            k == 'survey_template' ||
+            k == 'survey_template_title' ||
+            k == 'survey_question' ||
+            k == 'question_text' ||
+            k == 'answer' ||
             k == 'hcp_type' ||
             k == 'hcp_name' ||
             k == 'hcp_workplace' ||
@@ -175,8 +183,7 @@ class DataSanitizer {
             k == 'account_or_program' ||
             k == 'profile_action' ||
             k == 'workflow_state' ||
-            k == 'application_status' ||
-            k == 'survey_template';
+            k == 'application_status';
         final bool isPreservedValue = lowerVal.startsWith('data:image') ||
             lowerVal.startsWith('http://') ||
             lowerVal.startsWith('https://') ||
