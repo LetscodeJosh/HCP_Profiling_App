@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.2-alpha] - 2026-12-10
+### Shared `dev` Bug Fix Release (`versionName: 1.6.2`, `versionCode: 39`) — Map Account/Program Directly from ERPNext `Employee.branch` & Remove `COREnergy` Fallback
+- **What's New (Summary)**: Fixed first-time login after app updates so the app automatically shows the user's real ERPNext `Employee` Branch (such as `iNova-Dental`) instead of falling back to `COREnergy`.
+- **Merged `fix/account_or_program` (`ca56a08`)**:
+  - Removed the hardcoded `'COREnergy'` initial default on `ApiService.selectedProgram` and cleared `selectedProgram` cleanly on `logout()` and fresh login.
+  - Updated `_autoDetectProgram()` to use ERPNext `Employee.branch` (`Link -> Branch`, e.g., `iNova-Dental`) as the primary source of truth and auto-register it in `availablePrograms` so dropdowns across Dashboard, Account, Masterlist, Wizard, and History never drop or misdisplay it.
+  - Updated `login()` to fetch ERPNext `Branch` records (`fetchPrograms()`) before user resolution, hardened `fetchEmployeeDesignation()` with URL-encoded filters, 15s timeouts, `frappe.client.get_value` + self-scoped fallbacks, and strict email verification on local cache fallback.
+  - Fixed Offline Auth Vault and legacy Biometric login after app updates to re-derive `selectedProgram` from `Employee.branch`, overriding any stale `'COREnergy'` stored by older versions.
+  - Updated `LocationResolver.canonicalizeProgram()` (`iNova-Dental` / `INV`) and `HcpWizardScreen` Step 3 to display `Employee.branch` (`iNova-Dental`) and automatically load matching INova survey templates.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.2-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.1-alpha] - 2026-12-09
 ### Shared `dev` Back-Merge Release (`versionName: 1.6.1`, `versionCode: 37`) — Back-Merge Signature Touch-Scroll & Human-Readable Review Tab Fixes
 - **What's New (Summary)**: Back-merged the Step 1 smooth finger-signing scroll lock and the human-readable Review tab Summary of Changes from `prod-dental` into `dev` so all future releases keep both fixes intact.

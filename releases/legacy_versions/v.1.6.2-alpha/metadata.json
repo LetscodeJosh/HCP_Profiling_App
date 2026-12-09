@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.2-alpha",
+  "versionName": "1.6.2",
+  "buildNumber": 39,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.2-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Removed hardcoded COREnergy default on ApiService.selectedProgram and mapped Account/Program directly from ERPNext Employee.branch (e.g., iNova-Dental)",
+    "Fixed post-update Offline Auth Vault and legacy Biometric logins so Employee.branch overrides any stale pre-update COREnergy value",
+    "Hardened Employee lookup with URL-encoded queries, 15s timeouts, frappe.client.get_value fallback, and verified Branch fetch during login",
+    "Updated HcpWizardScreen Step 3 and LocationResolver so iNova-Dental displays cleanly and matches INova/INV survey templates automatically"
+  ]
+}
