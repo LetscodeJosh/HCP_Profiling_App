@@ -46,13 +46,10 @@
 3. **Continuous Version Tracking**:
    * Always explicitly note and confirm the current active version in every response so the team and user have real-time visibility.
    * All version releases (e.g., `V.0.1.0` through `V.0.5.2` and beyond) are preserved inside `releases/legacy_versions/`.
-4. **Mandatory Autonomous APK Generation on Changes**:
-   * Every time code modifications (bug fixes, features, or UI adjustments) are implemented in response to a prompt:
-     * Bump the version accordingly (`PATCH` for fixes, `MINOR` for features).
-     * Automatically build the release APK (`flutter build apk --release`).
-     * Package and copy the output into `releases/HCP_Profiling_Release.apk` and `releases/legacy_versions/V.X.Y.Z/HCP_Profiling_V.X.Y.Z.apk`.
-     * Update `metadata.json` and `RELEASE_NOTES.md` in `releases/legacy_versions/V.X.Y.Z/`.
-     * Provide direct clickable links to the generated APK in the response.
+4. **On-Demand Binary Generation Policy (No Automatic `.apk` / `.aab` Builds)**:
+   * Do **NOT** automatically run `flutter build apk` or `flutter build appbundle` on code changes or version bumps unless the user explicitly requests building binaries.
+   * On every version bump, synchronize version files (`VERSION`, `pubspec.yaml`, `lib/constants/app_version.dart`, `CHANGELOG.md`), update `metadata.json` (setting `"binariesDeferred": true` whenever binaries are not built) and `RELEASE_NOTES.md` inside `releases/legacy_versions/<version>/`, and push an annotated Git release tag.
+   * When binaries ARE explicitly requested, package outputs cleanly into `releases/` and `releases/legacy_versions/<version>/` and provide clickable links.
 5. **Mandatory Non-Technical Short-Phrase Release Summary on Every Version Increment**:
    * Every time a bug fix or UI/UX enhancement increments the version, ALWAYS include a concise, plain-English, non-technical **What's New** summary (short bullet phrases + a 1-line summary phrase accurately aligned with the exact changes made) in both the response and `RELEASE_NOTES.md`, ready to share with UAT and business stakeholders.
 
