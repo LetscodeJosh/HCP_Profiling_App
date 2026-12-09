@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.9",
+  "versionName": "1.2.0",
+  "buildNumber": 30,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.9",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted local-only HCP Profile Submission Draft storage (SQLite v3, isolated from ERPNext sync until submitted)",
+    "Added always-accessible Save button in AppBar and bottom bar across Step 1, Step 2, Step 3, and Review",
+    "Added 1-tap Resume and Discard for Local Drafts in HCP Profile Submissions dashboard with automatic cleanup upon submission",
+    "Preserved Dental Privacy Consent (including local draft persistence), Step 2 PRC Number, and all 3 modular Dental filters on staging-dental"
+  ]
+}

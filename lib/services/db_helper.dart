@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
+import '../models/local_submission_draft.dart';
 import 'app_logger.dart';
 
 /// Priority tiers guaranteeing strict dependency order during offline sync:
@@ -475,27 +476,63 @@ abstract class OfflineAuthVaultStore {
   Future<void> removeVaultRecord({required String email, required String serverUrl});
 }
 
-/// Production SQLite Offline Sync & Secure Auth Vault Store (`pims_hcpnexus_offline.db`).
+/// Storage abstraction for strictly local, unsent HCP Profile Submission Drafts.
+/// Completely isolated from `OfflineSyncStore` so local drafts are NEVER auto-synced
+/// to ERPNext until the user explicitly submits the form for Approval or Processing.
+abstract class SubmissionDraftStore {
+  Future<void> upsertDraft(LocalSubmissionDraft draft);
+  Future<List<LocalSubmissionDraft>> getDrafts({String? ownerUser});
+  Future<LocalSubmissionDraft?> getDraftById(String draftId);
+  Future<void> deleteDraft(String draftId, {bool deleteAttachedFiles = true});
+  Future<int> getDraftCount({String? ownerUser});
+  Future<String?> saveMediaBytes(String localId, String kind, Uint8List bytes);
+  Future<Uint8List?> readMediaBytes(String path);
+  Future<void> deleteMediaFile(String? path);
+}
+
+/// Production SQLite Offline Sync, Local Drafts & Secure Auth Vault Store (`pims_hcpnexus_offline.db`).
 /// Falls back cleanly to a protected JSON file in Application Support on desktop/headless platforms
 /// where native SQLite bindings are unavailable.
-class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
+class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore, SubmissionDraftStore {
   DbHelper._internal();
   static final DbHelper instance = DbHelper._internal();
 
   static const String _dbName = 'pims_hcpnexus_offline.db';
   @visibleForTesting
   static String get databaseNameForTesting => _dbName;
-  static const int _dbVersion = 2;
+  static const int _dbVersion = 3;
   static const String _queueTable = 'offline_queue';
   static const String _idMapTable = 'offline_id_map';
   static const String _authVaultTable = 'offline_auth_vault';
+  static const String _draftsTable = 'local_submission_drafts';
 
   Database? _db;
   bool _useJsonFallback = false;
   List<OfflineQueueItem> _fallbackQueue = [];
   final Map<String, Map<String, String>> _fallbackIdMaps = {}; // owner -> {localId: serverId}
   final Map<String, OfflineAuthVaultRecord> _fallbackAuthVault = {}; // "email::serverUrl" -> record
+  final Map<String, LocalSubmissionDraft> _fallbackDrafts = {}; // draftId -> draft
   bool _fallbackLoaded = false;
+
+  static Future<void> _createSubmissionDraftsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_draftsTable (
+        draft_id TEXT PRIMARY KEY,
+        owner_user TEXT NOT NULL,
+        program TEXT NOT NULL DEFAULT '',
+        last_step INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL,
+        consent_photo_path TEXT,
+        hcp_photo_path TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_local_drafts_owner_updated
+      ON $_draftsTable (owner_user, updated_at DESC)
+    ''');
+  }
 
   static Future<void> _createAuthVaultTable(Database db) async {
     await db.execute('''
@@ -572,10 +609,14 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
             )
           ''');
           await _createAuthVaultTable(db);
+          await _createSubmissionDraftsTable(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
             await _createAuthVaultTable(db);
+          }
+          if (oldVersion < 3) {
+            await _createSubmissionDraftsTable(db);
           }
         },
       );
@@ -630,6 +671,15 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
               }
             }
           }
+          final rawDrafts = decoded['submission_drafts'];
+          if (rawDrafts is List) {
+            for (final d in rawDrafts.whereType<Map>()) {
+              final draft = LocalSubmissionDraft.fromDbMap(Map<String, dynamic>.from(d));
+              if (draft.draftId.isNotEmpty) {
+                _fallbackDrafts[draft.draftId] = draft;
+              }
+            }
+          }
         }
       }
     } catch (e) {
@@ -645,6 +695,7 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
         'queue': _fallbackQueue.map((e) => e.toDbMap()).toList(),
         'id_maps': _fallbackIdMaps,
         'auth_vault': _fallbackAuthVault.values.map((e) => e.toDbMap()).toList(),
+        'submission_drafts': _fallbackDrafts.values.map((e) => e.toDbMap()).toList(),
       }));
     } catch (e) {
       AppLogger.w('DbHelper', 'Fallback queue persist error: $e');
@@ -1029,6 +1080,90 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore {
     _fallbackAuthVault.remove(_vaultKey(normEmail, normUrl));
     await _persistJsonFallback();
   }
+
+  // --- Local Submission Drafts (`local_submission_drafts`) ---
+
+  @override
+  Future<void> upsertDraft(LocalSubmissionDraft draft) async {
+    final db = await _getDatabase();
+    if (db != null) {
+      await db.insert(
+        _draftsTable,
+        draft.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      return;
+    }
+    await _loadJsonFallback();
+    _fallbackDrafts[draft.draftId] = draft;
+    await _persistJsonFallback();
+  }
+
+  @override
+  Future<List<LocalSubmissionDraft>> getDrafts({String? ownerUser}) async {
+    final normOwner = (ownerUser ?? '').trim().toLowerCase();
+    final db = await _getDatabase();
+    if (db != null) {
+      final rows = normOwner.isNotEmpty
+          ? await db.query(
+              _draftsTable,
+              where: 'owner_user = ?',
+              whereArgs: [normOwner],
+              orderBy: 'updated_at DESC',
+            )
+          : await db.query(_draftsTable, orderBy: 'updated_at DESC');
+      return rows.map((r) => LocalSubmissionDraft.fromDbMap(r)).toList();
+    }
+    await _loadJsonFallback();
+    final items = normOwner.isNotEmpty
+        ? _fallbackDrafts.values.where((d) => d.ownerUser == normOwner).toList()
+        : _fallbackDrafts.values.toList();
+    items.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return items;
+  }
+
+  @override
+  Future<LocalSubmissionDraft?> getDraftById(String draftId) async {
+    final db = await _getDatabase();
+    if (db != null) {
+      final rows = await db.query(
+        _draftsTable,
+        where: 'draft_id = ?',
+        whereArgs: [draftId],
+        limit: 1,
+      );
+      if (rows.isEmpty) return null;
+      return LocalSubmissionDraft.fromDbMap(rows.first);
+    }
+    await _loadJsonFallback();
+    return _fallbackDrafts[draftId];
+  }
+
+  @override
+  Future<void> deleteDraft(String draftId, {bool deleteAttachedFiles = true}) async {
+    final existing = await getDraftById(draftId);
+    final db = await _getDatabase();
+    if (db != null) {
+      await db.delete(
+        _draftsTable,
+        where: 'draft_id = ?',
+        whereArgs: [draftId],
+      );
+    } else {
+      await _loadJsonFallback();
+      _fallbackDrafts.remove(draftId);
+      await _persistJsonFallback();
+    }
+    if (deleteAttachedFiles && existing != null) {
+      await deleteMediaFile(existing.consentPhotoPath);
+      await deleteMediaFile(existing.hcpPhotoPath);
+    }
+  }
+
+  @override
+  Future<int> getDraftCount({String? ownerUser}) async {
+    return (await getDrafts(ownerUser: ownerUser)).length;
+  }
 }
 
 /// Deterministic in-memory `OfflineAuthVaultStore` for unit & widget tests.
@@ -1198,6 +1333,69 @@ class InMemoryOfflineSyncStore implements OfflineSyncStore {
   @override
   Future<String?> saveMediaBytes(String localId, String kind, Uint8List bytes) async {
     final key = 'mem://$localId/$kind.jpg';
+    _media[key] = bytes;
+    return key;
+  }
+
+  @override
+  Future<Uint8List?> readMediaBytes(String path) async {
+    return _media[path];
+  }
+
+  @override
+  Future<void> deleteMediaFile(String? path) async {
+    if (path != null) {
+      _media.remove(path);
+    }
+  }
+}
+
+/// Deterministic in-memory `SubmissionDraftStore` for unit & widget tests.
+@visibleForTesting
+class InMemorySubmissionDraftStore implements SubmissionDraftStore {
+  final Map<String, LocalSubmissionDraft> _drafts = {};
+  final Map<String, Uint8List> _media = {};
+
+  Map<String, LocalSubmissionDraft> get rawDrafts => Map.unmodifiable(_drafts);
+  Map<String, Uint8List> get rawMedia => Map.unmodifiable(_media);
+
+  @override
+  Future<void> upsertDraft(LocalSubmissionDraft draft) async {
+    _drafts[draft.draftId] = draft;
+  }
+
+  @override
+  Future<List<LocalSubmissionDraft>> getDrafts({String? ownerUser}) async {
+    final norm = (ownerUser ?? '').trim().toLowerCase();
+    final list = norm.isNotEmpty
+        ? _drafts.values.where((d) => d.ownerUser == norm).toList()
+        : _drafts.values.toList();
+    list.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    return list;
+  }
+
+  @override
+  Future<LocalSubmissionDraft?> getDraftById(String draftId) async {
+    return _drafts[draftId];
+  }
+
+  @override
+  Future<void> deleteDraft(String draftId, {bool deleteAttachedFiles = true}) async {
+    final existing = _drafts.remove(draftId);
+    if (deleteAttachedFiles && existing != null) {
+      await deleteMediaFile(existing.consentPhotoPath);
+      await deleteMediaFile(existing.hcpPhotoPath);
+    }
+  }
+
+  @override
+  Future<int> getDraftCount({String? ownerUser}) async {
+    return (await getDrafts(ownerUser: ownerUser)).length;
+  }
+
+  @override
+  Future<String?> saveMediaBytes(String localId, String kind, Uint8List bytes) async {
+    final key = 'mem-draft://$localId/$kind.jpg';
     _media[key] = bytes;
     return key;
   }

@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.9] - 2026-12-09
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 30`, `staging-dental`) — Local-First Save as Draft (Accessible Anywhere in Form)
+- **What's New (Summary)**: Dental MedReps can now save any in-progress HCP Profile Submission strictly locally as a Draft from any step (Step 1 through Review) using the always-accessible Save button, keep all details safely stored on-device until submitted, and resume or discard saved Drafts anytime from HCP Profile Submissions—while preserving all Dental filters, Dental Privacy Consent, PRC Number, and existing approval/processing flows 100% intact.
+- **Promoted `dev` (`v.1.5.0-alpha` / `v1.5.0-alpha.1`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent Form (`lib/constants/dental_privacy_consent.dart`), Step 2 PRC Number, and all 3 modular Dental filters.
+  - **Local-Only Draft Storage (`local_submission_drafts` in SQLite v3)**: Completely isolated from `offline_queue`, storing all form inputs, Dental Consent selections, drawn signature strokes + PNG, photos, and survey answers strictly on-device until submitted.
+  - **Always-Accessible `Save` Button Across All Steps**: Pinned top-right AppBar **`Save`** button and persistent bottom-bar **`Save`** button accessible on **Step 1, Step 2, Step 3, and Review** until submitted for approval or processing, updating the same local Draft in-place and auto-clearing it upon submission.
+  - **Dashboard Resume & Discard**: Local Drafts appear directly in `SubmissionHistoryScreen` with a teal **`Draft (Local)`** badge for 1-tap resuming or discarding.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.9` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.8] - 2026-12-09
 ### Dental Staging Beta Clean Rollback (`versionName: 1.2.0`, `versionCode: 28`, `staging-dental`) — Safely Unmerged `feature/shared-submission-draft` (`ca0b87c`)
 - **What's New (Summary)**: Safely unmerged the Draft submission and signature pad feature branch (`feature/shared-submission-draft`) from `staging-dental` via a non-destructive forward revert, restoring the verified `v.1.2.0-beta.6` Dental Staging baseline while keeping all three modular Dental filters, Step 1 Dental Privacy Consent, Step 2 PRC Number, and HCP Account updates 100% intact.

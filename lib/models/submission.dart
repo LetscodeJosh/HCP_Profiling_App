@@ -53,13 +53,17 @@ class HcpProfileSubmission {
   final bool isPendingSync;
   final String? localQueueId;
   final String? syncError;
+  final bool isLocalDraft;
+  final String? localDraftId;
   final SubmissionGeotag? geotag;
 
   bool get isOfflinePendingSync =>
       isPendingSync || (name != null && name!.startsWith('OFFLINE-'));
 
-  bool get hasGeotag => geotag != null;
+  bool get isSavedLocalDraft =>
+      isLocalDraft || (name != null && name!.startsWith('LOCAL-DRAFT-'));
 
+  bool get hasGeotag => geotag != null;
   bool isWorkplaceRejected([List<Institution>? dynamicInsts]) {
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
       return true;
@@ -159,6 +163,8 @@ class HcpProfileSubmission {
     this.isPendingSync = false,
     this.localQueueId,
     this.syncError,
+    this.isLocalDraft = false,
+    this.localDraftId,
     this.geotag,
   });
 
@@ -329,6 +335,10 @@ class HcpProfileSubmission {
           (json['name'] != null && json['name'].toString().startsWith('OFFLINE-')),
       localQueueId: json['local_queue_id']?.toString(),
       syncError: json['sync_error']?.toString(),
+      isLocalDraft: json['is_local_draft'] == true ||
+          json['is_local_draft'] == 1 ||
+          (json['name'] != null && json['name'].toString().startsWith('LOCAL-DRAFT-')),
+      localDraftId: json['local_draft_id']?.toString(),
       geotag: parsedGeotag,
     );
   }
@@ -494,6 +504,8 @@ class HcpProfileSubmission {
     bool? isPendingSync,
     String? localQueueId,
     String? syncError,
+    bool? isLocalDraft,
+    String? localDraftId,
     SubmissionGeotag? geotag,
   }) {
     return HcpProfileSubmission(
@@ -546,6 +558,8 @@ class HcpProfileSubmission {
       isPendingSync: isPendingSync ?? this.isPendingSync,
       localQueueId: localQueueId ?? this.localQueueId,
       syncError: syncError ?? this.syncError,
+      isLocalDraft: isLocalDraft ?? this.isLocalDraft,
+      localDraftId: localDraftId ?? this.localDraftId,
       geotag: geotag ?? this.geotag,
     );
   }
