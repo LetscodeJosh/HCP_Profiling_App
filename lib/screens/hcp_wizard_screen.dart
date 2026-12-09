@@ -97,7 +97,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   // Step 3: Survey State
   final Map<String, String> _surveyAnswers = {};
   final Map<String, String> _surveyQuestionTextMap = {};
-  String _selectedProgram = 'Abbott Diabetes Care';
+  String _selectedProgram = '';
   List<String> _programs = [];
   bool _surveyValidationAttempted = false;
 
@@ -838,10 +838,15 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           continue;
         }
         if (pNorm.isNotEmpty) {
-          final bool isFuzzy = (ap.isNotEmpty && (ap.contains(pNorm) || pNorm.contains(ap))) ||
+          final bool isFuzzy = (ap.isNotEmpty &&
+                  (ap.contains(pNorm) ||
+                      pNorm.contains(ap) ||
+                      LocationResolver.isSameProgram(ap, pNorm))) ||
               (ap.isNotEmpty &&
                   resolvedBranchNorm.isNotEmpty &&
-                  (ap.contains(resolvedBranchNorm) || resolvedBranchNorm.contains(ap))) ||
+                  (ap.contains(resolvedBranchNorm) ||
+                      resolvedBranchNorm.contains(ap) ||
+                      LocationResolver.isSameProgram(ap, resolvedBranchNorm))) ||
               tn.contains(pNorm) ||
               nm.contains(pNorm) ||
               (pAcronym.length >= 2 && (tn.contains(pAcronym) || ap == pAcronym));
@@ -896,10 +901,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       final templates = await apiService.fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]);
       final programs = await apiService.fetchPrograms().catchError((_) => <String>[]);
 
-      // Automatically populate program based on user's affiliation / role
-      final userProg = (apiService.selectedProgram.isNotEmpty && apiService.selectedProgram != 'All')
-          ? apiService.selectedProgram
-          : (_programs.isNotEmpty ? _programs.first : 'Abbott Diabetes Care');
+      // Automatically populate program based on user's Employee.branch / active program
+      final empBranch = (apiService.employeeBranch ?? '').trim();
+      final userProg = (apiService.selectedProgram.trim().isNotEmpty && apiService.selectedProgram.trim() != 'All')
+          ? apiService.selectedProgram.trim()
+          : (empBranch.isNotEmpty
+              ? empBranch
+              : (programs.isNotEmpty ? programs.first : ''));
 
       // Dynamically resolve territory and manager based on user and program
       final resolvedTerritory = await apiService.resolveUserTerritory(program: userProg);
@@ -911,7 +919,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         _specializations = specs;
         _hcpTypes = types;
         _allSurveyTemplates = templates;
-        _programs = programs;
+        final mergedPrograms = List<String>.from(programs);
+        if (empBranch.isNotEmpty && !mergedPrograms.contains(empBranch)) {
+          mergedPrograms.insert(0, empBranch);
+        }
+        if (userProg.isNotEmpty && !mergedPrograms.contains(userProg)) {
+          mergedPrograms.insert(0, userProg);
+        }
+        _programs = mergedPrograms;
 
         final sub = widget.localDraft?.submission ?? widget.existingSubmission;
         if ((widget.isResubmission || widget.localDraft != null) && sub != null) {
@@ -944,6 +959,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           _selectedProgram = userProg;
           _selectedTerritory = resolvedTerritory.territoryCode;
           _territoryManagerController.text = resolvedTerritory.territoryManager;
+        }
+
+        if (_selectedProgram.isNotEmpty && !_programs.contains(_selectedProgram)) {
+          _programs = [_selectedProgram, ..._programs];
         }
 
         if (_hcpTypes.isNotEmpty && (_selectedHcpType == null || _selectedHcpType!.isEmpty)) {
@@ -6493,8 +6512,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   // --- STEP 3: SURVEY QUESTIONNAIRE ---
   Widget _buildStep3Survey() {
     final apiService = Provider.of<ApiService>(context, listen: false);
-    final progList = _programs.isNotEmpty ? _programs : apiService.availablePrograms;
-    final currentVal = progList.contains(_selectedProgram) ? _selectedProgram : (progList.isNotEmpty ? progList.first : 'Abbott Diabetes Care');
+    final baseProgList = _programs.isNotEmpty ? _programs : apiService.availablePrograms;
+    final progList = List<String>.from(baseProgList);
+    if (_selectedProgram.isNotEmpty && !progList.contains(_selectedProgram)) {
+      progList.insert(0, _selectedProgram);
+    }
+    final currentVal = progList.contains(_selectedProgram)
+        ? _selectedProgram
+        : (progList.isNotEmpty ? progList.first : null);
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),

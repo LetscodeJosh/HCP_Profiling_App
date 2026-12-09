@@ -4431,6 +4431,9 @@ class LocationResolver {
     if (p.contains('corenergy') || p.contains('cor energy')) {
       return 'corenergy';
     }
+    if (p == 'inv' || p.contains('inova')) {
+      return 'inova';
+    }
     if (p.contains('vivaro') || p == 'vhsi') {
       return 'vivaro';
     }
