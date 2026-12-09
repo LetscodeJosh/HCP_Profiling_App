@@ -1,0 +1,17 @@
+{
+  "version": "v.1.4.0-alpha",
+  "versionName": "1.4.0",
+  "buildNumber": 25,
+  "releaseDate": "2026-12-09",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.4.0-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Added Save as Draft button cleanly spaced beside Submit for Processing / Submit for Approval in Review tab",
+    "Added direct full-form Draft editing (Step 1 through Review) from HCP Profile Submission dashboard keeping Draft status and updating timestamps accurately",
+    "Upgraded signature pad with smooth quadratic Bezier curves, scroll-lock gesture retention, and Undo/Clear controls",
+    "Synced dynamic ERPNext HCP Practice options and 5 promotional consent checkbox fields (opt_in_person, opt_email, opt_telephone, opt_sms, opt_no_thanks)"
+  ]
+}

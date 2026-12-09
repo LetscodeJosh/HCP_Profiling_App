@@ -1,0 +1,16 @@
+{
+  "version": "v.1.4.1-alpha",
+  "versionName": "1.4.1",
+  "buildNumber": 27,
+  "releaseDate": "2026-12-09",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.4.1-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Safely unmerged feature/shared-submission-draft (035dde5) via non-destructive forward revert",
+    "Restored dev cleanly to the verified v.1.3.0-alpha modular Dental filtering baseline",
+    "Preserved feature/shared-submission-draft (6598ca1) intact as an unmerged feature branch"
+  ]
+}

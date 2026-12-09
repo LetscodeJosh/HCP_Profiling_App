@@ -92,9 +92,8 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
     _accountSearchIndex.clear();
     for (final acc in _allAccounts) {
       final fullName = _getDoctorFullName(acc);
-      final docPrc = (acc.hcp != null ? _doctorsById[acc.hcp!]?.prcNumber : null) ?? '';
       _accountSearchIndex[acc] = _AccountSearchEntry(
-        idLower: '${acc.name ?? ''} ${acc.hcp ?? ''} ${acc.prcNumber ?? ''} $docPrc'.toLowerCase(),
+        idLower: '${acc.name ?? ''} ${acc.hcp ?? ''}'.toLowerCase(),
         nameLower: fullName.toLowerCase(),
         specialtyLower: (acc.specialty ?? '').toLowerCase(),
         workplaceLower: (acc.workplaceId ?? '').toLowerCase(),
@@ -105,22 +104,6 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
     _typeLabelById = {
       for (final t in _hcpTypes) t.name: t.typeName,
     };
-  }
-
-  String? _getEffectivePrcNumber(HcpAccount account, Hcp doc) {
-    final accPrc = account.prcNumber?.trim() ?? '';
-    if (accPrc.isNotEmpty) return accPrc;
-    final docPrc = doc.prcNumber?.trim() ?? '';
-    if (docPrc.isNotEmpty) return docPrc;
-    return null;
-  }
-
-  String _getAccountDisplayIdentifier(HcpAccount account, Hcp doc, {String fallback = ''}) {
-    final prc = _getEffectivePrcNumber(account, doc);
-    if (prc != null && prc.isNotEmpty) {
-      return 'PRC: $prc';
-    }
-    return account.name ?? doc.name ?? fallback;
   }
 
   void _scrollToTop() {
@@ -821,11 +804,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                               Text(
-                                _getAccountDisplayIdentifier(
-                                  fullAccount,
-                                  matchedDoctor,
-                                  fallback: 'HCP-ACC-00004',
-                                ),
+                                fullAccount.name ?? 'HCP-ACC-00004',
                                 style: const TextStyle(color: Color(0xFF94A3B8), fontFamily: 'monospace', fontSize: 13),
                                 overflow: TextOverflow.ellipsis,
                               ),
@@ -896,24 +875,35 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                     const SizedBox(height: 10),
                     LayoutBuilder(
                       builder: (context, constraints) {
-                        final effectivePrc = _getEffectivePrcNumber(fullAccount, matchedDoctor);
-                        final idOrPrcLabel = effectivePrc != null ? 'PRC Number' : 'HCP/Doctor Unique ID';
-                        final idOrPrcValue = effectivePrc ?? hcpUniqueId;
+                        final prcVal = (fullAccount.prcNumber != null && fullAccount.prcNumber!.trim().isNotEmpty)
+                            ? fullAccount.prcNumber!.trim()
+                            : ((matchedDoctor.prcNumber != null && matchedDoctor.prcNumber!.trim().isNotEmpty)
+                                ? matchedDoctor.prcNumber!.trim()
+                                : '-');
                         if (constraints.maxWidth < 500) {
                           return Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               _buildReadonlyField('HCP Name', doctorFullName),
                               const SizedBox(height: 10),
-                              _buildReadonlyField(idOrPrcLabel, idOrPrcValue),
+                              _buildReadonlyField('HCP/Doctor Unique ID', hcpUniqueId),
+                              const SizedBox(height: 10),
+                              _buildReadonlyField('PRC Number', prcVal),
                             ],
                           );
                         }
-                        return Row(
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Expanded(child: _buildReadonlyField('HCP Name', doctorFullName)),
-                            const SizedBox(width: 8),
-                            Expanded(child: _buildReadonlyField(idOrPrcLabel, idOrPrcValue)),
+                            Row(
+                              children: [
+                                Expanded(child: _buildReadonlyField('HCP Name', doctorFullName)),
+                                const SizedBox(width: 8),
+                                Expanded(child: _buildReadonlyField('HCP/Doctor Unique ID', hcpUniqueId)),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            _buildReadonlyField('PRC Number', prcVal),
                           ],
                         );
                       },
@@ -1951,7 +1941,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                     },
                     style: const TextStyle(color: Colors.white, fontSize: 12),
                     decoration: InputDecoration(
-                      hintText: 'PRC / ID',
+                      hintText: 'ID',
                       hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12),
                       filled: true,
                       fillColor: const Color(0xFF1E293B),
@@ -2226,7 +2216,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                     Container(width: 1, color: Colors.white38, margin: const EdgeInsets.symmetric(horizontal: 6)),
                                     const Expanded(
                                       flex: 2,
-                                      child: Text('PRC / ID', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+                                      child: Text('ID', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
                                     ),
                                     Container(width: 1, color: Colors.white38, margin: const EdgeInsets.symmetric(horizontal: 6)),
                                     SizedBox(
@@ -2400,7 +2390,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                                         ),
                                                         const Spacer(),
                                                         Text(
-                                                          _getAccountDisplayIdentifier(item, doc),
+                                                          item.name ?? doc.name ?? '',
                                                           style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
                                                         ),
                                                         const SizedBox(width: 2),
@@ -2527,11 +2517,11 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                                       overflow: TextOverflow.ellipsis,
                                                     ),
                                                   ),
-                                                  // PRC Number (if available) or ID
+                                                  // ID
                                                   Expanded(
                                                     flex: 2,
                                                     child: Text(
-                                                      _getAccountDisplayIdentifier(item, doc, fallback: 'HCP-ACC-00004'),
+                                                      item.name ?? doc.name ?? 'HCP-ACC-00004',
                                                       style: const TextStyle(color: Color(0xFF64748B), fontFamily: 'monospace', fontSize: 11),
                                                       overflow: TextOverflow.ellipsis,
                                                     ),

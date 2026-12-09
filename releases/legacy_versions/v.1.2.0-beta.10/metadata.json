@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.10",
+  "versionName": "1.2.0",
+  "buildNumber": 31,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.10",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted local-only HCP Profile Submission Draft storage (SQLite v3, isolated from ERPNext sync until submitted) from staging-dental to prod-dental",
+    "Added always-accessible Save button in AppBar and bottom bar across Step 1, Step 2, Step 3, and Review",
+    "Added 1-tap Resume and Discard for Local Drafts in HCP Profile Submissions dashboard with automatic cleanup upon submission",
+    "Strictly preserved Environment.production (hris.pmii-marketing.com), dynamic ERPNext HCP Practice options, and all 5 opt_* promotional consent checkboxes (including local draft persistence)"
+  ]
+}

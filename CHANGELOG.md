@@ -5,6 +5,19 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.10] - 2026-12-09 (prod-dental, Build 31)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 31`, `prod-dental`) — Local-First Save as Draft (Accessible Anywhere in Form)
+- **What's New (Summary)**: Promoted the local-first **Save as Draft** feature from `staging-dental` (`v.1.2.0-beta.9`) to `prod-dental` so Dental MedReps can save in-progress HCP Profile Submissions strictly locally from any step (Step 1 through Review) and resume anytime until submission—while preserving `Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice`, and all 5 `opt_*` promotional consent checkboxes 100% intact.
+- **Promoted `staging-dental` (`v.1.2.0-beta.9` / `dental-v1.2.0-beta.9`) Preserving All Production Fixes**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`).
+  - Preserved dynamic ERPNext `HCP Practice` metadata resolution (`HcpPracticeResolver`) and 1:1 mapping of all 5 `opt_*` promotional consent checkboxes (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`), including saving and restoring all 5 `opt_*` checkbox states inside local Drafts.
+  - **Local-Only Draft Storage (`local_submission_drafts` in SQLite v3)**: Completely isolated from `offline_queue`, keeping all unsent form data strictly on-device until submitted for approval or processing.
+  - **Always-Accessible `Save` Button Across All Steps**: Pinned top-right AppBar **`Save`** button and persistent bottom-bar **`Save`** button accessible across **Step 1, Step 2, Step 3, and Review**, updating the same local Draft in-place and auto-clearing it upon submission.
+  - **Dashboard Resume & Discard**: Local Drafts appear directly in `SubmissionHistoryScreen` with a teal **`Draft (Local)`** badge for 1-tap resuming or confirmed discarding.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.10` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.7] - 2026-12-09 (prod-dental, Build 24)
 ### Dental Production Update (`versionName: 1.2.0`, `versionCode: 24`, `prod-dental`) — 5 ERPNext Promotional Consent Checkbox Fields Mapped 1:1
 - **What's New (Summary)**: Connected all 5 **Optional Promotional Communications** checkboxes in the Consent Form directly to their dedicated ERPNext `HCP Profile Submission` fields (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`) for full two-way sync.

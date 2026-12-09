@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/hcp.dart';
+import '../models/local_submission_draft.dart';
 import '../models/submission.dart';
 import '../models/lookup_models.dart';
 import '../models/hcp_account.dart';
@@ -474,6 +475,11 @@ class ApiService extends ChangeNotifier {
 
   OfflineSyncStore _offlineStore = DbHelper.instance;
   OfflineAuthVaultStore _authVaultStore = DbHelper.instance;
+  SubmissionDraftStore _draftStore = DbHelper.instance;
+  List<LocalSubmissionDraft> _localDrafts = [];
+  List<LocalSubmissionDraft> get localSubmissionDrafts =>
+      List.unmodifiable(_localDrafts);
+  int get localDraftCount => _localDrafts.length;
   bool _isOfflineAuthenticated = false;
   List<String> _lastKnownRoleNames = const [];
   String? _volatileReauthUsername;
@@ -517,6 +523,137 @@ class ApiService extends ChangeNotifier {
   @visibleForTesting
   void setAuthVaultStoreForTesting(OfflineAuthVaultStore store) {
     _authVaultStore = store;
+  }
+
+  @visibleForTesting
+  void setSubmissionDraftStoreForTesting(SubmissionDraftStore store) {
+    _draftStore = store;
+  }
+
+  /// Persists an HCP Profile Submission strictly locally on this device in `Draft` state.
+  /// NEVER sends any HTTP request or enqueues into `offline_queue` until the user submits
+  /// the form for Approval or Processing.
+  Future<LocalSubmissionDraft> saveLocalSubmissionDraft({
+    String? existingDraftId,
+    required HcpProfileSubmission submission,
+    required int lastStep,
+    required bool isNewDoctor,
+    required String program,
+    List<List<double>?> signaturePoints = const [],
+    Uint8List? consentPhotoBytes,
+    Uint8List? doctorPhotoBytes,
+    bool clearConsentPhoto = false,
+    bool clearDoctorPhoto = false,
+  }) async {
+    final now = DateTime.now();
+    final nowTs = LocalSubmissionDraft.formatTimestamp(now);
+    final owner = _effectiveOfflineOwner.isNotEmpty ? _effectiveOfflineOwner : 'medrep';
+    final draftId = (existingDraftId != null && existingDraftId.trim().isNotEmpty)
+        ? existingDraftId.trim()
+        : 'LOCAL-DRAFT-${now.millisecondsSinceEpoch}';
+
+    final existing = existingDraftId != null ? await _draftStore.getDraftById(draftId) : null;
+
+    String? consentPath = clearConsentPhoto ? null : existing?.consentPhotoPath;
+    if (clearConsentPhoto && existing?.consentPhotoPath != null) {
+      await _draftStore.deleteMediaFile(existing!.consentPhotoPath);
+    }
+    if (consentPhotoBytes != null && consentPhotoBytes.isNotEmpty) {
+      consentPath = await _draftStore.saveMediaBytes(draftId, 'draft_consent', consentPhotoBytes);
+    }
+
+    String? doctorPath = clearDoctorPhoto ? null : existing?.hcpPhotoPath;
+    if (clearDoctorPhoto && existing?.hcpPhotoPath != null) {
+      await _draftStore.deleteMediaFile(existing!.hcpPhotoPath);
+    }
+    if (doctorPhotoBytes != null && doctorPhotoBytes.isNotEmpty) {
+      doctorPath = await _draftStore.saveMediaBytes(draftId, 'draft_hcp', doctorPhotoBytes);
+    }
+
+    final normalizedSub = submission.copyWith(
+      name: draftId,
+      accountOrProgram: program.isNotEmpty ? program : submission.accountOrProgram,
+      medrepEmail: submission.medrepEmail ?? loggedInEmail ?? owner,
+      userId: submission.userId ?? loggedInEmail ?? owner,
+      owner: owner,
+      submissionDate: nowTs,
+      status: 'Draft',
+      workflowState: 'Draft',
+      applicationStatus: 'Not Applied',
+      docstatus: 0,
+      profileAction: isNewDoctor ? 'New HCP' : 'Existing HCP',
+      isPendingSync: false,
+      isLocalDraft: true,
+      localDraftId: draftId,
+    );
+
+    final draft = LocalSubmissionDraft(
+      draftId: draftId,
+      ownerUser: owner,
+      program: program.trim(),
+      lastStep: lastStep.clamp(0, 3),
+      isNewDoctor: isNewDoctor,
+      submission: normalizedSub,
+      signaturePoints: signaturePoints,
+      consentPhotoPath: consentPath,
+      hcpPhotoPath: doctorPath,
+      createdAt: existing?.createdAt ?? nowTs,
+      updatedAt: nowTs,
+    );
+
+    await _draftStore.upsertDraft(draft);
+    _localDrafts.removeWhere((d) => d.draftId == draftId);
+    _localDrafts.insert(0, draft);
+    notifyListeners();
+    AppLogger.i('ApiService', 'Saved local submission draft "$draftId" at step ${draft.lastStep + 1} (local-only, unsent).');
+    return draft;
+  }
+
+  /// Loads all locally saved unsent submission drafts for the active user.
+  Future<List<LocalSubmissionDraft>> fetchLocalSubmissionDrafts() async {
+    final owner = _effectiveOfflineOwner;
+    try {
+      final drafts = await _draftStore.getDrafts(
+        ownerUser: owner.isNotEmpty ? owner : null,
+      );
+      _localDrafts = drafts;
+      return List<LocalSubmissionDraft>.from(drafts);
+    } catch (e) {
+      AppLogger.w('ApiService', 'fetchLocalSubmissionDrafts error: $e');
+      return List<LocalSubmissionDraft>.from(_localDrafts);
+    }
+  }
+
+  Future<LocalSubmissionDraft?> getLocalSubmissionDraftById(String draftId) async {
+    final cached = _localDrafts.where((d) => d.draftId == draftId).firstOrNull;
+    if (cached != null) return cached;
+    return _draftStore.getDraftById(draftId);
+  }
+
+  Future<({Uint8List? consentPhotoBytes, Uint8List? doctorPhotoBytes})> readLocalDraftMedia(
+    LocalSubmissionDraft draft,
+  ) async {
+    Uint8List? consentBytes;
+    Uint8List? doctorBytes;
+    if (draft.consentPhotoPath != null && draft.consentPhotoPath!.isNotEmpty) {
+      consentBytes = await _draftStore.readMediaBytes(draft.consentPhotoPath!);
+    }
+    if (draft.hcpPhotoPath != null && draft.hcpPhotoPath!.isNotEmpty) {
+      doctorBytes = await _draftStore.readMediaBytes(draft.hcpPhotoPath!);
+    }
+    return (consentPhotoBytes: consentBytes, doctorPhotoBytes: doctorBytes);
+  }
+
+  /// Deletes a local draft (called when the user discards it or after successful submission).
+  Future<void> deleteLocalSubmissionDraft(String draftId) async {
+    if (draftId.trim().isEmpty) return;
+    try {
+      await _draftStore.deleteDraft(draftId, deleteAttachedFiles: true);
+    } catch (e) {
+      AppLogger.w('ApiService', 'deleteLocalSubmissionDraft error: $e');
+    }
+    _localDrafts.removeWhere((d) => d.draftId == draftId);
+    notifyListeners();
   }
 
   @visibleForTesting
@@ -1026,6 +1163,7 @@ class ApiService extends ChangeNotifier {
     _pendingOfflineSyncCount = 0;
     _pendingOfflineSubmissions = [];
     _pendingOfflineInstitutions = [];
+    _localDrafts = [];
     _syncRequiresReauth = false;
     _hasShownPendingApprovalPopup = false;
     _lastSyncError = null;
@@ -2099,6 +2237,7 @@ class ApiService extends ChangeNotifier {
     _pendingOfflineSyncCount = 0;
     _pendingOfflineSubmissions = [];
     _pendingOfflineInstitutions = [];
+    _localDrafts = [];
     _syncRequiresReauth = false;
     _hasShownPendingApprovalPopup = false;
     _lastSyncError = null;
