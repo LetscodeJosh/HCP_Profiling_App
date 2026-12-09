@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
@@ -58,6 +59,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   // Step 1: Consent State
   bool _consentGiven = false;
   final ValueNotifier<List<Offset>> _signaturePoints = ValueNotifier<List<Offset>>([]);
+  final ValueNotifier<bool> _isSigningNotifier = ValueNotifier<bool>(false);
+  final ScrollController _step1ScrollController = ScrollController();
+  bool _isDisposed = false;
   XFile? _consentPhotoFile;
   Uint8List? _consentPhotoBytes;
   // Silent background geotagging captured automatically when Step 1 confirmation checkbox is ticked
@@ -348,9 +352,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
   @override
   void dispose() {
+    _isDisposed = true;
     _geotagGeneration++;
     _doctorSearchDebounce?.cancel();
     _prcNumberController.dispose();
+    _signaturePoints.dispose();
+    _isSigningNotifier.dispose();
+    _step1ScrollController.dispose();
     super.dispose();
   }
 
@@ -4045,8 +4053,17 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final shortName = company['shortName']!;
     final privacyUrl = company['privacyUrl']!;
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+    return ValueListenableBuilder<bool>(
+      valueListenable: _isSigningNotifier,
+      builder: (context, isSigning, child) {
+        return SingleChildScrollView(
+          key: const Key('step1_consent_scroll_view'),
+          controller: _step1ScrollController,
+          physics: isSigning ? const NeverScrollableScrollPhysics() : null,
+          padding: const EdgeInsets.all(16),
+          child: child,
+        );
+      },
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -4178,7 +4195,15 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       ),
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(10),
-                        child: SignatureCanvas(pointsNotifier: _signaturePoints),
+                        child: SignatureCanvas(
+                          key: const Key('step1_signature_canvas'),
+                          pointsNotifier: _signaturePoints,
+                          onSigningStateChanged: (isSigning) {
+                            if (!_isDisposed && mounted && _isSigningNotifier.value != isSigning) {
+                              _isSigningNotifier.value = isSigning;
+                            }
+                          },
+                        ),
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -8001,30 +8026,174 @@ Future<String> renderSignaturePointsToPngDataUri(
   }
 }
 
+/// Eager single-pointer gesture recognizer for [SignatureCanvas].
+///
+/// Claims the Flutter Gesture Arena immediately on [PointerDownEvent] so an
+/// ancestor [SingleChildScrollView] (`VerticalDragGestureRecognizer`) cannot
+/// hijack vertical or angled finger strokes and drag the screen while signing.
+class _SignatureDragGestureRecognizer extends OneSequenceGestureRecognizer {
+  void Function(PointerDownEvent event) onDown;
+  void Function(PointerMoveEvent event) onMove;
+  void Function() onUp;
+  void Function() onCancel;
+
+  int? _activePointer;
+
+  _SignatureDragGestureRecognizer({
+    required this.onDown,
+    required this.onMove,
+    required this.onUp,
+    required this.onCancel,
+  });
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    if (_activePointer != null) {
+      return;
+    }
+    _activePointer = event.pointer;
+    startTrackingPointer(event.pointer, event.transform);
+    resolve(GestureDisposition.accepted);
+    onDown(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event.pointer != _activePointer) return;
+    if (event is PointerMoveEvent) {
+      onMove(event);
+    } else if (event is PointerUpEvent) {
+      _activePointer = null;
+      stopTrackingPointer(event.pointer);
+      onUp();
+    } else if (event is PointerCancelEvent) {
+      _activePointer = null;
+      stopTrackingPointer(event.pointer);
+      onCancel();
+    }
+  }
+
+  @override
+  void rejectGesture(int pointer) {
+    if (pointer == _activePointer) {
+      _activePointer = null;
+      stopTrackingPointer(pointer);
+      onCancel();
+    }
+    super.rejectGesture(pointer);
+  }
+
+  @override
+  String get debugDescription => 'signatureDrag';
+
+  @override
+  void didStopTrackingLastPointer(int pointer) {}
+
+  @override
+  void dispose() {
+    _activePointer = null;
+    super.dispose();
+  }
+}
+
 class SignatureCanvas extends StatefulWidget {
   final ValueNotifier<List<Offset>> pointsNotifier;
-  const SignatureCanvas({Key? key, required this.pointsNotifier}) : super(key: key);
+  final ValueChanged<bool>? onSigningStateChanged;
+
+  const SignatureCanvas({
+    Key? key,
+    required this.pointsNotifier,
+    this.onSigningStateChanged,
+  }) : super(key: key);
 
   @override
   State<SignatureCanvas> createState() => _SignatureCanvasState();
 }
 
 class _SignatureCanvasState extends State<SignatureCanvas> {
+  bool _isSigning = false;
+
+  Offset? _clampedLocalOffset(Offset globalPosition) {
+    final renderObj = context.findRenderObject();
+    if (renderObj is! RenderBox || !renderObj.hasSize) return null;
+    final local = renderObj.globalToLocal(globalPosition);
+    final size = renderObj.size;
+    return Offset(
+      local.dx.clamp(0.0, size.width).toDouble(),
+      local.dy.clamp(0.0, size.height).toDouble(),
+    );
+  }
+
+  void _setSigning(bool active) {
+    if (_isSigning == active) return;
+    _isSigning = active;
+    widget.onSigningStateChanged?.call(active);
+  }
+
+  void _handlePointerDown(PointerDownEvent event) {
+    _setSigning(true);
+    final local = _clampedLocalOffset(event.position);
+    if (local == null) return;
+    widget.pointsNotifier.value = List<Offset>.from(widget.pointsNotifier.value)
+      ..add(local);
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    final local = _clampedLocalOffset(event.position);
+    if (local == null) return;
+    final current = widget.pointsNotifier.value;
+    if (current.isNotEmpty) {
+      final last = current.last;
+      if (last.dx.isFinite &&
+          last.dy.isFinite &&
+          (local - last).distanceSquared < 0.25) {
+        return;
+      }
+    }
+    widget.pointsNotifier.value = List<Offset>.from(current)..add(local);
+  }
+
+  void _handlePointerEnd() {
+    final current = widget.pointsNotifier.value;
+    if (current.isNotEmpty &&
+        current.last.dx.isFinite &&
+        current.last.dy.isFinite) {
+      widget.pointsNotifier.value = List<Offset>.from(current)
+        ..add(Offset.infinite);
+    }
+    _setSigning(false);
+  }
+
+  @override
+  void dispose() {
+    if (_isSigning) {
+      _isSigning = false;
+      widget.onSigningStateChanged?.call(false);
+    }
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onPanStart: (details) {
-        RenderBox renderBox = context.findRenderObject() as RenderBox;
-        Offset localPosition = renderBox.globalToLocal(details.globalPosition);
-        widget.pointsNotifier.value = List.from(widget.pointsNotifier.value)..add(localPosition);
-      },
-      onPanUpdate: (details) {
-        RenderBox renderBox = context.findRenderObject() as RenderBox;
-        Offset localPosition = renderBox.globalToLocal(details.globalPosition);
-        widget.pointsNotifier.value = List.from(widget.pointsNotifier.value)..add(localPosition);
-      },
-      onPanEnd: (details) {
-        widget.pointsNotifier.value = List.from(widget.pointsNotifier.value)..add(Offset.infinite);
+    return RawGestureDetector(
+      behavior: HitTestBehavior.opaque,
+      gestures: <Type, GestureRecognizerFactory>{
+        _SignatureDragGestureRecognizer: GestureRecognizerFactoryWithHandlers<
+            _SignatureDragGestureRecognizer>(
+          () => _SignatureDragGestureRecognizer(
+            onDown: _handlePointerDown,
+            onMove: _handlePointerMove,
+            onUp: _handlePointerEnd,
+            onCancel: _handlePointerEnd,
+          ),
+          (_SignatureDragGestureRecognizer instance) {
+            instance
+              ..onDown = _handlePointerDown
+              ..onMove = _handlePointerMove
+              ..onUp = _handlePointerEnd
+              ..onCancel = _handlePointerEnd;
+          },
+        ),
       },
       child: ValueListenableBuilder<List<Offset>>(
         valueListenable: widget.pointsNotifier,
@@ -8045,27 +8214,58 @@ class SignaturePainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    Paint paint = Paint()
+    final Paint paint = Paint()
       ..color = const Color(0xFF0F172A)
       ..strokeCap = StrokeCap.round
-      ..strokeWidth = 3.0;
-    Paint dotPaint = Paint()
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = 3.0
+      ..style = PaintingStyle.stroke
+      ..isAntiAlias = true;
+    final Paint dotPaint = Paint()
       ..color = const Color(0xFF0F172A)
-      ..style = PaintingStyle.fill;
+      ..style = PaintingStyle.fill
+      ..isAntiAlias = true;
 
-    for (int i = 0; i < points.length; i++) {
-      final curr = points[i];
-      if (!curr.dx.isFinite || !curr.dy.isFinite) continue;
-      final hasNext = (i + 1 < points.length) && points[i + 1].dx.isFinite && points[i + 1].dy.isFinite;
-      final hasPrev = (i - 1 >= 0) && points[i - 1].dx.isFinite && points[i - 1].dy.isFinite;
-      if (hasNext) {
-        canvas.drawLine(curr, points[i + 1], paint);
-      } else if (!hasPrev) {
-        canvas.drawCircle(curr, 1.8, dotPaint);
+    final List<Offset> currentStroke = [];
+
+    void flushStroke() {
+      if (currentStroke.isEmpty) return;
+      if (currentStroke.length == 1) {
+        canvas.drawCircle(currentStroke.first, 1.8, dotPaint);
+      } else if (currentStroke.length == 2) {
+        canvas.drawLine(currentStroke[0], currentStroke[1], paint);
+      } else {
+        final path = Path()..moveTo(currentStroke.first.dx, currentStroke.first.dy);
+        for (int i = 1; i < currentStroke.length - 1; i++) {
+          final mid = Offset(
+            (currentStroke[i].dx + currentStroke[i + 1].dx) / 2,
+            (currentStroke[i].dy + currentStroke[i + 1].dy) / 2,
+          );
+          path.quadraticBezierTo(
+            currentStroke[i].dx,
+            currentStroke[i].dy,
+            mid.dx,
+            mid.dy,
+          );
+        }
+        path.lineTo(currentStroke.last.dx, currentStroke.last.dy);
+        canvas.drawPath(path, paint);
+      }
+      currentStroke.clear();
+    }
+
+    for (final pt in points) {
+      if (!pt.dx.isFinite || !pt.dy.isFinite) {
+        flushStroke();
+      } else {
+        currentStroke.add(pt);
       }
     }
+    flushStroke();
   }
 
   @override
-  bool shouldRepaint(SignaturePainter oldDelegate) => true;
+  bool shouldRepaint(SignaturePainter oldDelegate) =>
+      !identical(oldDelegate.points, points) ||
+      oldDelegate.points.length != points.length;
 }
