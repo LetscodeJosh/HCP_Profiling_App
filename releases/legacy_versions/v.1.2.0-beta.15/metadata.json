@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.15",
+  "versionName": "1.2.0",
+  "buildNumber": 38,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.15",
+  "binariesDeferred": true,
+  "highlights": [
+    "Back-merged fix/signature-touch-scroll (via dev v.1.6.1-alpha) and wired active-signing scroll lock into both Dental and General Step 1 consent views",
+    "Back-merged fix/review_tab (via dev v.1.6.1-alpha) replacing raw Changes JSON in Submission History Review tab with human-readable Summary of Changes, Survey, and Audit Summary cards",
+    "Strictly preserved AppVariant.dental, Environment.staging (https://staging.pmii-marketing.com), Dental Privacy Consent, Dental filters, Local-First Save as Draft, and Step 3 Survey Questionnaire"
+  ]
+}

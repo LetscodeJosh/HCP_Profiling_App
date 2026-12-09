@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.15] - 2026-12-09 (staging-dental, Build 38)
+### Dental Staging Back-Merge Release (`versionName: 1.2.0`, `versionCode: 38`, `staging-dental`) — Back-Merge Signature Touch-Scroll & Human-Readable Review Tab Fixes
+- **What's New (Summary)**: Back-merged the Step 1 smooth finger-signing scroll lock and the user-friendly Review tab Summary of Changes into `staging-dental`, bringing Staging 100% in sync with `dev` (`v.1.6.1-alpha`) and `prod-dental` (`v.1.2.0-beta.14`).
+- **Promoted `dev` (`v.1.6.1-alpha` / `v1.6.1-alpha.1`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, and Step 3 Survey Questionnaire 100% intact.
+  - **Step 1 Signature Touch-Scroll Fix (`fix/signature-touch-scroll`)**: Wired eager `_SignatureDragGestureRecognizer` + active-signing `NeverScrollableScrollPhysics` lock (`_isSigningNotifier` + `_step1ScrollController`) into both Dental (`_buildDentalStep1Consent`) and General (`_buildStep1Consent`) consent views and `_buildSignatureAndPhotoCapture()`, eliminating page drag during finger signing with palm rejection and smooth quadratic Bézier strokes.
+  - **User-Friendly Review Tab (`fix/review_tab`)**: Replaced raw `Changes JSON` code in `SubmissionHistoryScreen`'s Review tab (`case 4`) with human-readable **Summary of Changes**, **Survey & Detailing Assessment**, and **Submission & Audit Summary** cards (silently stripping `geotag` and using responsive `Wrap` headers).
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.15` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.12] - 2026-12-09 (staging-dental, Build 34)
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 34`, `staging-dental`) — Step 3 Survey Questionnaire (ERPNext HCP Survey Integration)
 - **What's New (Summary)**: Promoted Step 3 Survey Questionnaire (`dev` `v.1.6.0-alpha`) into `staging-dental`, connecting directly to ERPNext `HCP Survey Template`, `HCP Survey Question`, `HCP Survey Answer`, and `HCP Survey Response` linked with `HCP Profile Submission`—while preserving Dental Staging defaults (`AppVariant.dental`, `Environment.staging`), Dental Privacy Consent, Dental filters, and Local-First Save as Draft 100% intact.
