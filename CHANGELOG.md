@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.16] - 2026-12-10 (staging-dental, Build 40)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 40`, `staging-dental`) — Map Account/Program Directly from ERPNext `Employee.branch` (`iNova-Dental`) & Remove `COREnergy` Fallback
+- **What's New (Summary)**: Fixed first-time login after app updates on Dental Staging so the app automatically shows the user's real ERPNext `Employee.branch` (e.g., `iNova-Dental`) instead of defaulting to `COREnergy`.
+- **Promoted `dev` (`v.1.6.2-alpha` / `v1.6.2-alpha.1` / `fix/account_or_program`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, and Review Tab Summary of Changes 100% intact.
+  - Removed the hardcoded `'COREnergy'` fallback on `ApiService.selectedProgram` and mapped `Account/Program` directly to ERPNext `Employee.branch` (`iNova-Dental`), overriding any stale `'COREnergy'` stored in the local offline vault from earlier app versions.
+  - Updated `HcpWizardScreen` Step 3 and `LocationResolver.canonicalizeProgram()` so `iNova-Dental` displays cleanly in dropdowns and auto-activates matching INova/INV survey templates.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.16` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.15] - 2026-12-09 (staging-dental, Build 38)
 ### Dental Staging Back-Merge Release (`versionName: 1.2.0`, `versionCode: 38`, `staging-dental`) — Back-Merge Signature Touch-Scroll & Human-Readable Review Tab Fixes
 - **What's New (Summary)**: Back-merged the Step 1 smooth finger-signing scroll lock and the user-friendly Review tab Summary of Changes into `staging-dental`, bringing Staging 100% in sync with `dev` (`v.1.6.1-alpha`) and `prod-dental` (`v.1.2.0-beta.14`).
