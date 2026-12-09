@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.8",
+  "versionName": "1.2.0",
+  "buildNumber": 28,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.8",
+  "binariesDeferred": true,
+  "highlights": [
+    "Safely unmerged feature/shared-submission-draft (ca0b87c) via non-destructive forward revert",
+    "Restored staging-dental cleanly to the verified v.1.2.0-beta.6 baseline (all 3 modular Dental filters, Dental Privacy Consent, and PRC Number intact)",
+    "Preserved feature/shared-submission-draft (6598ca1) intact as an unmerged feature branch"
+  ]
+}

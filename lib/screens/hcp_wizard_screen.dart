@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
@@ -14,11 +16,9 @@ import '../services/api_service.dart';
 import '../services/app_logger.dart';
 import '../services/data_sanitizer.dart';
 import '../services/geotag_service.dart';
-import '../services/hcp_practice_resolver.dart';
 import 'doctor_account_screen.dart';
 import 'components/propose_institution_dialog.dart';
 import 'components/remap_institution_dialog.dart';
-import 'components/smooth_signature_pad.dart';
 import '../services/doctor_match_engine.dart';
 
 class HcpWizardScreen extends StatefulWidget {
@@ -26,7 +26,6 @@ class HcpWizardScreen extends StatefulWidget {
   final bool isNewDoctor;
   final HcpProfileSubmission? existingSubmission;
   final bool isResubmission;
-  final bool isDraftEdit;
 
   const HcpWizardScreen({
     Key? key,
@@ -34,7 +33,6 @@ class HcpWizardScreen extends StatefulWidget {
     this.isNewDoctor = false,
     this.existingSubmission,
     this.isResubmission = false,
-    this.isDraftEdit = false,
   }) : super(key: key);
 
   @override
@@ -53,7 +51,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool _dentalOptOutPromo = false;
   late String _dentalConsentDate;
   final ValueNotifier<List<Offset>> _signaturePoints = ValueNotifier<List<Offset>>([]);
-  bool _isSigningOnPad = false;
   XFile? _consentPhotoFile;
   Uint8List? _consentPhotoBytes;
   // Silent background geotagging captured automatically when Step 1 confirmation checkbox is ticked
@@ -75,8 +72,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   String _initialPrcNumber = '';
   String? _selectedHcpType;
   String _selectedPractice = 'Dispensing';
-  List<String> _hcpPracticeOptions =
-      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   final List<SubmissionSpecialty> _selectedSpecialties = [];
   final List<SubmissionWorkplace> _selectedWorkplaces = [];
   final List<SubmissionContact> _contacts = [];
@@ -106,20 +101,16 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   List<HcpSurveyTemplate> _allSurveyTemplates = [];
   HcpSurveyTemplate? _activeSurvey;
 
-  bool get _isEditingExistingSubmission =>
-      (widget.isResubmission || widget.isDraftEdit) && widget.existingSubmission != null;
-
   @override
   void initState() {
     super.initState();
-    if (_isEditingExistingSubmission) {
+    if (widget.isResubmission && widget.existingSubmission != null) {
       final sub = widget.existingSubmission!;
-      _liveRejectionRemarks = widget.isResubmission ? sub.rejectionRemarks : null;
-      _liveRejectedBy = widget.isResubmission ? sub.rejectedBy : null;
+      _liveRejectionRemarks = sub.rejectionRemarks;
+      _liveRejectedBy = sub.rejectedBy;
 
-      // Ensure comments are fetched dynamically only for rejected resubmissions
-      if (widget.isResubmission &&
-          (_liveRejectionRemarks == null || _liveRejectionRemarks!.trim().isEmpty) &&
+      // Ensure comments are fetched dynamically if not already populated on the submission object
+      if ((_liveRejectionRemarks == null || _liveRejectionRemarks!.trim().isEmpty) &&
           sub.name != null &&
           sub.name!.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -138,7 +129,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
       final bool isNew = sub.profileAction == 'New HCP' || sub.hcpName.isEmpty;
       _isCreatingNewDoctor = isNew;
-      _consentGiven = widget.isDraftEdit ? sub.consentPrivacyUnderstood : true;
+      _consentGiven = true;
       _capturedGeotag = sub.geotag;
       _selectedHcpType = sub.hcpType ?? 'HCP-TYPE-01';
       _selectedPractice = sub.hcpPractice ?? 'Dispensing';
@@ -187,9 +178,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         );
       }
 
-      // Draft edits start at Step 1 so Consent, Checkboxes, Signature & Photo are immediately editable;
-      // rejected resubmissions keep opening directly on Step 2 as before.
-      _currentStep = widget.isDraftEdit ? 0 : 1;
+      _currentStep = 1;
     } else if (widget.isNewDoctor) {
       _selectedDoctor = null;
       _isCreatingNewDoctor = true;
@@ -259,31 +248,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         ? existingDental!.consentDate
         : _formatConsentDate(DateTime.now());
 
-    final existingSub = widget.existingSubmission;
     if (existingDental != null) {
-      _dentalConsentChoice = _consentGiven ? true : existingDental.consentGiven;
+      _dentalConsentChoice = existingDental.consentGiven;
       _dentalOptOutPromo = existingDental.optOutPromotional;
       _dentalPromoChannels
         ..clear()
         ..addAll(existingDental.promotionalChannels);
-    } else if (_isEditingExistingSubmission && _consentGiven) {
+    } else if (widget.isResubmission && _consentGiven) {
       _dentalConsentChoice = true;
-    }
-
-    // Prefer authoritative top-level ERPNext Check fields when present on the submission
-    if (existingSub != null && existingSub.hasAnyPromotionalOptField) {
-      _dentalOptOutPromo = existingSub.optNoThanks;
-      _dentalPromoChannels
-        ..clear()
-        ..addAll(
-          DentalConsentData.channelsFromOptFlags(
-            optInPerson: existingSub.optInPerson,
-            optEmail: existingSub.optEmail,
-            optTelephone: existingSub.optTelephone,
-            optSms: existingSub.optSms,
-            optNoThanks: existingSub.optNoThanks,
-          ),
-        );
     }
   }
 
@@ -730,9 +702,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       final insts = await apiService.fetchInstitutions().catchError((_) => <Institution>[]);
       final specs = await apiService.fetchSpecializations().catchError((_) => <Specialization>[]);
       final types = await apiService.fetchHcpTypes().catchError((_) => <HcpType>[]);
-      final practiceOptions = await apiService
-          .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
-          .catchError((_) => apiService.cachedHcpPracticeOptions);
       final templates = await apiService.fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]);
       final programs = await apiService.fetchPrograms().catchError((_) => <String>[]);
 
@@ -750,23 +719,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         _institutions = insts.isNotEmpty ? insts : apiService.actualInstitutions;
         _specializations = specs;
         _hcpTypes = types;
-        _hcpPracticeOptions = practiceOptions.isNotEmpty
-            ? practiceOptions
-            : apiService.cachedHcpPracticeOptions;
-        final matchedPractice = HcpPracticeResolver.matchDropdownValue(
-          _hcpPracticeOptions,
-          _selectedPractice,
-        );
-        if (matchedPractice != null) {
-          _selectedPractice = matchedPractice;
-        } else if (_selectedPractice.trim().isEmpty && _hcpPracticeOptions.isNotEmpty) {
-          _selectedPractice = _hcpPracticeOptions.first;
-        }
         _allSurveyTemplates = templates;
         _programs = programs;
 
         final sub = widget.existingSubmission;
-        if (_isEditingExistingSubmission && sub != null) {
+        if (widget.isResubmission && sub != null) {
           if (sub.accountOrProgram != null && sub.accountOrProgram!.isNotEmpty) {
             _selectedProgram = sub.accountOrProgram!;
           } else {
@@ -800,7 +757,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           _selectedHcpType = _hcpTypes.first.name;
         }
 
-        _updateActiveSurveyForProgram(_selectedProgram, preserveExisting: _isEditingExistingSubmission);
+        _updateActiveSurveyForProgram(_selectedProgram, preserveExisting: widget.isResubmission);
         _isLoading = false;
       });
     } catch (e) {
@@ -1214,10 +1171,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     return unapproved.join(', ');
   }
 
-  Future<void> _submitForm({
-    String workflowAction = 'Submit for Approval',
-    bool saveAsDraft = false,
-  }) async {
+  Future<void> _submitForm({String workflowAction = 'Submit for Approval'}) async {
     if (_firstNameController.text.trim().isEmpty || _lastNameController.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1232,14 +1186,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           backgroundColor: const Color(0xFFDC2626),
-          content: Text('Cannot ${saveAsDraft ? "save" : "submit"}: ${_unapprovedWorkplaceNames()} was rejected by SFE and cannot be used for profiling. Please remove or have SFE remap this institution.'),
+          content: Text('Cannot submit: ${_unapprovedWorkplaceNames()} was rejected by SFE and cannot be used for profiling. Please remove or have SFE remap this institution.'),
           duration: const Duration(seconds: 5),
         ),
       );
       return;
     }
 
-    if (_isCreatingNewDoctor && !saveAsDraft) {
+    if (_isCreatingNewDoctor) {
       if (_selectedSpecialties.isEmpty) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
@@ -1740,25 +1694,19 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     // - New Doctor (doc.profile_action=="New HCP"):
     //   Transitions from Draft -> Pending Approval via action 'Submit for Approval' (Rows 3, 4, 5).
     //   REQUIRES Managerial Approval; held until Manager approves it.
-    final bool isProcessing = !saveAsDraft && (workflowAction == 'Submit for Processing' || isExistingDoctor);
-    final String targetWorkflow = saveAsDraft
-        ? 'Draft'
-        : (isProcessing ? 'Processed' : 'Pending Approval');
-    final String targetAppStatus = saveAsDraft
-        ? 'Not Applied'
-        : (isExistingDoctor ? 'Applied' : 'Not Applied');
+    final bool isProcessing = workflowAction == 'Submit for Processing' || isExistingDoctor;
+    final String targetWorkflow = isProcessing ? 'Processed' : 'Pending Approval';
+    final String targetAppStatus = isExistingDoctor ? 'Applied' : 'Not Applied';
     final int targetDocstatus = 0;
 
     try {
       final actualSubmissionTime = DateTime.now();
-      final formattedSubmissionTimestamp =
-          actualSubmissionTime.toIso8601String().split('.').first.replaceFirst('T', ' ');
 
       // Automatically ensure accurate territory and territory manager are detected and strictly inside user's district/territory
       final allowedTerrs = (!apiService.isAdmin && !apiService.isSfe)
           ? apiService.getAssignedTerritoryCodesForCurrentUser()
           : const <String>{};
-      final bool terrOutsideScope = !_isEditingExistingSubmission &&
+      final bool terrOutsideScope = !widget.isResubmission &&
           allowedTerrs.isNotEmpty &&
           _selectedTerritory.trim().isNotEmpty &&
           !allowedTerrs.contains(_selectedTerritory.trim().toUpperCase());
@@ -1812,9 +1760,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         institutions: _institutions,
       );
 
-      // Build Existing Doctor master update snapshot (ONLY for real submissions, NEVER Draft saves)
+      // Build Existing Doctor master update snapshot (dispatched online or queued offline atomically)
       Hcp? existingDoctorUpdate;
-      if (!saveAsDraft && isExistingDoctor && effectiveHcpId.isNotEmpty) {
+      if (isExistingDoctor && effectiveHcpId.isNotEmpty) {
         existingDoctorUpdate = Hcp(
           name: effectiveHcpId,
           hcpFullName: fullDoctorName,
@@ -1852,7 +1800,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       }
 
       final submission = HcpProfileSubmission(
-        name: _isEditingExistingSubmission ? widget.existingSubmission?.name : null,
+        name: widget.isResubmission ? widget.existingSubmission?.name : null,
         hcpName: effectiveHcpId,
         hcpFullName: fullDoctorName,
         firstName: fn,
@@ -1864,19 +1812,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         hcpType: _selectedHcpType,
         hcpPractice: _selectedPractice,
         consentPrivacyUnderstood: _consentGiven,
-        optInPerson: AppConfig.isDentalApp &&
-            !_dentalOptOutPromo &&
-            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelInPerson),
-        optEmail: AppConfig.isDentalApp &&
-            !_dentalOptOutPromo &&
-            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelEmail),
-        optTelephone: AppConfig.isDentalApp &&
-            !_dentalOptOutPromo &&
-            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelTelephone),
-        optSms: AppConfig.isDentalApp &&
-            !_dentalOptOutPromo &&
-            _dentalPromoChannels.contains(DentalPrivacyConsentContent.channelSms),
-        optNoThanks: AppConfig.isDentalApp && _dentalOptOutPromo,
         consentSignature: sigUri.isNotEmpty ? sigUri : widget.existingSubmission?.consentSignature,
         consentPhoto: uploadedConsentPhotoUrl ?? widget.existingSubmission?.consentPhoto,
         hcpPhoto: uploadedDoctorPhotoUrl ?? widget.existingSubmission?.hcpPhoto,
@@ -1897,48 +1832,40 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         surveyTemplateTitle: _activeSurvey?.templateName ?? widget.existingSubmission?.surveyTemplateTitle,
         answers: answersList.isNotEmpty ? answersList : (widget.existingSubmission?.answers ?? []),
         medrepEmail: apiService.loggedInEmail ?? 'jptan@profinsights.biz',
-        submissionDate: formattedSubmissionTimestamp,
+        submissionDate: actualSubmissionTime.toIso8601String().split('.').first,
         validFrom: HcpAccount.calculateMonthValidFrom(actualSubmissionTime),
         validTo: HcpAccount.calculateMonthValidTo(actualSubmissionTime),
         validityPeriod: HcpAccount.calculateMonthLabel(actualSubmissionTime),
-        workflowState: saveAsDraft
-            ? 'Draft'
-            : (widget.isResubmission
-                ? (widget.existingSubmission?.workflowState ?? 'Draft')
-                : targetWorkflow),
-        status: saveAsDraft
-            ? 'Draft'
-            : (widget.isResubmission
-                ? (widget.existingSubmission?.status ?? 'Draft')
-                : targetWorkflow),
+        workflowState: widget.isResubmission
+            ? (widget.existingSubmission?.workflowState ?? 'Draft')
+            : targetWorkflow,
+        status: widget.isResubmission
+            ? (widget.existingSubmission?.status ?? 'Draft')
+            : targetWorkflow,
         applicationStatus: targetAppStatus,
         changeSummaryHtml: changeSummaryHtmlStr,
         changesJson: changesJsonStr,
-        docstatus: (saveAsDraft || _isEditingExistingSubmission) ? 0 : targetDocstatus,
+        docstatus: widget.isResubmission ? 0 : targetDocstatus,
         geotag: effectiveGeotag,
       );
 
-      final bool isExistingRecordSubmit =
-          !saveAsDraft && _isEditingExistingSubmission && widget.existingSubmission?.name != null;
-      final String? resubAction = isExistingRecordSubmit
-          ? (widget.isDraftEdit
-              ? workflowAction
-              : (_isCreatingNewDoctor ? 'Submit for Approval' : 'Submit for Processing'))
+      final bool isResub = widget.isResubmission && widget.existingSubmission?.name != null;
+      final String? resubAction = isResub
+          ? (_isCreatingNewDoctor ? 'Submit for Approval' : 'Submit for Processing')
           : null;
 
-      // Offline-resilient atomic submission / draft save:
-      // - Save as Draft: creates or updates Draft in-place with fresh timestamp, zero masterlist mutation.
-      // - Submit: uploads photos, updates Existing HCP/HCP Account, submits to ERPNext with exact workflow.
+      // Offline-resilient atomic submission:
+      // - Online: uploads photos, updates Existing HCP/HCP Account, submits to ERPNext with exact workflow.
+      // - Offline / dropped network: persists 100% of fields + raw photo bytes to SQLite for zero-leftover auto-sync.
       final result = await apiService.submitProfileOfflineAware(
         submission: submission,
         isExistingDoctor: isExistingDoctor,
-        isResubmission: isExistingRecordSubmit,
-        existingSubmissionName: _isEditingExistingSubmission ? widget.existingSubmission?.name : null,
+        isResubmission: isResub,
+        existingSubmissionName: widget.existingSubmission?.name,
         resubAction: resubAction,
         existingDoctorUpdate: existingDoctorUpdate,
         consentPhotoBytes: pendingConsentBytes,
         doctorPhotoBytes: pendingDoctorBytes,
-        saveAsDraft: saveAsDraft,
       );
 
       if (!mounted) return;
@@ -1946,19 +1873,17 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
       if (result.queuedOffline) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: saveAsDraft ? const Color(0xFF0F766E) : const Color(0xFF4F46E5),
-            duration: const Duration(seconds: 4),
+          const SnackBar(
+            backgroundColor: Color(0xFF4F46E5),
+            duration: Duration(seconds: 4),
             content: Row(
               children: [
-                const Icon(Icons.cloud_upload_rounded, color: Colors.white, size: 18),
-                const SizedBox(width: 8),
+                Icon(Icons.cloud_upload_rounded, color: Colors.white, size: 18),
+                SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    saveAsDraft
-                        ? 'Draft saved offline! It will sync as Draft automatically once internet returns.'
-                        : 'Saved offline! All profile details & photos are safely queued and will sync automatically once internet returns.',
-                    style: const TextStyle(fontWeight: FontWeight.w600),
+                    'Saved offline! All profile details & photos are safely queued and will sync automatically once internet returns.',
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
@@ -1969,24 +1894,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         return;
       }
 
-      if (saveAsDraft) {
-        final savedId = result.submission.name ?? widget.existingSubmission?.name ?? 'Draft';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            backgroundColor: const Color(0xFF0F766E),
-            duration: const Duration(seconds: 4),
-            content: Text(
-              _isEditingExistingSubmission
-                  ? 'Draft updated ($savedId) at $formattedSubmissionTimestamp — Status remains Draft.'
-                  : 'Saved as Draft ($savedId) — Open it anytime in HCP Profile Submission to continue editing.',
-            ),
-          ),
-        );
-        Navigator.of(context).pop(true);
-        return;
-      }
-
-      if (isExistingRecordSubmit) {
+      if (isResub) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             backgroundColor: _isCreatingNewDoctor ? const Color(0xFFD97706) : const Color(0xFF10B981),
@@ -3533,8 +3441,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool _isStep2Complete() => _isStep2Accomplished();
 
   bool _isStepActive(int idx) {
-    // Draft Edit mode allows free navigation across Step 1 -> Step 2 -> Step 3 -> Review (just like ERPNext tabs)
-    if (widget.isDraftEdit) return true;
     if (idx == 0) return true;
     if (idx == 1) return _isStep1Accomplished();
     if (idx == 2) return _isStep1Accomplished() && _isStep2Accomplished();
@@ -3727,13 +3633,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       backgroundColor: const Color(0xFFF8FAFC),
       appBar: AppBar(
         title: Text(
-          widget.isDraftEdit
-              ? 'Edit Draft (${widget.existingSubmission?.name ?? 'Draft'})'
-              : (widget.isResubmission
-                  ? 'Edit HCP Profile Submission (${widget.existingSubmission?.name ?? ''})'
-                  : (_selectedDoctor != null
-                      ? 'New HCP Profile Submission (Dr. ${_selectedDoctor!.firstName} ${_selectedDoctor!.lastName})'
-                      : 'New HCP Profile Submission')),
+          widget.isResubmission
+              ? 'Edit HCP Profile Submission (${widget.existingSubmission?.name ?? ''})'
+              : (_selectedDoctor != null
+                  ? 'New HCP Profile Submission (Dr. ${_selectedDoctor!.firstName} ${_selectedDoctor!.lastName})'
+                  : 'New HCP Profile Submission'),
           style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Colors.white),
           overflow: TextOverflow.ellipsis,
           maxLines: 1,
@@ -3748,24 +3652,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             )
           : Column(
               children: [
-                if (widget.isDraftEdit)
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    color: const Color(0xFF0F766E),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.edit_document, color: Colors.white, size: 15),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Draft Mode (${widget.existingSubmission?.name ?? 'Draft'}) — All tabs (Step 1 to Review) are editable. Tap "Save" in Review to keep as Draft.',
-                            style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
                 _buildStepHeader(),
                 Expanded(child: _buildStepBody()),
               ],
@@ -3779,11 +3665,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       case 0:
         return _buildStep1Consent();
       case 1:
-        return (widget.isDraftEdit || _isStep1Accomplished()) ? _buildStep2DoctorInfo() : _buildStep1Consent();
+        return _isStep1Accomplished() ? _buildStep2DoctorInfo() : _buildStep1Consent();
       case 2:
-        return (widget.isDraftEdit || (_isStep1Accomplished() && _isStep2Accomplished())) ? _buildStep3Survey() : _buildStep2DoctorInfo();
+        return (_isStep1Accomplished() && _isStep2Accomplished()) ? _buildStep3Survey() : _buildStep2DoctorInfo();
       case 3:
-        return (widget.isDraftEdit || (_isStep1Accomplished() && _isStep2Accomplished())) ? _buildChangesStep() : _buildStep2DoctorInfo();
+        return (_isStep1Accomplished() && _isStep2Accomplished()) ? _buildChangesStep() : _buildStep2DoctorInfo();
       default:
         return const SizedBox();
     }
@@ -3801,7 +3687,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final privacyUrl = company['privacyUrl']!;
 
     return SingleChildScrollView(
-      physics: _isSigningOnPad ? const NeverScrollableScrollPhysics() : null,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -3939,7 +3824,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     }
 
     return SingleChildScrollView(
-      physics: _isSigningOnPad ? const NeverScrollableScrollPhysics() : null,
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -4316,76 +4200,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     );
   }
 
-  Widget _buildExistingSavedSignaturePreview(String savedSig) {
-    final apiService = Provider.of<ApiService>(context, listen: false);
-    final trimmed = savedSig.trim();
-    Widget previewImg;
-    if (trimmed.startsWith('data:image')) {
-      try {
-        final base64Part = trimmed.contains(',') ? trimmed.split(',').last : trimmed;
-        previewImg = Image.memory(
-          base64Decode(base64Part),
-          height: 54,
-          fit: BoxFit.contain,
-          errorBuilder: (_, __, ___) => const Icon(Icons.draw_rounded, color: Color(0xFF0F766E), size: 22),
-        );
-      } catch (_) {
-        previewImg = const Icon(Icons.draw_rounded, color: Color(0xFF0F766E), size: 22);
-      }
-    } else {
-      final resolvedUrl = apiService.formatFileUrl(trimmed);
-      previewImg = Image.network(
-        resolvedUrl,
-        headers: apiService.authHeaders,
-        height: 54,
-        fit: BoxFit.contain,
-        errorBuilder: (_, __, ___) => const Icon(Icons.draw_rounded, color: Color(0xFF0F766E), size: 22),
-      );
-    }
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF0FDFA),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: const Color(0xFF99F6E4)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: const Color(0xFFCBD5E1)),
-            ),
-            child: previewImg,
-          ),
-          const SizedBox(width: 10),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'Saved signature on file',
-                  style: TextStyle(color: Color(0xFF0F766E), fontSize: 11.5, fontWeight: FontWeight.bold),
-                ),
-                SizedBox(height: 2),
-                Text(
-                  'Kept automatically unless you draw a new signature below.',
-                  style: TextStyle(color: Color(0xFF475569), fontSize: 10.5),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildSignatureAndPhotoCapture() {
-    final existingSig = widget.existingSubmission?.consentSignature?.trim() ?? '';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -4405,120 +4220,54 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       valueListenable: _signaturePoints,
                       builder: (context, points, _) {
                         if (points.isEmpty) return const SizedBox.shrink();
-                        return Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            InkWell(
-                              key: const Key('signature_undo_button'),
-                              onTap: () => setState(() => undoLastSignatureStroke(_signaturePoints)),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(Icons.undo_rounded, size: 13, color: Color(0xFF475569)),
-                                    SizedBox(width: 2),
-                                    Text('Undo', style: TextStyle(color: Color(0xFF475569), fontSize: 11, fontWeight: FontWeight.bold)),
-                                  ],
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            InkWell(
-                              key: const Key('signature_clear_top_button'),
-                              onTap: () => setState(() => _signaturePoints.value = []),
-                              child: const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                child: Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
-                              ),
-                            ),
-                          ],
+                        return InkWell(
+                          onTap: () => setState(() => _signaturePoints.value = []),
+                          child: const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
+                          ),
                         );
                       },
                     ),
                   ],
                 ),
                 const SizedBox(height: 6),
-                if (existingSig.isNotEmpty)
-                  ValueListenableBuilder<List<Offset>>(
-                    valueListenable: _signaturePoints,
-                    builder: (_, pts, __) => pts.isEmpty
-                        ? _buildExistingSavedSignaturePreview(existingSig)
-                        : const SizedBox.shrink(),
-                  ),
                 Container(
-                  height: isMobile ? 210 : 175,
+                  height: isMobile ? 180 : 150,
                   decoration: BoxDecoration(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: _isSigningOnPad ? const Color(0xFF2563EB) : const Color(0xFFCBD5E1),
-                      width: _isSigningOnPad ? 2.0 : 1.2,
-                    ),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
                     boxShadow: const [
-                      BoxShadow(color: Color(0x06000000), blurRadius: 5, offset: Offset(0, 1)),
+                      BoxShadow(color: Color(0x04000000), blurRadius: 4, offset: Offset(0, 1)),
                     ],
                   ),
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(9),
-                    child: SmoothSignaturePad(
-                      key: const Key('wizard_smooth_signature_pad'),
-                      pointsNotifier: _signaturePoints,
-                      onSigningChanged: (signing) {
-                        if (mounted && _isSigningOnPad != signing) {
-                          setState(() => _isSigningOnPad = signing);
-                        }
-                      },
-                    ),
+                    borderRadius: BorderRadius.circular(10),
+                    child: SignatureCanvas(pointsNotifier: _signaturePoints),
                   ),
                 ),
                 const SizedBox(height: 6),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Expanded(
-                      child: Text(
-                        'Draw smoothly inside the box',
-                        style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
-                        overflow: TextOverflow.ellipsis,
+                    const Text('Sign inside the box', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                    InkWell(
+                      onTap: () => setState(() => _signaturePoints.value = []),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: const [
+                          Icon(Icons.clear_rounded, size: 14, color: Color(0xFFDC2626)),
+                          SizedBox(width: 2),
+                          Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
+                        ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        InkWell(
-                          onTap: () => setState(() => undoLastSignatureStroke(_signaturePoints)),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.undo_rounded, size: 14, color: Color(0xFF475569)),
-                              SizedBox(width: 2),
-                              Text('Undo', style: TextStyle(color: Color(0xFF475569), fontSize: 11, fontWeight: FontWeight.bold)),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(width: 12),
-                        InkWell(
-                          onTap: () => setState(() => _signaturePoints.value = []),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(Icons.clear_rounded, size: 14, color: Color(0xFFDC2626)),
-                              SizedBox(width: 2),
-                              Text('Clear', style: TextStyle(color: Color(0xFFDC2626), fontSize: 11, fontWeight: FontWeight.bold)),
-                            ],
-                          ),
-                        ),
-                      ],
                     ),
                   ],
                 ),
               ],
             );
 
-            final hasExistingConsentPhoto =
-                (widget.existingSubmission?.consentPhoto?.trim().isNotEmpty ?? false);
             final photoBox = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -4542,11 +4291,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   decoration: BoxDecoration(
                     color: const Color(0xFFF8FAFC),
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: hasExistingConsentPhoto && _consentPhotoBytes == null
-                          ? const Color(0xFF99F6E4)
-                          : const Color(0xFFCBD5E1),
-                    ),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
                     boxShadow: const [
                       BoxShadow(color: Color(0x04000000), blurRadius: 4, offset: Offset(0, 1)),
                     ],
@@ -4595,34 +4340,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                             child: Center(
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    hasExistingConsentPhoto
-                                        ? Icons.verified_rounded
-                                        : Icons.camera_alt_rounded,
-                                    color: hasExistingConsentPhoto
-                                        ? const Color(0xFF0F766E)
-                                        : const Color(0xFF0066FF),
-                                    size: 28,
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    hasExistingConsentPhoto ? 'Saved Consent Photo on File' : 'Take Photo',
-                                    style: TextStyle(
-                                      color: hasExistingConsentPhoto
-                                          ? const Color(0xFF0F766E)
-                                          : const Color(0xFF0066FF),
-                                      fontSize: 13,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    hasExistingConsentPhoto
-                                        ? 'Tap to capture a replacement photo'
-                                        : 'Tap to capture group / consent photo',
-                                    style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 10),
-                                  ),
+                                children: const [
+                                  Icon(Icons.camera_alt_rounded, color: Color(0xFF0066FF), size: 28),
+                                  SizedBox(height: 6),
+                                  Text('Take Photo', style: TextStyle(color: Color(0xFF0066FF), fontSize: 13, fontWeight: FontWeight.w600)),
+                                  SizedBox(height: 2),
+                                  Text('Tap to capture group / consent photo', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 10)),
                                 ],
                               ),
                             ),
@@ -4634,17 +4357,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      _consentPhotoBytes != null
-                          ? 'Photo captured'
-                          : (hasExistingConsentPhoto ? 'Saved photo preserved' : 'No photo captured'),
+                      _consentPhotoBytes != null ? 'Photo captured' : 'No photo captured',
                       style: TextStyle(
-                        color: (_consentPhotoBytes != null || hasExistingConsentPhoto)
-                            ? const Color(0xFF16A34A)
-                            : const Color(0xFF94A3B8),
+                        color: _consentPhotoBytes != null ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
                         fontSize: 11,
-                        fontWeight: (_consentPhotoBytes != null || hasExistingConsentPhoto)
-                            ? FontWeight.w600
-                            : FontWeight.normal,
+                        fontWeight: _consentPhotoBytes != null ? FontWeight.w600 : FontWeight.normal,
                       ),
                     ),
                     if (_consentPhotoBytes != null)
@@ -6244,38 +5961,26 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       },
                     ),
                     const SizedBox(height: 12),
-                    Builder(
-                      builder: (_) {
-                        final practiceItems = HcpPracticeResolver.ensureOptionPresent(
-                          _hcpPracticeOptions,
-                          _selectedPractice,
-                        );
-                        final safePractice = HcpPracticeResolver.matchDropdownValue(
-                              practiceItems,
-                              _selectedPractice,
-                            ) ??
-                            (practiceItems.isNotEmpty ? practiceItems.first : null);
-                        return DropdownButtonFormField<String>(
-                          key: const Key('wizard_step2_hcp_practice'),
-                          value: safePractice,
-                          dropdownColor: Colors.white,
-                          style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
-                          decoration: InputDecoration(
-                            labelText: 'HCP Practice *',
-                            labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
-                            filled: true,
-                            fillColor: Colors.white,
-                            isDense: isMobile,
-                            enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFCBD5E1)), borderRadius: BorderRadius.circular(8)),
-                            focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2), borderRadius: BorderRadius.circular(8)),
-                          ),
-                          items: practiceItems
-                              .map((p) => DropdownMenuItem<String>(value: p, child: Text(p)))
-                              .toList(),
-                          onChanged: (val) {
-                            if (val != null) setState(() => _selectedPractice = val);
-                          },
-                        );
+                    DropdownButtonFormField<String>(
+                      value: _selectedPractice,
+                      dropdownColor: Colors.white,
+                      style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                      decoration: InputDecoration(
+                        labelText: 'HCP Practice *',
+                        labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                        filled: true,
+                        fillColor: Colors.white,
+                        isDense: isMobile,
+                        enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFCBD5E1)), borderRadius: BorderRadius.circular(8)),
+                        focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2), borderRadius: BorderRadius.circular(8)),
+                      ),
+                      items: const [
+                        DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
+                        DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
+                        DropdownMenuItem(value: 'Both', child: Text('Both')),
+                      ],
+                      onChanged: (val) {
+                        if (val != null) setState(() => _selectedPractice = val);
                       },
                     ),
                   ],
@@ -7691,127 +7396,74 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           else
             const SizedBox.shrink(),
           if (isLast) ...[
-            Flexible(
-              child: Builder(
-                builder: (ctx) {
-                  final currentFn = _firstNameController.text.trim().toLowerCase();
-                  final currentLn = _lastNameController.text.trim().toLowerCase();
-                  final bool isDoctorExisting = !_isCreatingNewDoctor &&
-                      ((_selectedDoctor != null && (_selectedDoctor!.name?.isNotEmpty ?? false)) ||
-                          _allDoctors.any((d) =>
-                              d.firstName.trim().toLowerCase() == currentFn && d.lastName.trim().toLowerCase() == currentLn));
-                  final bool canSaveDraft = !_isLoading &&
-                      currentFn.isNotEmpty &&
-                      currentLn.isNotEmpty &&
-                      !_hasUnapprovedWorkplaces();
-                  final bool canSubmitFinal =
-                      !_isLoading && _isStep1Accomplished() && _isStep2Accomplished();
+            Builder(
+              builder: (ctx) {
+                final currentFn = _firstNameController.text.trim().toLowerCase();
+                final currentLn = _lastNameController.text.trim().toLowerCase();
+                final bool isDoctorExisting = !_isCreatingNewDoctor &&
+                    ((_selectedDoctor != null && (_selectedDoctor!.name?.isNotEmpty ?? false)) ||
+                        _allDoctors.any((d) =>
+                            d.firstName.trim().toLowerCase() == currentFn && d.lastName.trim().toLowerCase() == currentLn));
 
-                  final Widget saveDraftButton = OutlinedButton.icon(
-                    key: const Key('wizard_review_save_draft_button'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: const Color(0xFF0F766E),
-                      backgroundColor: const Color(0xFFF0FDFA),
-                      side: BorderSide(
-                        color: canSaveDraft
-                            ? const Color(0xFF0F766E)
-                            : const Color(0xFF0F766E).withValues(alpha: 0.35),
-                        width: 1.5,
-                      ),
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                if (widget.isResubmission) {
+                  return ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFFD97706),
+                      disabledBackgroundColor: const Color(0xFFD97706).withOpacity(0.4),
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                     ),
-                    icon: const Icon(Icons.save_outlined, size: 17),
+                    icon: const Icon(Icons.replay_rounded, size: 18, color: Colors.white),
                     label: const Text(
-                      'Save',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                      'Resubmit for Approval',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
                     ),
-                    onPressed: !canSaveDraft
+                    onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
                         ? null
                         : () {
-                            _submitForm(
-                              workflowAction: isDoctorExisting
-                                  ? 'Submit for Processing'
-                                  : 'Submit for Approval',
-                              saveAsDraft: true,
-                            );
+                            _submitForm(workflowAction: 'Submit for Approval');
                           },
                   );
+                }
 
-                  if (widget.isResubmission && !widget.isDraftEdit) {
-                    return ElevatedButton.icon(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xFFD97706),
-                        disabledBackgroundColor: const Color(0xFFD97706).withValues(alpha: 0.4),
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                      ),
-                      icon: const Icon(Icons.replay_rounded, size: 18, color: Colors.white),
-                      label: const Text(
-                        'Resubmit for Approval',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                      ),
-                      onPressed: !canSubmitFinal
-                          ? null
-                          : () {
-                              _submitForm(workflowAction: 'Submit for Approval');
-                            },
-                    );
-                  }
-
-                  final Widget primarySubmitButton = isDoctorExisting
-                      ? ElevatedButton.icon(
-                          key: const Key('wizard_review_submit_processing_button'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF2563EB),
-                            disabledBackgroundColor: const Color(0xFF2563EB).withValues(alpha: 0.4),
-                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: const Icon(Icons.playlist_add_check_rounded, size: 18, color: Colors.white),
-                          label: const Text(
-                            'Submit for Processing',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                          ),
-                          onPressed: !canSubmitFinal
-                              ? null
-                              : () {
-                                  _submitForm(workflowAction: 'Submit for Processing');
-                                },
-                        )
-                      : ElevatedButton.icon(
-                          key: const Key('wizard_review_submit_approval_button'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFD97706),
-                            disabledBackgroundColor: const Color(0xFFD97706).withValues(alpha: 0.4),
-                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                          label: const Text(
-                            'Submit for Approval',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                          ),
-                          onPressed: !canSubmitFinal
-                              ? null
-                              : () {
-                                  _submitForm(workflowAction: 'Submit for Approval');
-                                },
-                        );
-
-                  // Distinctly spaced Save (Draft) button aligned beside Submit button to prevent accidental taps
-                  return Wrap(
-                    alignment: WrapAlignment.end,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    spacing: 14,
-                    runSpacing: 10,
-                    children: [
-                      saveDraftButton,
-                      primarySubmitButton,
-                    ],
-                  );
-                },
-              ),
+                return isDoctorExisting
+                    ? ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF2563EB),
+                          disabledBackgroundColor: const Color(0xFF2563EB).withOpacity(0.4),
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.playlist_add_check_rounded, size: 18, color: Colors.white),
+                        label: const Text(
+                          'Submit for Processing',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                            ? null
+                            : () {
+                                _submitForm(workflowAction: 'Submit for Processing');
+                              },
+                      )
+                    : ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFD97706),
+                          disabledBackgroundColor: const Color(0xFFD97706).withOpacity(0.4),
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
+                        label: const Text(
+                          'Submit for Approval',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                            ? null
+                            : () {
+                                _submitForm(workflowAction: 'Submit for Approval');
+                              },
+                      );
+              },
             ),
           ] else ...[
             ElevatedButton(
@@ -7822,14 +7474,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
               ),
               onPressed: () {
-                if (widget.isDraftEdit) {
-                  if (_currentStep == 1 && !_hasAvailableSurvey && _surveyAnswers.isEmpty) {
-                    setState(() => _currentStep = 3);
-                    return;
-                  }
-                  setState(() => _currentStep++);
-                  return;
-                }
                 if (_currentStep == 0) {
                   if (!_isStep1Accomplished()) {
                     ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -7930,31 +7574,149 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 /// compatible with ERPNext v15 Desk Attach Image fields and mobile clients.
 Future<String> renderSignaturePointsToPngDataUri(
   List<Offset> points, {
-  int width = 720,
-  int height = 280,
-}) {
-  return renderSmoothSignatureToPngDataUri(points, width: width, height: height);
+  int width = 600,
+  int height = 240,
+}) async {
+  final strokes = <List<Offset>>[];
+  List<Offset> current = [];
+  double minX = double.infinity, minY = double.infinity;
+  double maxX = -double.infinity, maxY = -double.infinity;
+
+  for (final pt in points) {
+    if (!pt.dx.isFinite || !pt.dy.isFinite) {
+      if (current.isNotEmpty) {
+        strokes.add(current);
+        current = [];
+      }
+      continue;
+    }
+    current.add(pt);
+    if (pt.dx < minX) minX = pt.dx;
+    if (pt.dx > maxX) maxX = pt.dx;
+    if (pt.dy < minY) minY = pt.dy;
+    if (pt.dy > maxY) maxY = pt.dy;
+  }
+  if (current.isNotEmpty) {
+    strokes.add(current);
+  }
+  if (strokes.isEmpty) return '';
+
+  const double padding = 24.0;
+  final double bboxW = (maxX - minX) < 1.0 ? 1.0 : (maxX - minX);
+  final double bboxH = (maxY - minY) < 1.0 ? 1.0 : (maxY - minY);
+  final double availW = (width - padding * 2).clamp(1.0, double.infinity);
+  final double availH = (height - padding * 2).clamp(1.0, double.infinity);
+  final double scale = math.min(availW / bboxW, availH / bboxH).clamp(0.1, 2.5);
+  final double offsetX = (width - bboxW * scale) / 2.0 - minX * scale;
+  final double offsetY = (height - bboxH * scale) / 2.0 - minY * scale;
+
+  final recorder = ui.PictureRecorder();
+  final canvas = Canvas(recorder);
+
+  final bgPaint = Paint()..color = Colors.white;
+  canvas.drawRect(Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble()), bgPaint);
+
+  final strokePaint = Paint()
+    ..color = const Color(0xFF0F172A)
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round
+    ..strokeWidth = 3.5
+    ..style = PaintingStyle.stroke;
+
+  final dotPaint = Paint()
+    ..color = const Color(0xFF0F172A)
+    ..style = PaintingStyle.fill;
+
+  for (final stroke in strokes) {
+    if (stroke.length == 1) {
+      final p = Offset(stroke.first.dx * scale + offsetX, stroke.first.dy * scale + offsetY);
+      canvas.drawCircle(p, 2.0, dotPaint);
+    } else {
+      final path = Path()
+        ..moveTo(stroke.first.dx * scale + offsetX, stroke.first.dy * scale + offsetY);
+      for (int i = 1; i < stroke.length; i++) {
+        path.lineTo(stroke[i].dx * scale + offsetX, stroke[i].dy * scale + offsetY);
+      }
+      canvas.drawPath(path, strokePaint);
+    }
+  }
+
+  final picture = recorder.endRecording();
+  final img = await picture.toImage(width, height);
+  try {
+    final byteData = await img.toByteData(format: ui.ImageByteFormat.png);
+    if (byteData == null) return '';
+    return 'data:image/png;base64,${base64Encode(byteData.buffer.asUint8List())}';
+  } finally {
+    img.dispose();
+  }
 }
 
-class SignatureCanvas extends StatelessWidget {
+class SignatureCanvas extends StatefulWidget {
   final ValueNotifier<List<Offset>> pointsNotifier;
-  final ValueChanged<bool>? onSigningChanged;
-
-  const SignatureCanvas({
-    Key? key,
-    required this.pointsNotifier,
-    this.onSigningChanged,
-  }) : super(key: key);
+  const SignatureCanvas({Key? key, required this.pointsNotifier}) : super(key: key);
 
   @override
+  State<SignatureCanvas> createState() => _SignatureCanvasState();
+}
+
+class _SignatureCanvasState extends State<SignatureCanvas> {
+  @override
   Widget build(BuildContext context) {
-    return SmoothSignaturePad(
-      pointsNotifier: pointsNotifier,
-      onSigningChanged: onSigningChanged,
+    return GestureDetector(
+      onPanStart: (details) {
+        RenderBox renderBox = context.findRenderObject() as RenderBox;
+        Offset localPosition = renderBox.globalToLocal(details.globalPosition);
+        widget.pointsNotifier.value = List.from(widget.pointsNotifier.value)..add(localPosition);
+      },
+      onPanUpdate: (details) {
+        RenderBox renderBox = context.findRenderObject() as RenderBox;
+        Offset localPosition = renderBox.globalToLocal(details.globalPosition);
+        widget.pointsNotifier.value = List.from(widget.pointsNotifier.value)..add(localPosition);
+      },
+      onPanEnd: (details) {
+        widget.pointsNotifier.value = List.from(widget.pointsNotifier.value)..add(Offset.infinite);
+      },
+      child: ValueListenableBuilder<List<Offset>>(
+        valueListenable: widget.pointsNotifier,
+        builder: (context, points, child) {
+          return CustomPaint(
+            painter: SignaturePainter(points: points),
+            size: Size.infinite,
+          );
+        },
+      ),
     );
   }
 }
 
-class SignaturePainter extends SmoothSignaturePainter {
-  SignaturePainter({required super.points, super.showBaseline = true});
+class SignaturePainter extends CustomPainter {
+  final List<Offset> points;
+  SignaturePainter({required this.points});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    Paint paint = Paint()
+      ..color = const Color(0xFF0F172A)
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 3.0;
+    Paint dotPaint = Paint()
+      ..color = const Color(0xFF0F172A)
+      ..style = PaintingStyle.fill;
+
+    for (int i = 0; i < points.length; i++) {
+      final curr = points[i];
+      if (!curr.dx.isFinite || !curr.dy.isFinite) continue;
+      final hasNext = (i + 1 < points.length) && points[i + 1].dx.isFinite && points[i + 1].dy.isFinite;
+      final hasPrev = (i - 1 >= 0) && points[i - 1].dx.isFinite && points[i - 1].dy.isFinite;
+      if (hasNext) {
+        canvas.drawLine(curr, points[i + 1], paint);
+      } else if (!hasPrev) {
+        canvas.drawCircle(curr, 1.8, dotPaint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(SignaturePainter oldDelegate) => true;
 }

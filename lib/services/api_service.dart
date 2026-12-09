@@ -17,7 +17,6 @@ import 'app_logger.dart';
 import 'db_helper.dart';
 import 'geotag_service.dart';
 import 'hcp_dental_filter.dart';
-import 'hcp_practice_resolver.dart';
 import 'institution_filter.dart';
 import 'offline_auth_crypto.dart';
 import 'specialization_filter.dart';
@@ -772,7 +771,6 @@ class ApiService extends ChangeNotifier {
         fetchDoctors().catchError((_) => <Hcp>[]),
         fetchSpecializations().catchError((_) => <Specialization>[]),
         fetchHcpTypes().catchError((_) => <HcpType>[]),
-        fetchHcpPracticeOptions().catchError((_) => HcpPracticeResolver.defaultFallbackOptions),
         fetchPsgcLocations().catchError((_) => <PsgcLocation>[]),
         fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]),
         fetchPrograms().catchError((_) => <String>[]),
@@ -5711,13 +5709,13 @@ class ApiService extends ChangeNotifier {
         payload['hcp_type'] = rawType.isNotEmpty ? rawType : 'HCP-TYPE-01';
       }
 
-      // Map hcp_practice field dynamically (never reject valid ERPNext options like Pending / Not Applicable)
+      // Map hcp_practice field
       final rawPractice = (payload['hcp_practice'] ?? hcp.hcpPractice ?? '').toString().trim();
-      payload['hcp_practice'] = HcpPracticeResolver.resolveValidPractice(
-        rawPractice,
-        allowedOptions: _cachedPracticeOptionsByDoctype['HCP'] ?? _cachedHcpPracticeOptions,
-        fallback: 'Prescribing',
-      );
+      if (rawPractice == 'Dispensing' || rawPractice == 'Prescribing' || rawPractice == 'Both') {
+        payload['hcp_practice'] = rawPractice;
+      } else {
+        payload['hcp_practice'] = 'Prescribing';
+      }
 
       // Handle doctor photo upload if base64
       if (payload['hcp_photo'] != null) {
@@ -6023,14 +6021,10 @@ class ApiService extends ChangeNotifier {
         payload['hcp_type'] = rawType;
       }
 
-      // Preserve exact live ERPNext hcp_practice Select value (e.g. Dispensing, Prescribing, Both, Pending, Not Applicable)
+      // Ensure hcp_practice is valid
       final rawPractice = (payload['hcp_practice'] ?? hcp.hcpPractice).toString().trim();
-      if (rawPractice.isNotEmpty) {
-        payload['hcp_practice'] = HcpPracticeResolver.resolveValidPractice(
-          rawPractice,
-          allowedOptions: _cachedPracticeOptionsByDoctype['HCP'] ?? _cachedHcpPracticeOptions,
-          fallback: 'Prescribing',
-        );
+      if (rawPractice == 'Dispensing' || rawPractice == 'Prescribing' || rawPractice == 'Both') {
+        payload['hcp_practice'] = rawPractice;
       }
 
       // Handle doctor photo upload if base64
@@ -6649,7 +6643,7 @@ class ApiService extends ChangeNotifier {
       return merged;
     }
 
-    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood","opt_in_person","opt_email","opt_telephone","opt_sms","opt_no_thanks"]';
+    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
     const legacySubmissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
     final encodedFields = Uri.encodeQueryComponent(submissionFields);
     final url = Uri.parse(
@@ -6986,25 +6980,16 @@ class ApiService extends ChangeNotifier {
     return null;
   }
 
-  /// Create a new HCP Profile Submission record.
-  /// When [saveAsDraft] is `true`, inserts the document strictly in `Draft` state
-  /// (`docstatus: 0`, `application_status: Not Applied`) without firing any
-  /// workflow transition or mutating `HCP` / `HCP Account`.
-  Future<HcpProfileSubmission> createSubmission(
-    HcpProfileSubmission submission, {
-    bool saveAsDraft = false,
-  }) async {
+  /// Create a new HCP Profile Submission record
+  Future<HcpProfileSubmission> createSubmission(HcpProfileSubmission submission) async {
     final url = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission');
     try {
       final payload = submission.toJson();
 
       // Frappe workflow requires insertion in Draft state first.
-      // Transitions (Draft → Pending Approval → Approved / Processed) are applied AFTER creation
-      // unless saveAsDraft == true, in which case the record remains strictly Draft.
-      final targetWorkflow = saveAsDraft ? 'Draft' : (submission.workflowState ?? 'Pending Approval');
-      final targetAppStatus = saveAsDraft
-          ? 'Not Applied'
-          : (submission.applicationStatus ?? ((targetWorkflow == 'Approved' || targetWorkflow == 'Processed') ? 'Applied' : 'Not Applied'));
+      // Transitions (Draft → Pending Approval → Approved / Processed) are applied AFTER creation.
+      final targetWorkflow = submission.workflowState ?? 'Pending Approval';
+      final targetAppStatus = submission.applicationStatus ?? ((targetWorkflow == 'Approved' || targetWorkflow == 'Processed') ? 'Applied' : 'Not Applied');
       payload['application_status'] = targetAppStatus;
       payload.remove('workflow_state');
       payload.remove('status');
@@ -7246,11 +7231,7 @@ class ApiService extends ChangeNotifier {
       payload['hcp_type'] = ht.isNotEmpty ? LocationResolver.resolveHcpTypeId(ht) : 'HCP-TYPE-01';
 
       final hp = (payload['hcp_practice'] ?? submission.hcpPractice ?? '').toString().trim();
-      payload['hcp_practice'] = HcpPracticeResolver.resolveValidPractice(
-        hp,
-        allowedOptions: _cachedPracticeOptionsByDoctype['HCP Profile Submission'] ?? _cachedHcpPracticeOptions,
-        fallback: 'Dispensing',
-      );
+      payload['hcp_practice'] = (hp == 'Dispensing' || hp == 'Prescribing' || hp == 'Both') ? hp : 'Dispensing';
       if (payload['birth_date'] == null || payload['birth_date'].toString().trim().isEmpty) {
         payload.remove('birth_date');
       }
@@ -7301,11 +7282,6 @@ class ApiService extends ChangeNotifier {
         'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
-        'opt_in_person',
-        'opt_email',
-        'opt_telephone',
-        'opt_sms',
-        'opt_no_thanks',
         'consent_signature',
         'consent_photo',
         'hcp_type',
@@ -7453,54 +7429,6 @@ class ApiService extends ChangeNotifier {
         } else {
           throw Exception('Failed to create submission: ${response.statusCode} - ${response.body}');
         }
-      }
-
-      // Save-as-Draft fast path: keep strictly Draft (docstatus=0, Not Applied),
-      // skip workflow transitions and skip Existing HCP masterlist merge.
-      if (saveAsDraft && createdName != null && createdName.isNotEmpty) {
-        Map<String, dynamic>? liveDraftData;
-        try {
-          final getDocUrl = Uri.parse(
-            '$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(createdName)}',
-          );
-          final getResp = await http.get(getDocUrl, headers: _headers).timeout(const Duration(seconds: 15));
-          if (getResp.statusCode == 200) {
-            final gb = jsonDecode(getResp.body);
-            if (gb is Map && gb['data'] is Map) {
-              liveDraftData = Map<String, dynamic>.from(gb['data'] as Map);
-            }
-          }
-        } catch (_) {}
-
-        if (submission.geotag != null) {
-          await _postSubmissionGeotagAudit(
-            submissionName: createdName,
-            geotag: submission.geotag!,
-          );
-        }
-
-        final draftMap = Map<String, dynamic>.from(liveDraftData ?? createdData ?? payload);
-        draftMap['name'] = createdName;
-        draftMap['workflow_state'] = 'Draft';
-        draftMap['status'] = 'Draft';
-        draftMap['application_status'] = 'Not Applied';
-        draftMap['docstatus'] = 0;
-        draftMap['profile_action'] = draftMap['profile_action'] ?? effectiveProfileAction;
-        if ((draftMap['submission_date'] == null || draftMap['submission_date'].toString().trim().isEmpty) &&
-            submission.submissionDate != null) {
-          draftMap['submission_date'] = submission.submissionDate;
-        }
-        final submittedSig = (payload['consent_signature'] ?? '').toString().trim();
-        if ((draftMap['consent_signature'] == null || draftMap['consent_signature'].toString().trim().isEmpty) &&
-            submittedSig.isNotEmpty) {
-          draftMap['consent_signature'] = submittedSig;
-        }
-        var draftSub = HcpProfileSubmission.fromJson(draftMap);
-        if (draftSub.geotag == null && submission.geotag != null) {
-          draftSub = draftSub.copyWith(geotag: submission.geotag);
-        }
-        await _updateSubmissionInLocalCache(draftSub);
-        return draftSub;
       }
 
       // After creation, apply exact Workflow State & Status as defined by ERPNext HCP Profile Submission WF
@@ -7816,18 +7744,12 @@ class ApiService extends ChangeNotifier {
     Hcp? existingDoctorUpdate,
     Uint8List? consentPhotoBytes,
     Uint8List? doctorPhotoBytes,
-    bool saveAsDraft = false,
   }) async {
     Future<({HcpProfileSubmission submission, bool queuedOffline})> enqueueAtomically() async {
       final now = DateTime.now();
-      final bool isEditingExisting = (isResubmission || saveAsDraft) &&
-          existingSubmissionName != null &&
-          existingSubmissionName.isNotEmpty;
-      final localId = saveAsDraft
-          ? 'OFFLINE-DRAFT-${now.millisecondsSinceEpoch}'
-          : (isEditingExisting
-              ? 'OFFLINE-RESUB-${now.millisecondsSinceEpoch}'
-              : 'OFFLINE-SUB-${now.millisecondsSinceEpoch}');
+      final localId = (isResubmission && existingSubmissionName != null && existingSubmissionName.isNotEmpty)
+          ? 'OFFLINE-RESUB-${now.millisecondsSinceEpoch}'
+          : 'OFFLINE-SUB-${now.millisecondsSinceEpoch}';
       final owner = _effectiveOfflineOwner.isNotEmpty
           ? _effectiveOfflineOwner
           : (submission.userId ?? submission.medrepEmail ?? 'medrep').trim().toLowerCase();
@@ -7841,19 +7763,17 @@ class ApiService extends ChangeNotifier {
         doctorPath = await _offlineStore.saveMediaBytes(localId, 'hcp', doctorPhotoBytes);
       }
 
-      final displayName = isEditingExisting ? existingSubmissionName : localId;
+      final displayName = (isResubmission && existingSubmissionName != null && existingSubmissionName.isNotEmpty)
+          ? existingSubmissionName
+          : localId;
 
       final queuedSub = submission.copyWith(
         name: displayName,
-        workflowState: saveAsDraft ? 'Draft' : submission.workflowState,
-        status: saveAsDraft ? 'Draft' : submission.status,
-        applicationStatus: saveAsDraft ? 'Not Applied' : submission.applicationStatus,
-        docstatus: saveAsDraft ? 0 : submission.docstatus,
         isPendingSync: true,
         localQueueId: localId,
       );
 
-      final actionType = (isResubmission && !saveAsDraft)
+      final actionType = isResubmission
           ? OfflineActionType.resubmitSubmission
           : OfflineActionType.createSubmission;
 
@@ -7876,10 +7796,9 @@ class ApiService extends ChangeNotifier {
         payload: {
           'submission': subPayload,
           'is_existing_doctor': isExistingDoctor,
-          'is_resubmission': isResubmission && !saveAsDraft,
-          'save_as_draft': saveAsDraft,
+          'is_resubmission': isResubmission,
           if (existingSubmissionName != null) 'existing_submission_name': existingSubmissionName,
-          if (resubAction != null && !saveAsDraft) 'resub_action': resubAction,
+          if (resubAction != null) 'resub_action': resubAction,
         },
         consentPhotoPath: consentPath,
         hcpPhotoPath: doctorPath,
@@ -7891,11 +7810,8 @@ class ApiService extends ChangeNotifier {
 
       await _offlineStore.enqueue(item);
 
-      // Optimistic local masterlist update for Existing HCP (ONLY for real submissions, never Drafts)
-      if (!saveAsDraft &&
-          isExistingDoctor &&
-          existingDoctorUpdate != null &&
-          (existingDoctorUpdate.name ?? '').isNotEmpty) {
+      // Optimistic local masterlist update for Existing HCP so offline browsing reflects edits immediately
+      if (isExistingDoctor && existingDoctorUpdate != null && (existingDoctorUpdate.name ?? '').isNotEmpty) {
         final docIdx = _cachedDoctors.indexWhere((d) => d.name == existingDoctorUpdate.name);
         if (docIdx >= 0) {
           _cachedDoctors[docIdx] = existingDoctorUpdate;
@@ -7906,7 +7822,7 @@ class ApiService extends ChangeNotifier {
           ? queuedSub.hcpFullName!.trim()
           : '${queuedSub.firstName ?? ''} ${queuedSub.lastName ?? ''}'.trim();
       _recordSyncEvent(
-        title: saveAsDraft ? 'Draft Saved Offline' : 'Profile Saved Offline',
+        title: 'Profile Saved Offline',
         subtitle: '${docLabel.isNotEmpty ? "Dr. $docLabel" : displayName} queued — will sync automatically when internet returns',
         type: 'queued',
       );
@@ -7952,24 +7868,6 @@ class ApiService extends ChangeNotifier {
         consentPhoto: uploadedConsentUrl ?? submission.consentPhoto,
         hcpPhoto: uploadedDoctorUrl ?? submission.hcpPhoto,
       );
-
-      // Save-as-Draft online path: NEVER mutates HCP masterlist/account or triggers workflow transitions.
-      if (saveAsDraft) {
-        final draftSubmission = enrichedSubmission.copyWith(
-          workflowState: 'Draft',
-          status: 'Draft',
-          applicationStatus: 'Not Applied',
-          docstatus: 0,
-        );
-        if (existingSubmissionName != null &&
-            existingSubmissionName.isNotEmpty &&
-            !existingSubmissionName.startsWith('OFFLINE-')) {
-          final updatedDraft = await updateSubmission(existingSubmissionName, draftSubmission);
-          return (submission: updatedDraft, queuedOffline: false);
-        }
-        final createdDraft = await createSubmission(draftSubmission, saveAsDraft: true);
-        return (submission: createdDraft, queuedOffline: false);
-      }
 
       // 2. Existing Doctor: update universal HCP + sync program HCP Account before recording submission
       if (isExistingDoctor && existingDoctorUpdate != null && (existingDoctorUpdate.name ?? '').isNotEmpty) {
@@ -8417,10 +8315,8 @@ class ApiService extends ChangeNotifier {
                 : Map<String, dynamic>.from(item.payload);
             final remappedSubMap = _applyOfflineInstitutionIdMappings(rawSubMap, idMap);
             // Strip local placeholder name before sending to ERPNext
-            final bool isSaveAsDraft = item.payload['save_as_draft'] == true;
-            final isResub = !isSaveAsDraft &&
-                (item.actionType == OfflineActionType.resubmitSubmission ||
-                    item.payload['is_resubmission'] == true);
+            final isResub = item.actionType == OfflineActionType.resubmitSubmission ||
+                item.payload['is_resubmission'] == true;
             final bool isExistingDoctor = item.payload['is_existing_doctor'] == true ||
                 (remappedSubMap['profile_action'] ?? '').toString().trim().toLowerCase() == 'existing hcp';
             final existingSubName = item.payload['existing_submission_name']?.toString();
@@ -8432,14 +8328,9 @@ class ApiService extends ChangeNotifier {
             if (!isResub && (remappedSubMap['name'] ?? '').toString().startsWith('OFFLINE-')) {
               remappedSubMap.remove('name');
             }
-            if (isSaveAsDraft) {
-              remappedSubMap['workflow_state'] = 'Draft';
-              remappedSubMap['status'] = 'Draft';
-              remappedSubMap['application_status'] = 'Not Applied';
-              remappedSubMap['docstatus'] = 0;
-            } else if (!isResub) {
-              // Enforce exact ERPNext workflow target matching online mode before deserializing:
-              // Existing HCP -> Processed / Applied; New HCP -> Pending Approval / Not Applied
+            // Enforce exact ERPNext workflow target matching online mode before deserializing:
+            // Existing HCP -> Processed / Applied; New HCP -> Pending Approval / Not Applied
+            if (!isResub) {
               if (isExistingDoctor) {
                 remappedSubMap['profile_action'] = 'Existing HCP';
                 remappedSubMap['workflow_state'] = 'Processed';
@@ -8553,14 +8444,6 @@ class ApiService extends ChangeNotifier {
                   submissionName: syncedDoc.name!,
                   geotag: subToSync.geotag!,
                 );
-              }
-            } else if (isSaveAsDraft) {
-              if (existingSubName != null &&
-                  existingSubName.isNotEmpty &&
-                  !existingSubName.startsWith('OFFLINE-')) {
-                syncedDoc = await updateSubmission(existingSubName, subToSync);
-              } else {
-                syncedDoc = await createSubmission(subToSync, saveAsDraft: true);
               }
             } else if (isResub && existingSubName != null && existingSubName.isNotEmpty) {
               final updated = await updateSubmission(existingSubName, subToSync);
@@ -8954,11 +8837,6 @@ class ApiService extends ChangeNotifier {
         'prc_number',
         'hcp_photo',
         'consent_privacy_understood',
-        'opt_in_person',
-        'opt_email',
-        'opt_telephone',
-        'opt_sms',
-        'opt_no_thanks',
         'consent_signature',
         'consent_photo',
         'hcp_type',
@@ -8980,9 +8858,6 @@ class ApiService extends ChangeNotifier {
         'survey_template_title',
         'survey_response',
         'submission_date',
-        'valid_from',
-        'valid_to',
-        'validity_period',
         'workflow_state',
         'status',
         'application_status',
@@ -9092,8 +8967,20 @@ class ApiService extends ChangeNotifier {
         }
       }
 
-      // Update in-memory & disk submissions cache in-place so Dashboard immediately reflects new Draft changes & timestamp
-      await _updateSubmissionInLocalCache(updatedResult);
+      // Update submissions cache in-place
+      try {
+        final cache = await _readFromCache('submissions_cache.json');
+        if (cache != null) {
+          final List<dynamic> dataList = jsonDecode(cache);
+          final index = dataList.indexWhere((item) => (item is Map && item['name'] == submissionName));
+          if (index >= 0) {
+            dataList[index] = updatedResult.toJson();
+          } else {
+            dataList.insert(0, updatedResult.toJson());
+          }
+          await _writeToCache('submissions_cache.json', jsonEncode(dataList));
+        }
+      } catch (_) {}
 
       return updatedResult;
     } catch (e) {
@@ -11105,150 +10992,6 @@ class ApiService extends ChangeNotifier {
     }
 
     return readCachedTemplates();
-  }
-
-  List<String> _cachedHcpPracticeOptions =
-      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
-  final Map<String, List<String>> _cachedPracticeOptionsByDoctype = {};
-
-  /// Live cached `HCP Practice` (`hcp_practice`) Select options fetched from ERPNext.
-  List<String> get cachedHcpPracticeOptions =>
-      List.unmodifiable(_cachedHcpPracticeOptions);
-
-  Future<List<String>> _fetchSingleDoctypePracticeOptions(String doctype) async {
-    // Tier 1: frappe.desk.form.load.getdoctype — accessible to ALL roles (including MedRep)
-    // and includes Customize Form / Property Setter option overrides live from ERPNext.
-    try {
-      final url = Uri.parse(
-        '$baseUrl/api/method/frappe.desk.form.load.getdoctype?doctype=${Uri.encodeQueryComponent(doctype)}',
-      );
-      final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
-      if (resp.statusCode == 200) {
-        final body = jsonDecode(resp.body);
-        if (body is Map<String, dynamic>) {
-          final parsed = HcpPracticeResolver.extractPracticeOptionsFromGetDoctype(
-            body,
-            doctype: doctype,
-          );
-          if (parsed.isNotEmpty) return parsed;
-        }
-      }
-    } catch (e) {
-      AppLogger.d('ApiService', 'getdoctype hcp_practice fetch error ($doctype): $e');
-    }
-
-    // Tier 2: Direct DocType Resource metadata fallback
-    try {
-      final url = Uri.parse(
-        '$baseUrl/api/resource/DocType/${Uri.encodeComponent(doctype)}',
-      );
-      final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
-      if (resp.statusCode == 200) {
-        final body = jsonDecode(resp.body);
-        if (body is Map<String, dynamic>) {
-          final parsed = HcpPracticeResolver.extractPracticeOptionsFromDocTypeResource(body);
-          if (parsed.isNotEmpty) return parsed;
-        }
-      }
-    } catch (e) {
-      AppLogger.d('ApiService', 'DocType resource hcp_practice fetch error ($doctype): $e');
-    }
-
-    return const [];
-  }
-
-  /// Dynamically fetches `HCP Practice` (`hcp_practice`) Select field options
-  /// directly from ERPNext DocType metadata (`HCP Profile Submission` and `HCP`)
-  /// with disk caching (`hcp_practices_cache.json`) and offline resilience.
-  Future<List<String>> fetchHcpPracticeOptions({String? doctype}) async {
-    const String cacheFile = 'hcp_practices_cache.json';
-
-    List<String>? readFromDiskMap(String rawJson) {
-      try {
-        final decoded = jsonDecode(rawJson);
-        if (decoded is Map) {
-          if (doctype != null && decoded[doctype] is List) {
-            final dtList = HcpPracticeResolver.parseSelectOptions(decoded[doctype]);
-            if (dtList.isNotEmpty) return dtList;
-          }
-          if (decoded['merged'] is List) {
-            final merged = HcpPracticeResolver.parseSelectOptions(decoded['merged']);
-            if (merged.isNotEmpty) return merged;
-          }
-        } else if (decoded is List) {
-          final list = HcpPracticeResolver.parseSelectOptions(decoded);
-          if (list.isNotEmpty) return list;
-        }
-      } catch (_) {}
-      return null;
-    }
-
-    if (!isAuthenticated) {
-      if (doctype != null && (_cachedPracticeOptionsByDoctype[doctype]?.isNotEmpty ?? false)) {
-        return List<String>.from(_cachedPracticeOptionsByDoctype[doctype]!);
-      }
-      return List<String>.from(_cachedHcpPracticeOptions);
-    }
-
-    if (_isOffline) {
-      final cached = await _readFromCache(cacheFile);
-      if (cached != null) {
-        final fromDisk = readFromDiskMap(cached);
-        if (fromDisk != null && fromDisk.isNotEmpty) {
-          _cachedHcpPracticeOptions = fromDisk;
-          return fromDisk;
-        }
-      }
-      if (doctype != null && (_cachedPracticeOptionsByDoctype[doctype]?.isNotEmpty ?? false)) {
-        return List<String>.from(_cachedPracticeOptionsByDoctype[doctype]!);
-      }
-      return List<String>.from(_cachedHcpPracticeOptions);
-    }
-
-    final results = await Future.wait([
-      _fetchSingleDoctypePracticeOptions('HCP Profile Submission'),
-      _fetchSingleDoctypePracticeOptions('HCP'),
-    ]);
-    final subOpts = results[0];
-    final hcpOpts = results[1];
-    final merged = HcpPracticeResolver.mergeOptions([subOpts, hcpOpts]);
-
-    if (subOpts.isNotEmpty) {
-      _cachedPracticeOptionsByDoctype['HCP Profile Submission'] = subOpts;
-    }
-    if (hcpOpts.isNotEmpty) {
-      _cachedPracticeOptionsByDoctype['HCP'] = hcpOpts;
-    }
-
-    if (merged.isNotEmpty) {
-      _cachedHcpPracticeOptions = merged;
-      await _writeToCache(
-        cacheFile,
-        jsonEncode({
-          'HCP Profile Submission': subOpts,
-          'HCP': hcpOpts,
-          'merged': merged,
-        }),
-      );
-      if (doctype != null) {
-        final specific = _cachedPracticeOptionsByDoctype[doctype];
-        if (specific != null && specific.isNotEmpty) {
-          return List<String>.from(specific);
-        }
-      }
-      return List<String>.from(merged);
-    }
-
-    // Network fallback -> disk cache -> resilient defaults
-    final cached = await _readFromCache(cacheFile);
-    if (cached != null) {
-      final fromDisk = readFromDiskMap(cached);
-      if (fromDisk != null && fromDisk.isNotEmpty) {
-        _cachedHcpPracticeOptions = fromDisk;
-        return fromDisk;
-      }
-    }
-    return List<String>.from(_cachedHcpPracticeOptions);
   }
 
   /// Retrieve list of HCP Types (used as Link values for hcp_type field) with cache & local fallback

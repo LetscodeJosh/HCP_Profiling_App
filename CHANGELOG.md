@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.8] - 2026-12-09
+### Dental Staging Beta Clean Rollback (`versionName: 1.2.0`, `versionCode: 28`, `staging-dental`) — Safely Unmerged `feature/shared-submission-draft` (`ca0b87c`)
+- **What's New (Summary)**: Safely unmerged the Draft submission and signature pad feature branch (`feature/shared-submission-draft`) from `staging-dental` via a non-destructive forward revert, restoring the verified `v.1.2.0-beta.6` Dental Staging baseline while keeping all three modular Dental filters, Step 1 Dental Privacy Consent, Step 2 PRC Number, and HCP Account updates 100% intact.
+- **Safe Forward Revert (Zero History Rewrite)**:
+  - Reverted merge commit `ca0b87c` (`dev v.1.4.0-alpha` / `feature/shared-submission-draft`) without rewriting Git history or deleting immutable tags.
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Kept `feature/shared-submission-draft` (`6598ca1`) intact as an unmerged feature branch and retained the on-demand binary build policy in `AGENTS.md`.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.8` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.7] - 2026-12-09
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 26`, `staging-dental`) — Save as Draft, Direct Full-Form Draft Editing & Smooth Signature Pad
 - **What's New (Summary)**: Dental MedReps can now save profile submissions as editable Drafts, reopen and update any Draft directly across Step 1 to Review anytime from the HCP Profile Submission dashboard with accurate timestamps, and sign smoothly without cut-off strokes—while keeping existing Submit for Processing and Submit for Approval flows 100% untouched.

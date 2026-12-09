@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'lookup_models.dart';
-import '../constants/dental_privacy_consent.dart';
 import '../services/data_sanitizer.dart';
 import '../services/geotag_service.dart';
 
@@ -14,11 +13,6 @@ class HcpProfileSubmission {
   final String? birthDate;
   final String? prcNumber;
   final bool consentPrivacyUnderstood;
-  final bool optInPerson;
-  final bool optEmail;
-  final bool optTelephone;
-  final bool optSms;
-  final bool optNoThanks;
   final String? consentSignature;
   final String? consentPhoto;
   final String? hcpPhoto;
@@ -65,9 +59,6 @@ class HcpProfileSubmission {
       isPendingSync || (name != null && name!.startsWith('OFFLINE-'));
 
   bool get hasGeotag => geotag != null;
-
-  bool get hasAnyPromotionalOptField =>
-      optInPerson || optEmail || optTelephone || optSms || optNoThanks;
 
   bool isWorkplaceRejected([List<Institution>? dynamicInsts]) {
     if (rejectedInstitutionTag != null && rejectedInstitutionTag!.trim().isNotEmpty) {
@@ -128,11 +119,6 @@ class HcpProfileSubmission {
     this.birthDate,
     this.prcNumber,
     this.consentPrivacyUnderstood = false,
-    this.optInPerson = false,
-    this.optEmail = false,
-    this.optTelephone = false,
-    this.optSms = false,
-    this.optNoThanks = false,
     this.consentSignature,
     this.consentPhoto,
     this.hcpPhoto,
@@ -283,36 +269,6 @@ class HcpProfileSubmission {
       } catch (_) {}
     }
 
-    final bool hasTopOptFields = DentalPrivacyConsentContent.erpNextOptFields
-        .any((k) => json.containsKey(k));
-    bool parseCheck(dynamic val) => val == 1 || val == true || val == '1';
-    final DentalConsentData? legacyDentalConsent = !hasTopOptFields
-        ? DentalConsentData.tryParseFromChangesJson(rawChangesJson)
-        : null;
-    final bool parsedOptNoThanks = hasTopOptFields
-        ? parseCheck(json[DentalPrivacyConsentContent.fieldOptNoThanks])
-        : (legacyDentalConsent?.optNoThanks ?? false);
-    final bool parsedOptInPerson = parsedOptNoThanks
-        ? false
-        : (hasTopOptFields
-            ? parseCheck(json[DentalPrivacyConsentContent.fieldOptInPerson])
-            : (legacyDentalConsent?.optInPerson ?? false));
-    final bool parsedOptEmail = parsedOptNoThanks
-        ? false
-        : (hasTopOptFields
-            ? parseCheck(json[DentalPrivacyConsentContent.fieldOptEmail])
-            : (legacyDentalConsent?.optEmail ?? false));
-    final bool parsedOptTelephone = parsedOptNoThanks
-        ? false
-        : (hasTopOptFields
-            ? parseCheck(json[DentalPrivacyConsentContent.fieldOptTelephone])
-            : (legacyDentalConsent?.optTelephone ?? false));
-    final bool parsedOptSms = parsedOptNoThanks
-        ? false
-        : (hasTopOptFields
-            ? parseCheck(json[DentalPrivacyConsentContent.fieldOptSms])
-            : (legacyDentalConsent?.optSms ?? false));
-
     return HcpProfileSubmission(
       name: json['name'],
       hcpName: json['hcp_name'] ?? '',
@@ -325,11 +281,6 @@ class HcpProfileSubmission {
           ? DataSanitizer.trim(json['prc_number'])
           : null,
       consentPrivacyUnderstood: json['consent_privacy_understood'] == 1 || json['consent_privacy_understood'] == true,
-      optInPerson: parsedOptInPerson,
-      optEmail: parsedOptEmail,
-      optTelephone: parsedOptTelephone,
-      optSms: parsedOptSms,
-      optNoThanks: parsedOptNoThanks,
       consentSignature: json['consent_signature'],
       consentPhoto: json['consent_photo'],
       hcpPhoto: json['hcp_photo'],
@@ -355,11 +306,7 @@ class HcpProfileSubmission {
       surveyTemplateTitle: json['survey_template_title'],
       medrepEmail: json['medrep_email'] ?? json['user_id'],
       owner: json['owner'] ?? json['user_id'] ?? json['medrep_email'],
-      submissionDate: (json['submission_date'] != null && json['submission_date'].toString().trim().isNotEmpty)
-          ? json['submission_date'].toString().trim()
-          : (json['modified']?.toString().trim().isNotEmpty == true
-              ? json['modified'].toString().trim()
-              : json['creation']?.toString().trim()),
+      submissionDate: json['submission_date'],
       surveyResponse: json['survey_response'],
       answers: (json['answers'] as List?)
               ?.map((e) => SubmissionAnswer.fromJson(e))
@@ -437,11 +384,6 @@ class HcpProfileSubmission {
         if (birthDate != null && birthDate!.isNotEmpty) 'birth_date': birthDate,
         if (prcNumber != null && prcNumber!.trim().isNotEmpty) 'prc_number': prcNumber!.trim(),
         'consent_privacy_understood': consentPrivacyUnderstood ? 1 : 0,
-        DentalPrivacyConsentContent.fieldOptInPerson: (!optNoThanks && optInPerson) ? 1 : 0,
-        DentalPrivacyConsentContent.fieldOptEmail: (!optNoThanks && optEmail) ? 1 : 0,
-        DentalPrivacyConsentContent.fieldOptTelephone: (!optNoThanks && optTelephone) ? 1 : 0,
-        DentalPrivacyConsentContent.fieldOptSms: (!optNoThanks && optSms) ? 1 : 0,
-        DentalPrivacyConsentContent.fieldOptNoThanks: optNoThanks ? 1 : 0,
         if (consentSignature != null) 'consent_signature': consentSignature,
         if (consentPhoto != null) 'consent_photo': consentPhoto,
         if (hcpPhoto != null) 'hcp_photo': hcpPhoto,
@@ -512,11 +454,6 @@ class HcpProfileSubmission {
     String? birthDate,
     String? prcNumber,
     bool? consentPrivacyUnderstood,
-    bool? optInPerson,
-    bool? optEmail,
-    bool? optTelephone,
-    bool? optSms,
-    bool? optNoThanks,
     String? consentSignature,
     String? consentPhoto,
     String? hcpPhoto,
@@ -569,11 +506,6 @@ class HcpProfileSubmission {
       birthDate: birthDate ?? this.birthDate,
       prcNumber: prcNumber ?? this.prcNumber,
       consentPrivacyUnderstood: consentPrivacyUnderstood ?? this.consentPrivacyUnderstood,
-      optInPerson: optInPerson ?? this.optInPerson,
-      optEmail: optEmail ?? this.optEmail,
-      optTelephone: optTelephone ?? this.optTelephone,
-      optSms: optSms ?? this.optSms,
-      optNoThanks: optNoThanks ?? this.optNoThanks,
       consentSignature: consentSignature ?? this.consentSignature,
       consentPhoto: consentPhoto ?? this.consentPhoto,
       hcpPhoto: hcpPhoto ?? this.hcpPhoto,
