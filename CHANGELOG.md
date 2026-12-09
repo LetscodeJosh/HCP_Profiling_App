@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.0-alpha] - 2026-12-09
+### Shared `dev` Feature Release (`versionName: 1.6.0`, `versionCode: 33`) — Step 3 Survey Questionnaire (ERPNext HCP Survey Integration)
+- **What's New (Summary)**: Step 3 Survey Questionnaire now connects 1:1 to ERPNext `HCP Survey Template`, `HCP Survey Question`, `HCP Survey Answer`, and `HCP Survey Response`, linked directly with `HCP Profile Submission`.
+- **Merged `feature/survey_questionnaire` (`ae85a50`)**:
+  - **1:1 ERPNext Survey DocTypes (`HcpSurveyTemplate`, `HcpSurveyQuestion`, `HcpSurveyResponse`, `HcpSurveyAnswer`, `SubmissionAnswer`)**: Mapped `survey_question` (Question ID `HCP-SVY-QST-*`), `answer_type` (`Text or number/s`, `Single choice`, `Multiple choice`), JSON `choices`, `required` flags, and `sequence`/`idx` sorting.
+  - **Bi-Directional `HCP Survey Response` Linking (`ApiService`)**: Automatically creates/updates `HCP Survey Response` + `HCP Survey Answer` rows and links `survey_response` back onto `HCP Profile Submission` before workflow submission (with graceful role-permission degradation and detail hydration).
+  - **Verbatim Survey Payload Protection (`DataSanitizer`)**: Preserved Question IDs, question prompts, template titles, and JSON multi-choice answer arrays verbatim without case mangling.
+  - **Step 3 Wizard UI, Local Drafts & History (`HcpWizardScreen`, `SubmissionHistoryScreen`)**: Added template summary header, multi-template selector, radio/checkbox/text inputs, required question enforcement on Next/Submit, Local Draft round-trip persistence, and clean Review & History display.
+- **Tagged Release**: Published annotated Git tag `v1.6.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.5.0-alpha] - 2026-12-09
 ### Shared `dev` Feature Release (`versionName: 1.5.0`, `versionCode: 29`) — Local-First Save as Draft (Accessible Anywhere in Form)
 - **What's New (Summary)**: MedReps can now save any in-progress HCP Profile Submission strictly locally as a Draft from any step (Step 1 through Review) using the always-accessible Save button, resume or discard saved Drafts anytime from HCP Profile Submissions, and keep all data safely on-device until submitted for approval or processing.

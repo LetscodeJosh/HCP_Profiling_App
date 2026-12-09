@@ -92,8 +92,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
   // Step 3: Survey State
   final Map<String, String> _surveyAnswers = {};
+  final Map<String, String> _surveyQuestionTextMap = {};
   String _selectedProgram = 'Abbott Diabetes Care';
   List<String> _programs = [];
+  bool _surveyValidationAttempted = false;
 
   // Others Tab State
   late TextEditingController _territoryManagerController;
@@ -106,6 +108,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   List<Specialization> _specializations = [];
   List<HcpType> _hcpTypes = [];
   List<HcpSurveyTemplate> _allSurveyTemplates = [];
+  List<HcpSurveyTemplate> _matchingSurveyTemplates = [];
   HcpSurveyTemplate? _activeSurvey;
 
   @override
@@ -151,9 +154,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _contacts.addAll(sub.contacts);
 
       for (final ans in sub.answers) {
-        final q = ans.surveyQuestion.isNotEmpty ? ans.surveyQuestion : ans.questionText;
-        if (q.isNotEmpty) {
-          _surveyAnswers[q] = ans.answer;
+        final qId = ans.surveyQuestion.trim().isNotEmpty ? ans.surveyQuestion.trim() : ans.questionText.trim();
+        if (qId.isNotEmpty && SubmissionAnswer.isAnswerPopulated(ans.answer)) {
+          _surveyAnswers[qId] = ans.answer;
+          if (ans.questionText.trim().isNotEmpty) {
+            _surveyQuestionTextMap[qId] = ans.questionText.trim();
+          }
         }
       }
 
@@ -252,10 +258,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _selectedWorkplaces.addAll(sub.workplaces);
       _contacts.addAll(sub.contacts);
 
-      for (var ans in sub.answers) {
-        final q = ans.surveyQuestion.isNotEmpty ? ans.surveyQuestion : ans.questionText;
-        if (q.isNotEmpty) {
-          _surveyAnswers[q] = ans.answer;
+      for (final ans in sub.answers) {
+        final qId = ans.surveyQuestion.trim().isNotEmpty ? ans.surveyQuestion.trim() : ans.questionText.trim();
+        if (qId.isNotEmpty && SubmissionAnswer.isAnswerPopulated(ans.answer)) {
+          _surveyAnswers[qId] = ans.answer;
+          if (ans.questionText.trim().isNotEmpty) {
+            _surveyQuestionTextMap[qId] = ans.questionText.trim();
+          }
         }
       }
 
@@ -677,9 +686,122 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool get _hasAvailableSurvey =>
       _activeSurvey != null && _activeSurvey!.questions.isNotEmpty;
 
-  void _updateActiveSurveyForProgram(String program, {bool preserveExisting = false}) {
+  bool _isSurveyQuestionAnswered(HcpSurveyQuestion q) {
+    final val = _surveyAnswers[q.questionId] ?? _surveyAnswers[q.surveyQuestion];
+    return SubmissionAnswer.isAnswerPopulated(val);
+  }
+
+  List<HcpSurveyQuestion> _missingRequiredSurveyQuestions() {
+    if (!_hasAvailableSurvey) return const [];
+    return _activeSurvey!.questions
+        .where((q) => q.required && !_isSurveyQuestionAnswered(q))
+        .toList();
+  }
+
+  bool _isStep3Accomplished() =>
+      !_hasAvailableSurvey || _missingRequiredSurveyQuestions().isEmpty;
+
+  int get _answeredSurveyCount {
+    if (_hasAvailableSurvey) {
+      return _activeSurvey!.questions.where(_isSurveyQuestionAnswered).length;
+    }
+    return _surveyAnswers.values
+        .where((v) => SubmissionAnswer.isAnswerPopulated(v))
+        .length;
+  }
+
+  String _resolveSurveyQuestionText(String questionKey) {
+    if (_activeSurvey != null) {
+      for (final q in _activeSurvey!.questions) {
+        if (q.questionId == questionKey || q.surveyQuestion == questionKey) {
+          return q.surveyQuestion;
+        }
+      }
+    }
+    return _surveyQuestionTextMap[questionKey] ?? questionKey;
+  }
+
+  /// Builds canonical `HCP Profile Submission Answer` rows matching ERPNext schema:
+  /// - `survey_question`: `HCP Survey Question.name` (e.g. `HCP-SVY-QST-00001`)
+  /// - `question_text`: `HCP Survey Question.survey_question`
+  /// - `answer`: trimmed string, or JSON array string for `Multiple choice`
+  /// Unanswered optional questions are omitted so Frappe REQD validation never fails.
+  List<SubmissionAnswer> _buildSubmissionAnswers() {
+    final List<SubmissionAnswer> answersList = [];
+    if (_activeSurvey != null && _activeSurvey!.questions.isNotEmpty) {
+      for (final q in _activeSurvey!.questions) {
+        final raw = (_surveyAnswers[q.questionId] ?? _surveyAnswers[q.surveyQuestion] ?? '').trim();
+        if (!SubmissionAnswer.isAnswerPopulated(raw)) continue;
+        final String normalizedAns = q.isMultipleChoice
+            ? SubmissionAnswer.encodeMultipleChoice(
+                SubmissionAnswer.decodeMultipleChoice(raw, knownChoices: q.choices),
+              )
+            : raw;
+        if (!SubmissionAnswer.isAnswerPopulated(normalizedAns)) continue;
+        answersList.add(SubmissionAnswer(
+          surveyQuestion: q.questionId,
+          questionText: q.surveyQuestion,
+          answer: normalizedAns,
+        ));
+      }
+    } else if (_surveyAnswers.isNotEmpty) {
+      _surveyAnswers.forEach((qKey, ansText) {
+        final cleanKey = qKey.trim();
+        final cleanAns = ansText.trim();
+        if (cleanKey.isNotEmpty && SubmissionAnswer.isAnswerPopulated(cleanAns)) {
+          answersList.add(SubmissionAnswer(
+            surveyQuestion: cleanKey,
+            questionText: _resolveSurveyQuestionText(cleanKey),
+            answer: cleanAns,
+          ));
+        }
+      });
+    }
+    return answersList;
+  }
+
+  void _applySelectedSurveyTemplate(HcpSurveyTemplate? selected, {bool preserveExisting = false}) {
+    _activeSurvey = selected;
+    if (!preserveExisting) {
+      _surveyAnswers.clear();
+      _surveyValidationAttempted = false;
+    }
+    if (selected != null) {
+      for (final q in selected.questions) {
+        _surveyQuestionTextMap[q.questionId] = q.surveyQuestion;
+        // Migrate legacy text-keyed draft/resubmission answers to canonical Question ID (HCP-SVY-QST-...)
+        if (!_surveyAnswers.containsKey(q.questionId) &&
+            q.questionId != q.surveyQuestion &&
+            _surveyAnswers.containsKey(q.surveyQuestion)) {
+          final migrated = _surveyAnswers.remove(q.surveyQuestion);
+          if (migrated != null && SubmissionAnswer.isAnswerPopulated(migrated)) {
+            _surveyAnswers[q.questionId] = q.isMultipleChoice
+                ? SubmissionAnswer.encodeMultipleChoice(
+                    SubmissionAnswer.decodeMultipleChoice(migrated, knownChoices: q.choices),
+                  )
+                : migrated;
+          }
+        } else if (q.isMultipleChoice && _surveyAnswers.containsKey(q.questionId)) {
+          final existing = _surveyAnswers[q.questionId]!;
+          if (SubmissionAnswer.isAnswerPopulated(existing) && !existing.trim().startsWith('[')) {
+            _surveyAnswers[q.questionId] = SubmissionAnswer.encodeMultipleChoice(
+              SubmissionAnswer.decodeMultipleChoice(existing, knownChoices: q.choices),
+            );
+          }
+        }
+      }
+    }
+  }
+
+  void _updateActiveSurveyForProgram(
+    String program, {
+    bool preserveExisting = false,
+    String? preferredTemplateId,
+  }) {
     if (_allSurveyTemplates.isNotEmpty) {
       final pNorm = program.trim().toLowerCase();
+      final resolvedBranchNorm =
+          LocationResolver.resolveProgramBranch(program).trim().toLowerCase();
       String acronymFor(String text) {
         final words = text
             .trim()
@@ -690,55 +812,66 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       }
       final pAcronym = acronymFor(program);
 
-      HcpSurveyTemplate? matched;
-      // 1. Exact case-insensitive match on accountOrProgram or templateName
-      for (final t in _allSurveyTemplates) {
-        if (!t.isActive) continue;
+      final List<HcpSurveyTemplate> exactMatches = [];
+      final List<HcpSurveyTemplate> fuzzyMatches = [];
+      final activeTemplates =
+          _allSurveyTemplates.where((t) => t.isActive && t.docstatus != 2).toList()
+            ..sort((a, b) => b.docstatus.compareTo(a.docstatus));
+
+      for (final t in activeTemplates) {
         final ap = (t.accountOrProgram ?? '').trim().toLowerCase();
         final tn = t.templateName.trim().toLowerCase();
         final nm = t.name.trim().toLowerCase();
-        if (pNorm.isNotEmpty && (ap == pNorm || tn == pNorm || nm == pNorm)) {
-          matched = t;
-          break;
+        final bool isExact = (pNorm.isNotEmpty && (ap == pNorm || tn == pNorm || nm == pNorm)) ||
+            (resolvedBranchNorm.isNotEmpty &&
+                (ap == resolvedBranchNorm || tn == resolvedBranchNorm || nm == resolvedBranchNorm));
+        if (isExact) {
+          exactMatches.add(t);
+          continue;
         }
-      }
-      // 2. Fallback: substring or program acronym match (e.g. "ADC" <-> "Abbott Diabetes Care")
-      if (matched == null && pNorm.isNotEmpty) {
-        for (final t in _allSurveyTemplates) {
-          if (!t.isActive) continue;
-          final ap = (t.accountOrProgram ?? '').trim().toLowerCase();
-          final tn = t.templateName.trim().toLowerCase();
-          final nm = t.name.trim().toLowerCase();
-          if (ap.contains(pNorm) ||
-              pNorm.contains(ap) && ap.isNotEmpty ||
+        if (pNorm.isNotEmpty) {
+          final bool isFuzzy = (ap.isNotEmpty && (ap.contains(pNorm) || pNorm.contains(ap))) ||
+              (ap.isNotEmpty &&
+                  resolvedBranchNorm.isNotEmpty &&
+                  (ap.contains(resolvedBranchNorm) || resolvedBranchNorm.contains(ap))) ||
               tn.contains(pNorm) ||
               nm.contains(pNorm) ||
-              (pAcronym.length >= 2 &&
-                  (tn.contains(pAcronym) || ap == pAcronym))) {
+              (pAcronym.length >= 2 && (tn.contains(pAcronym) || ap == pAcronym));
+          if (isFuzzy) {
+            fuzzyMatches.add(t);
+          }
+        }
+      }
+
+      final List<HcpSurveyTemplate> matches =
+          exactMatches.isNotEmpty ? exactMatches : fuzzyMatches;
+
+      HcpSurveyTemplate? matched;
+      final prefId = (preferredTemplateId ?? '').trim();
+      if (preserveExisting && prefId.isNotEmpty) {
+        for (final t in activeTemplates) {
+          if (t.name == prefId) {
             matched = t;
             break;
           }
         }
       }
+      matched ??= matches.isNotEmpty ? matches.first : null;
+      if (matched != null && !matches.any((t) => t.name == matched!.name)) {
+        matches.insert(0, matched);
+      }
 
       setState(() {
-        _activeSurvey = matched;
-        if (!preserveExisting) {
-          _surveyAnswers.clear();
-        }
-        if (matched != null) {
-          for (var q in matched.questions) {
-            if (!_surveyAnswers.containsKey(q.question)) {
-              _surveyAnswers[q.question] = '';
-            }
-          }
-        }
+        _matchingSurveyTemplates = matches;
+        _applySelectedSurveyTemplate(matched, preserveExisting: preserveExisting);
       });
     } else {
       setState(() {
+        _matchingSurveyTemplates = [];
         _activeSurvey = null;
         if (!preserveExisting) {
           _surveyAnswers.clear();
+          _surveyValidationAttempted = false;
         }
       });
     }
@@ -812,6 +945,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         _updateActiveSurveyForProgram(
           _selectedProgram,
           preserveExisting: widget.isResubmission || widget.localDraft != null,
+          preferredTemplateId: sub?.surveyTemplate,
         );
         _isLoading = false;
       });
@@ -1294,6 +1428,25 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       }
     }
 
+    // Enforce Step 3 required survey questions for both New HCP and Existing HCP
+    final missingSurveyQs = _missingRequiredSurveyQuestions();
+    if (missingSurveyQs.isNotEmpty) {
+      setState(() {
+        _surveyValidationAttempted = true;
+        _currentStep = 2;
+      });
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: const Color(0xFFDC2626),
+          content: Text(
+            'Please answer ${missingSurveyQs.length} required survey question(s) in Step 3 before submitting.',
+          ),
+        ),
+      );
+      return;
+    }
+
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
 
@@ -1313,29 +1466,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final String? uploadedConsentPhotoUrl = null;
     final String? uploadedDoctorPhotoUrl = _doctorPhotoUrl;
 
-    final List<SubmissionAnswer> answersList = [];
-    if (_activeSurvey != null && _activeSurvey!.questions.isNotEmpty) {
-      for (var q in _activeSurvey!.questions) {
-        final val = _surveyAnswers[q.question]?.trim();
-        final ansVal = (val != null && val.isNotEmpty) ? val : 'N/A';
-        answersList.add(SubmissionAnswer(
-          surveyQuestion: q.question,
-          questionText: q.question,
-          answer: ansVal,
-        ));
-      }
-    } else if (_surveyAnswers.isNotEmpty) {
-      _surveyAnswers.forEach((qText, ansText) {
-        if (qText.trim().isNotEmpty) {
-          final validAns = ansText.trim().isNotEmpty ? ansText.trim() : 'N/A';
-          answersList.add(SubmissionAnswer(
-            surveyQuestion: qText.trim(),
-            questionText: qText.trim(),
-            answer: validAns,
-          ));
-        }
-      });
-    }
+    final List<SubmissionAnswer> answersList = _buildSubmissionAnswers();
 
     // Compute complete doctor full name preserving middle name
     final fn = _firstNameController.text.trim();
@@ -1855,6 +1986,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         userId: apiService.loggedInEmail ?? 'jptan@profinsights.biz',
         surveyTemplate: _activeSurvey?.name ?? widget.existingSubmission?.surveyTemplate,
         surveyTemplateTitle: _activeSurvey?.templateName ?? widget.existingSubmission?.surveyTemplateTitle,
+        surveyResponse: widget.existingSubmission?.surveyResponse,
         answers: answersList.isNotEmpty ? answersList : (widget.existingSubmission?.answers ?? []),
         medrepEmail: apiService.loggedInEmail ?? 'jptan@profinsights.biz',
         submissionDate: actualSubmissionTime.toIso8601String().split('.').first,
@@ -1989,29 +2121,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       final Uint8List? pendingDoctorBytes =
           (_doctorPhotoBytes != null && _doctorPhotoBytes!.isNotEmpty) ? _doctorPhotoBytes : null;
 
-      final List<SubmissionAnswer> answersList = [];
-      if (_activeSurvey != null && _activeSurvey!.questions.isNotEmpty) {
-        for (final q in _activeSurvey!.questions) {
-          final val = _surveyAnswers[q.question]?.trim() ?? '';
-          if (val.isNotEmpty) {
-            answersList.add(SubmissionAnswer(
-              surveyQuestion: q.question,
-              questionText: q.question,
-              answer: val,
-            ));
-          }
-        }
-      } else if (_surveyAnswers.isNotEmpty) {
-        _surveyAnswers.forEach((qText, ansText) {
-          if (qText.trim().isNotEmpty && ansText.trim().isNotEmpty) {
-            answersList.add(SubmissionAnswer(
-              surveyQuestion: qText.trim(),
-              questionText: qText.trim(),
-              answer: ansText.trim(),
-            ));
-          }
-        });
-      }
+      final List<SubmissionAnswer> answersList = _buildSubmissionAnswers();
 
       final fn = _firstNameController.text.trim();
       final mn = _middleNameController.text.trim();
@@ -3732,7 +3842,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             final isActive = _isStepActive(idx);
             final isCompleted = (idx == 0 && _isStep1Accomplished()) ||
                 (idx == 1 && _isStep2Accomplished()) ||
-                (idx == 2 && _surveyAnswers.isNotEmpty);
+                (idx == 2 && _hasAvailableSurvey && _answeredSurveyCount > 0 && _isStep3Accomplished());
 
             return GestureDetector(
               onTap: () {
@@ -6423,122 +6533,420 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 ],
               ),
             )
-          else
-            ..._activeSurvey!.questions.map((q) {
-              final qType = q.questionType.trim().toLowerCase();
-              final parsedOptions = (q.options ?? '')
-                  .split(RegExp(r'[\r\n]+'))
-                  .map((o) => o.trim())
-                  .where((o) => o.isNotEmpty)
-                  .toList();
-              final fieldKey = ValueKey('${_activeSurvey!.name}_${q.question}');
-              final currentAns = _surveyAnswers[q.question] ?? '';
-
-              if (qType == 'select' && parsedOptions.isNotEmpty) {
-                final String? validSelection =
-                    parsedOptions.contains(currentAns) ? currentAns : null;
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 16.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          else ...[
+            // Active HCP Survey Template Summary & Selector
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              margin: const EdgeInsets.only(bottom: 16),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFBFDBFE)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
                     children: [
-                      Text(q.question, style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 6),
-                      DropdownButtonFormField<String>(
-                        key: fieldKey,
-                        value: validSelection,
-                        dropdownColor: Colors.white,
-                        hint: const Text('Select an option...', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13)),
-                        style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13.5),
-                        decoration: InputDecoration(
-                          filled: true,
-                          fillColor: Colors.white,
-                          enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFCBD5E1)), borderRadius: BorderRadius.circular(8)),
-                          focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2), borderRadius: BorderRadius.circular(8)),
+                      const Icon(Icons.assignment_outlined, color: Color(0xFF1D4ED8), size: 18),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _activeSurvey!.templateName,
+                          style: const TextStyle(
+                            color: Color(0xFF0F172A),
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                        items: parsedOptions
-                            .map((opt) => DropdownMenuItem(value: opt, child: Text(opt)))
-                            .toList(),
-                        onChanged: (val) => setState(() => _surveyAnswers[q.question] = val ?? ''),
                       ),
+                      if (_activeSurvey!.name.isNotEmpty)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFDBEAFE),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            _activeSurvey!.name,
+                            style: const TextStyle(
+                              color: Color(0xFF1D4ED8),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
-                );
-              }
-
-              if ((qType == 'multi-select' || qType == 'multiselect') && parsedOptions.isNotEmpty) {
-                final selectedSet = currentAns
-                    .split(',')
-                    .map((s) => s.trim())
-                    .where((s) => s.isNotEmpty)
-                    .toSet();
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 16.0),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                  if (_activeSurvey!.description != null && _activeSurvey!.description!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      _activeSurvey!.description!.trim(),
+                      style: const TextStyle(color: Color(0xFF475569), fontSize: 12.5, height: 1.35),
+                    ),
+                  ],
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
                     children: [
-                      Text(q.question, style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: parsedOptions.map((opt) {
-                          final selected = selectedSet.contains(opt);
-                          return FilterChip(
-                            label: Text(opt),
-                            selected: selected,
-                            selectedColor: const Color(0xFFDBEAFE),
-                            checkmarkColor: const Color(0xFF0066FF),
-                            labelStyle: TextStyle(
-                              color: selected ? const Color(0xFF1D4ED8) : const Color(0xFF334155),
-                              fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                              fontSize: 12.5,
-                            ),
-                            side: BorderSide(
-                              color: selected ? const Color(0xFF0066FF) : const Color(0xFFCBD5E1),
-                            ),
-                            onSelected: (isSel) {
-                              setState(() {
-                                final updated = Set<String>.from(selectedSet);
-                                if (isSel) {
-                                  updated.add(opt);
-                                } else {
-                                  updated.remove(opt);
-                                }
-                                _surveyAnswers[q.question] = updated.join(', ');
-                              });
-                            },
-                          );
-                        }).toList(),
+                      Text(
+                        '${_activeSurvey!.questions.length} question(s)',
+                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      if (_activeSurvey!.questions.any((q) => q.required))
+                        Text(
+                          '• ${_activeSurvey!.questions.where((q) => q.required).length} required',
+                          style: const TextStyle(color: Color(0xFFDC2626), fontSize: 12, fontWeight: FontWeight.w600),
+                        ),
+                      Text(
+                        '• $_answeredSurveyCount answered',
+                        style: const TextStyle(color: Color(0xFF0F766E), fontSize: 12, fontWeight: FontWeight.w600),
                       ),
                     ],
                   ),
-                );
-              }
+                  if (_matchingSurveyTemplates.length > 1) ...[
+                    const SizedBox(height: 10),
+                    DropdownButtonFormField<String>(
+                      key: const Key('survey_template_selector'),
+                      value: _activeSurvey!.name,
+                      dropdownColor: Colors.white,
+                      style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13),
+                      decoration: InputDecoration(
+                        labelText: 'Survey Template',
+                        labelStyle: const TextStyle(color: Color(0xFF64748B), fontSize: 12),
+                        filled: true,
+                        fillColor: Colors.white,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      items: _matchingSurveyTemplates
+                          .map((t) => DropdownMenuItem(
+                                value: t.name,
+                                child: Text('${t.templateName} (${t.name})'),
+                              ))
+                          .toList(),
+                      onChanged: (templateId) {
+                        if (templateId == null || templateId == _activeSurvey?.name) return;
+                        final chosen = _matchingSurveyTemplates.firstWhere(
+                          (t) => t.name == templateId,
+                          orElse: () => _activeSurvey!,
+                        );
+                        setState(() {
+                          _applySelectedSurveyTemplate(chosen, preserveExisting: false);
+                        });
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
 
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 16.0),
-                child: Column(
+            // Dynamic HCP Survey Question Cards (Single choice, Multiple choice, Text or number/s)
+            ...List.generate(_activeSurvey!.questions.length, (qIndex) {
+              final q = _activeSurvey!.questions[qIndex];
+              final qKey = q.questionId;
+              final parsedOptions = q.choices;
+              final currentAns = (_surveyAnswers[qKey] ?? '').trim();
+              final bool isMissingRequired =
+                  _surveyValidationAttempted && q.required && !_isSurveyQuestionAnswered(q);
+              final fieldKey = ValueKey('${_activeSurvey!.name}_$qKey');
+
+              Widget buildQuestionHeader() {
+                return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(q.question, style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 6),
-                    TextFormField(
-                      key: fieldKey,
-                      initialValue: currentAns,
-                      style: const TextStyle(color: Color(0xFF0F172A)),
+                    Container(
+                      width: 24,
+                      height: 24,
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: isMissingRequired ? const Color(0xFFFEE2E2) : const Color(0xFFEFF6FF),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        '${qIndex + 1}',
+                        style: TextStyle(
+                          color: isMissingRequired ? const Color(0xFFDC2626) : const Color(0xFF1D4ED8),
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: RichText(
+                        text: TextSpan(
+                          style: const TextStyle(
+                            color: Color(0xFF0F172A),
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                          ),
+                          children: [
+                            TextSpan(text: q.surveyQuestion),
+                            if (q.required)
+                              const TextSpan(
+                                text: ' *',
+                                style: TextStyle(
+                                  color: Color(0xFFDC2626),
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }
+
+              Widget buildInputControl() {
+                if (q.isSingleChoice && parsedOptions.isNotEmpty) {
+                  if (parsedOptions.length > 8) {
+                    final String? validSelection =
+                        parsedOptions.contains(currentAns) ? currentAns : null;
+                    return DropdownButtonFormField<String>(
+                      key: Key('survey_q_${qKey}_dropdown'),
+                      value: validSelection,
+                      dropdownColor: Colors.white,
+                      hint: const Text('Select an option...', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 13)),
+                      style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13.5),
                       decoration: InputDecoration(
                         filled: true,
                         fillColor: Colors.white,
-                        enabledBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFFCBD5E1)), borderRadius: BorderRadius.circular(8)),
-                        focusedBorder: OutlineInputBorder(borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2), borderRadius: BorderRadius.circular(8)),
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
                       ),
-                      onChanged: (val) => _surveyAnswers[q.question] = val,
+                      items: parsedOptions
+                          .map((opt) => DropdownMenuItem(value: opt, child: Text(opt)))
+                          .toList(),
+                      onChanged: (val) => setState(() {
+                        if (val == null || val.trim().isEmpty) {
+                          _surveyAnswers.remove(qKey);
+                        } else {
+                          _surveyAnswers[qKey] = val.trim();
+                        }
+                      }),
+                    );
+                  }
+
+                  return Column(
+                    children: List.generate(parsedOptions.length, (optIdx) {
+                      final opt = parsedOptions[optIdx];
+                      final isSelected = currentAns == opt;
+                      return Padding(
+                        padding: EdgeInsets.only(bottom: optIdx == parsedOptions.length - 1 ? 0 : 8),
+                        child: InkWell(
+                          key: Key('survey_q_${qKey}_opt_$optIdx'),
+                          borderRadius: BorderRadius.circular(8),
+                          onTap: () {
+                            setState(() {
+                              if (isSelected && !q.required) {
+                                _surveyAnswers.remove(qKey);
+                              } else {
+                                _surveyAnswers[qKey] = opt;
+                              }
+                            });
+                          },
+                          child: Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: isSelected ? const Color(0xFFEFF6FF) : Colors.white,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: isSelected ? const Color(0xFF2563EB) : const Color(0xFFCBD5E1),
+                                width: isSelected ? 1.5 : 1,
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  isSelected ? Icons.radio_button_checked : Icons.radio_button_off,
+                                  size: 19,
+                                  color: isSelected ? const Color(0xFF2563EB) : const Color(0xFF94A3B8),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    opt,
+                                    style: TextStyle(
+                                      color: isSelected ? const Color(0xFF1D4ED8) : const Color(0xFF334155),
+                                      fontSize: 13.5,
+                                      fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  );
+                }
+
+                if (q.isMultipleChoice && parsedOptions.isNotEmpty) {
+                  final selectedSet = SubmissionAnswer.decodeMultipleChoice(
+                    currentAns,
+                    knownChoices: parsedOptions,
+                  ).toSet();
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 8),
+                        child: Text(
+                          'Select all that apply',
+                          style: TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                        ),
+                      ),
+                      ...List.generate(parsedOptions.length, (optIdx) {
+                        final opt = parsedOptions[optIdx];
+                        final isSelected = selectedSet.contains(opt);
+                        return Padding(
+                          padding: EdgeInsets.only(bottom: optIdx == parsedOptions.length - 1 ? 0 : 8),
+                          child: InkWell(
+                            key: Key('survey_q_${qKey}_chk_$optIdx'),
+                            borderRadius: BorderRadius.circular(8),
+                            onTap: () {
+                              setState(() {
+                                final updated = Set<String>.from(selectedSet);
+                                if (isSelected) {
+                                  updated.remove(opt);
+                                } else {
+                                  updated.add(opt);
+                                }
+                                final ordered = parsedOptions.where(updated.contains).toList();
+                                final encoded = SubmissionAnswer.encodeMultipleChoice(ordered);
+                                if (encoded.isEmpty) {
+                                  _surveyAnswers.remove(qKey);
+                                } else {
+                                  _surveyAnswers[qKey] = encoded;
+                                }
+                              });
+                            },
+                            child: Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                              decoration: BoxDecoration(
+                                color: isSelected ? const Color(0xFFEFF6FF) : Colors.white,
+                                borderRadius: BorderRadius.circular(8),
+                                border: Border.all(
+                                  color: isSelected ? const Color(0xFF2563EB) : const Color(0xFFCBD5E1),
+                                  width: isSelected ? 1.5 : 1,
+                                ),
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    isSelected ? Icons.check_box : Icons.check_box_outline_blank,
+                                    size: 19,
+                                    color: isSelected ? const Color(0xFF2563EB) : const Color(0xFF94A3B8),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Text(
+                                      opt,
+                                      style: TextStyle(
+                                        color: isSelected ? const Color(0xFF1D4ED8) : const Color(0xFF334155),
+                                        fontSize: 13.5,
+                                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.normal,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    ],
+                  );
+                }
+
+                return TextFormField(
+                  key: fieldKey,
+                  initialValue: currentAns,
+                  style: const TextStyle(color: Color(0xFF0F172A), fontSize: 13.5),
+                  decoration: InputDecoration(
+                    hintText: 'Enter your answer...',
+                    hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 13),
+                    filled: true,
+                    fillColor: Colors.white,
+                    enabledBorder: OutlineInputBorder(
+                      borderSide: const BorderSide(color: Color(0xFFCBD5E1)),
+                      borderRadius: BorderRadius.circular(8),
                     ),
+                    focusedBorder: OutlineInputBorder(
+                      borderSide: const BorderSide(color: Color(0xFF0066FF), width: 2),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                  ),
+                  onChanged: (val) {
+                    setState(() {
+                      if (val.trim().isEmpty) {
+                        _surveyAnswers.remove(qKey);
+                      } else {
+                        _surveyAnswers[qKey] = val;
+                      }
+                    });
+                  },
+                );
+              }
+
+              return Container(
+                key: Key('survey_question_card_$qKey'),
+                width: double.infinity,
+                margin: const EdgeInsets.only(bottom: 14),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: isMissingRequired ? const Color(0xFFDC2626) : const Color(0xFFE2E8F0),
+                    width: isMissingRequired ? 1.5 : 1,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    buildQuestionHeader(),
+                    const SizedBox(height: 10),
+                    buildInputControl(),
+                    if (isMissingRequired) ...[
+                      const SizedBox(height: 8),
+                      const Row(
+                        children: [
+                          Icon(Icons.error_outline_rounded, size: 14, color: Color(0xFFDC2626)),
+                          SizedBox(width: 4),
+                          Text(
+                            'This question is required.',
+                            style: TextStyle(color: Color(0xFFDC2626), fontSize: 11.5, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ],
                   ],
                 ),
               );
             }),
+          ],
         ],
       ),
     );
@@ -7081,7 +7489,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             const SizedBox(height: 14),
           ],
 
-          if (_surveyAnswers.isNotEmpty) ...[
+          if (_buildSubmissionAnswers().isNotEmpty) ...[
             const Text('Survey & Detailing Assessment', style: TextStyle(color: Color(0xFF0F172A), fontSize: 15, fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
             Container(
@@ -7094,29 +7502,44 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
-                children: _surveyAnswers.entries.map((entry) {
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.quiz_outlined, size: 14, color: Color(0xFF0066FF)),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: RichText(
-                            text: TextSpan(
-                              style: const TextStyle(color: Color(0xFF0F172A), fontSize: 12.5),
-                              children: [
-                                TextSpan(text: '${entry.key}: ', style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF334155))),
-                                TextSpan(text: entry.value, style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0066FF))),
-                              ],
+                children: [
+                  if (_activeSurvey != null) ...[
+                    Text(
+                      '${_activeSurvey!.templateName}${_activeSurvey!.name.isNotEmpty ? ' (${_activeSurvey!.name})' : ''}',
+                      style: const TextStyle(color: Color(0xFF1D4ED8), fontSize: 12.5, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  ..._buildSubmissionAnswers().map((entry) {
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.quiz_outlined, size: 14, color: Color(0xFF0066FF)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: RichText(
+                              text: TextSpan(
+                                style: const TextStyle(color: Color(0xFF0F172A), fontSize: 12.5),
+                                children: [
+                                  TextSpan(
+                                    text: '${entry.questionText}: ',
+                                    style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF334155)),
+                                  ),
+                                  TextSpan(
+                                    text: SubmissionAnswer.formatAnswerForDisplay(entry.answer),
+                                    style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF0066FF)),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
               ),
             ),
             const SizedBox(height: 14),
@@ -7146,8 +7569,13 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 _buildSummaryDetailRow('Workplaces', '${_selectedWorkplaces.length} institution affiliation(s) encoded'),
                 _buildSummaryDetailRow('Contacts', '${_contacts.length} communication channel(s) registered'),
                 _buildSummaryDetailRow('Consent Status', _consentGiven ? 'Verified & Acknowledged' : 'Pending Confirmation'),
-                if (_surveyAnswers.isNotEmpty)
-                  _buildSummaryDetailRow('Survey Responses', '${_surveyAnswers.length} question(s) answered in Step 3'),
+                if (_answeredSurveyCount > 0)
+                  _buildSummaryDetailRow(
+                    'Survey Responses',
+                    _hasAvailableSurvey
+                        ? '$_answeredSurveyCount of ${_activeSurvey!.questions.length} question(s) answered in Step 3'
+                        : '$_answeredSurveyCount question(s) answered in Step 3',
+                  ),
                 _buildSummaryDetailRow('Timestamp', DateTime.now().toString().split('.').first),
               ],
             ),
@@ -7457,6 +7885,21 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                         backgroundColor: const Color(0xFF0284C7),
                         content: Text('No questionnaire configured for "$_selectedProgram" — proceeding to Review.'),
                         duration: const Duration(seconds: 2),
+                      ),
+                    );
+                    return;
+                  }
+                } else if (_currentStep == 2) {
+                  final missingSurveyQs = _missingRequiredSurveyQuestions();
+                  if (missingSurveyQs.isNotEmpty) {
+                    setState(() => _surveyValidationAttempted = true);
+                    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        backgroundColor: const Color(0xFFDC2626),
+                        content: Text(
+                          'Please answer ${missingSurveyQs.length} required survey question(s) before proceeding.',
+                        ),
                       ),
                     );
                     return;
