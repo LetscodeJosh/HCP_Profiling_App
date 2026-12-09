@@ -1949,29 +1949,69 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
             const Text('SURVEY RESPONSE', style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold)),
             const SizedBox(height: 16),
             _buildReadonlyField('Account / Program', submission.accountOrProgram ?? 'COREnergy'),
+            if ((submission.surveyTemplateTitle ?? submission.surveyTemplate ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _buildReadonlyField(
+                'Survey Template',
+                (submission.surveyTemplateTitle != null && submission.surveyTemplateTitle!.trim().isNotEmpty)
+                    ? ((submission.surveyTemplate != null &&
+                            submission.surveyTemplate!.trim().isNotEmpty &&
+                            submission.surveyTemplate!.trim() != submission.surveyTemplateTitle!.trim())
+                        ? '${submission.surveyTemplateTitle!.trim()} (${submission.surveyTemplate!.trim()})'
+                        : submission.surveyTemplateTitle!.trim())
+                    : submission.surveyTemplate!.trim(),
+              ),
+            ],
+            if ((submission.surveyResponse ?? '').trim().isNotEmpty) ...[
+              const SizedBox(height: 12),
+              _buildReadonlyField('Survey Response ID', submission.surveyResponse!.trim()),
+            ],
             const SizedBox(height: 16),
             if (submission.answers.isEmpty)
               const Text('No survey response recorded.', style: TextStyle(color: Colors.white54))
             else
-              ...submission.answers.map((a) => Padding(
-                padding: const EdgeInsets.only(bottom: 12.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(a.questionText, style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 4),
-                    Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFF27272A),
-                        borderRadius: BorderRadius.circular(8),
+              ...submission.answers.map((a) {
+                final displayLines = SubmissionAnswer.parseDisplayLines(a.answer);
+                final bool isMulti = a.answer.trim().startsWith('[') && displayLines.isNotEmpty;
+                final questionLabel = a.questionText.trim().isNotEmpty
+                    ? a.questionText.trim()
+                    : a.surveyQuestion.trim();
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12.0),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(questionLabel, style: const TextStyle(color: Colors.white70, fontSize: 13, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 4),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF27272A),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: isMulti
+                            ? Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: displayLines
+                                    .map((choice) => Padding(
+                                          padding: const EdgeInsets.only(bottom: 3),
+                                          child: Text(
+                                            '✓ $choice',
+                                            style: const TextStyle(color: Colors.white, fontSize: 13),
+                                          ),
+                                        ))
+                                    .toList(),
+                              )
+                            : Text(
+                                displayLines.isNotEmpty ? displayLines.first : a.answer,
+                                style: const TextStyle(color: Colors.white, fontSize: 13),
+                              ),
                       ),
-                      child: Text(a.answer, style: const TextStyle(color: Colors.white, fontSize: 13)),
-                    ),
-                  ],
-                ),
-              )),
+                    ],
+                  ),
+                );
+              }),
           ],
         );
 

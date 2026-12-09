@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.0-alpha",
+  "versionName": "1.6.0",
+  "buildNumber": 33,
+  "releaseDate": "2026-12-09",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.0-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Connected Step 3 Survey Questionnaire 1:1 to ERPNext HCP Survey Template, HCP Survey Question, HCP Survey Answer, and HCP Survey Response",
+    "Added bi-directional HCP Survey Response creation and linking onto HCP Profile Submission before workflow transition",
+    "Rendered Single choice, Multiple choice (JSON array), and Text or number/s questions with required-field enforcement and Local Draft persistence",
+    "Displayed Survey Template, Survey Response ID, and formatted multi-choice answers in Review and Submission History"
+  ]
+}

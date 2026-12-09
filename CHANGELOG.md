@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.12] - 2026-12-09 (staging-dental, Build 34)
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 34`, `staging-dental`) — Step 3 Survey Questionnaire (ERPNext HCP Survey Integration)
+- **What's New (Summary)**: Promoted Step 3 Survey Questionnaire (`dev` `v.1.6.0-alpha`) into `staging-dental`, connecting directly to ERPNext `HCP Survey Template`, `HCP Survey Question`, `HCP Survey Answer`, and `HCP Survey Response` linked with `HCP Profile Submission`—while preserving Dental Staging defaults (`AppVariant.dental`, `Environment.staging`), Dental Privacy Consent, Dental filters, and Local-First Save as Draft 100% intact.
+- **Promoted `dev` (`v.1.6.0-alpha` / `v1.6.0-alpha.1`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - Connected Step 3 to `HCP Survey Template` + `HCP Survey Question` (`Single choice`, `Multiple choice` JSON arrays, `Text or number/s`, `required` flags, `sequence`/`idx` sorting).
+  - Implemented bi-directional `HCP Survey Response` + `HCP Survey Answer` creation and `survey_response` back-linking onto `HCP Profile Submission` before workflow submission, plus detail hydration and Local Draft persistence.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.12` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.9] - 2026-12-09
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 30`, `staging-dental`) — Local-First Save as Draft (Accessible Anywhere in Form)
 - **What's New (Summary)**: Dental MedReps can now save any in-progress HCP Profile Submission strictly locally as a Draft from any step (Step 1 through Review) using the always-accessible Save button, keep all details safely stored on-device until submitted, and resume or discard saved Drafts anytime from HCP Profile Submissions—while preserving all Dental filters, Dental Privacy Consent, PRC Number, and existing approval/processing flows 100% intact.

@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.12",
+  "versionName": "1.2.0",
+  "buildNumber": 34,
+  "releaseDate": "2026-12-09",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.12",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted Step 3 Survey Questionnaire (ERPNext HCP Survey Template, Question, Answer, and Response integration) from dev to staging-dental",
+    "Implemented bi-directional HCP Survey Response linking onto HCP Profile Submission before workflow transition",
+    "Added Single choice, Multiple choice (JSON array), and Text or number/s question rendering with required enforcement and Local Draft persistence",
+    "Strictly preserved AppVariant.dental, Environment.staging (staging.pmii-marketing.com), Dental Privacy Consent, Dental filters, and Local-First Save as Draft"
+  ]
+}

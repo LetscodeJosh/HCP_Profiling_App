@@ -418,11 +418,15 @@ class HcpProfileSubmission {
       if (salesPerson != null) 'sales_person': salesPerson,
       if (userId != null || medrepEmail != null) 'user_id': userId ?? medrepEmail,
       if (medrepEmail != null) 'medrep_email': medrepEmail,
-      if (surveyTemplate != null) 'survey_template': surveyTemplate,
-      if (surveyTemplateTitle != null) 'survey_template_title': surveyTemplateTitle,
+      if (surveyTemplate != null && surveyTemplate!.trim().isNotEmpty) 'survey_template': surveyTemplate!.trim(),
+      if (surveyTemplateTitle != null && surveyTemplateTitle!.trim().isNotEmpty)
+        'survey_template_title': surveyTemplateTitle!.trim(),
       if (submissionDate != null) 'submission_date': submissionDate,
-      if (surveyResponse != null) 'survey_response': surveyResponse,
-      'answers': answers.map((e) => e.toJson()).toList(),
+      if (surveyResponse != null && surveyResponse!.trim().isNotEmpty) 'survey_response': surveyResponse!.trim(),
+      'answers': answers
+          .where((e) => SubmissionAnswer.isAnswerPopulated(e.answer))
+          .map((e) => e.toJson())
+          .toList(),
       if (validFrom != null) 'valid_from': validFrom,
       if (validTo != null) 'valid_to': validTo,
       if (validityPeriod != null) 'validity_period': validityPeriod,
@@ -840,6 +844,12 @@ class SubmissionContact {
   }
 }
 
+/// Child table row of `HCP Profile Submission.answers` (`HCP Profile Submission Answer`, `istable=1`).
+///
+/// ERPNext fields (all REQD):
+/// - `survey_question` (Data): Question ID (`HCP-SVY-QST-00001`) from `HCP Survey Question.name`
+/// - `question_text` (Data): Question text from `HCP Survey Question.survey_question`
+/// - `answer` (Data): Scalar string, or JSON array string `["Choice A", "Choice B"]` for Multiple choice
 class SubmissionAnswer {
   final String surveyQuestion;
   final String questionText;
@@ -851,20 +861,115 @@ class SubmissionAnswer {
     required this.answer,
   });
 
+  /// Encodes Multiple choice selections as a JSON array string matching ERPNext's
+  /// `HCP Profile Submission-Client` (`JSON.stringify(selected)`).
+  static String encodeMultipleChoice(List<String> selected) {
+    final cleaned = selected
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    if (cleaned.isEmpty) return '';
+    return jsonEncode(cleaned);
+  }
+
+  /// Decodes a Multiple choice answer from ERPNext JSON array format (`["a. Facebook","c. Instagram"]`),
+  /// with backward-compatible fallback for legacy comma-separated answers.
+  static List<String> decodeMultipleChoice(String? raw, {List<String> knownChoices = const []}) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return const [];
+    if (trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          return decoded
+              .map((e) => e?.toString().trim() ?? '')
+              .where((s) => s.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+    if (knownChoices.contains(trimmed)) {
+      return [trimmed];
+    }
+    return trimmed
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  /// Returns `true` when [raw] holds a meaningful non-empty answer
+  /// (rejecting blank strings and empty JSON arrays `[]`).
+  static bool isAnswerPopulated(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return false;
+    if (trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          return decoded.any((e) => (e?.toString().trim() ?? '').isNotEmpty);
+        }
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  /// Returns individual display items (multiple items for JSON array answers,
+  /// single item for scalar answers).
+  static List<String> parseDisplayLines(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return const [];
+    if (trimmed.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(trimmed);
+        if (decoded is List) {
+          return decoded
+              .map((e) => e?.toString().trim() ?? '')
+              .where((s) => s.isNotEmpty)
+              .toList();
+        }
+      } catch (_) {}
+    }
+    return [trimmed];
+  }
+
+  /// Formats any scalar or JSON-array answer into clean human-readable text.
+  static String formatAnswerForDisplay(String? raw) {
+    final items = parseDisplayLines(raw);
+    if (items.isEmpty) return '';
+    return items.join(', ');
+  }
+
+  /// Converts this `HCP Profile Submission Answer` row into a sibling `HCP Survey Answer`
+  /// child row for `HCP Survey Response.survey_answers`.
+  HcpSurveyAnswer toSurveyAnswer() {
+    return HcpSurveyAnswer(
+      surveyQuestion: surveyQuestion.trim(),
+      answer: answer.trim(),
+    );
+  }
+
   factory SubmissionAnswer.fromJson(Map<String, dynamic> json) {
+    final rawAnswer = json['answer'];
+    final String parsedAnswer = rawAnswer is List
+        ? encodeMultipleChoice(rawAnswer.map((e) => '${e ?? ''}').toList())
+        : (rawAnswer?.toString() ?? '').trim();
+    final rawSq = (json['survey_question'] ?? json['question'] ?? '').toString().trim();
+    final rawQt = (json['question_text'] ?? json['survey_question'] ?? json['question'] ?? '').toString().trim();
     return SubmissionAnswer(
-      surveyQuestion: json['survey_question'] ?? json['question'] ?? '',
-      questionText: json['question_text'] ?? json['question'] ?? '',
-      answer: json['answer'] ?? '',
+      surveyQuestion: rawSq,
+      questionText: rawQt,
+      answer: parsedAnswer,
     );
   }
 
   Map<String, dynamic> toJson() {
-    final validSq = surveyQuestion.trim().isNotEmpty ? surveyQuestion.trim() : 'SQ-00001';
-    final validQt = questionText.trim().isNotEmpty ? questionText.trim() : 'General Question';
-    final validAns = answer.trim().isNotEmpty ? answer.trim() : 'N/A';
+    final validSq = surveyQuestion.trim().isNotEmpty ? surveyQuestion.trim() : questionText.trim();
+    final validQt = questionText.trim().isNotEmpty ? questionText.trim() : validSq;
+    final validAns = answer.trim();
 
     return {
+      'doctype': 'HCP Profile Submission Answer',
       'survey_question': validSq,
       'question_text': validQt,
       'answer': validAns,
