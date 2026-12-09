@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.4.0-alpha] - 2026-12-09
+### Shared `dev` Feature Release (`versionName: 1.4.0`, `versionCode: 25`) — Save as Draft, Direct Full-Form Draft Editing & Smooth Signature Pad
+- **What's New (Summary)**: MedReps can now save HCP Profile Submissions as Drafts, reopen and edit any Draft across Step 1 to Review anytime from the Submission Dashboard with accurate timestamp updates, and sign smoothly without cut-off strokes—all while keeping existing Submit for Processing and Submit for Approval workflows 100% untouched.
+- **Merged `feature/shared-submission-draft` (`6598ca1`)**:
+  - **Save as Draft Button in Review Tab**: Added a distinct teal **`Save`** button spaced cleanly beside **`Submit for Processing`** (Existing HCP) and **`Submit for Approval`** (New HCP) so users cannot accidentally tap the wrong action; saves strictly in `Draft` status (`docstatus: 0`, `application_status: Not Applied`) without firing workflow transitions or mutating `HCP` / `HCP Account`.
+  - **Direct Draft Editing from HCP Profile Submission Dashboard**: Added **`Edit Draft`** actions on Draft cards/rows and inside the Draft Detail Sheet (`Edit Draft (Step 1 – Review)`), opening the full wizard in unlocked Draft Mode (`Step 1` → `Step 2` → `Step 3` → `Review`) with all fields, 5 promotional consent checkboxes (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`), dynamic `HCP Practice` options, and saved signature/photo accurately hydrated. Saving edits updates the same Draft in-place, keeps status strictly **`Draft`**, and refreshes the timestamp accurately.
+  - **Enhanced Smooth Signature Pad (`SmoothSignaturePad`)**: Upgraded signature capture with eager drag recognition + scroll lock (eliminating scroll-stolen / cut-off vertical strokes), quadratic Bézier curve smoothing, edge boundary clamping, micro-jitter filtering, Undo Last Stroke + Clear, and matching high-DPI smooth PNG export.
+  - **Synced Dynamic `HCP Practice` & 5 ERPNext Promotional Consent Fields**: Brought dynamic ERPNext `HCP Practice` metadata resolution (`HcpPracticeResolver`) and 1:1 `opt_*` promotional checkbox persistence into shared `dev`.
+- **Tagged Release**: Published annotated Git tag `v1.4.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.3.0-alpha] - 2026-12-09
 ### Shared `dev` Feature Release (`versionName: 1.3.0`, `versionCode: 20`) — Modular Dental Filtering Suite (`Institution`, `Specialization`, `HCP`)
 - **What's New (Summary)**: Merged all three modular filtering features—Dental Clinic Institutions, Dental Medicine Specializations, and Dynamic Dental Medicine HCP Masterlist filtering—into shared `dev` while keeping General HCP workflows 100% untouched.
