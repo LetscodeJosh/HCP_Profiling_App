@@ -5,6 +5,18 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.5.0-alpha] - 2026-12-09
+### Shared `dev` Feature Release (`versionName: 1.5.0`, `versionCode: 29`) — Local-First Save as Draft (Accessible Anywhere in Form)
+- **What's New (Summary)**: MedReps can now save any in-progress HCP Profile Submission strictly locally as a Draft from any step (Step 1 through Review) using the always-accessible Save button, resume or discard saved Drafts anytime from HCP Profile Submissions, and keep all data safely on-device until submitted for approval or processing.
+- **Merged `feature/shared-submission-draft` (`0d60fba`)**:
+  - **Local-Only Draft Storage (`local_submission_drafts` in SQLite v3)**: Added `LocalSubmissionDraft` and `SubmissionDraftStore` (`DbHelper` + JSON fallback + `InMemorySubmissionDraftStore`) completely isolated from `offline_queue`, ensuring local Drafts are never sent to ERPNext until submitted.
+  - **Always-Accessible `Save` Button Across All Steps**: Added pinned top-right AppBar **`Save`** button and persistent bottom-bar **`Save`** button across **Step 1, Step 2, Step 3, and Review** (cleanly spaced beside `Next` and `Submit for Processing` / `Submit for Approval`), working even on partial entries and updating the same Draft in-place until submitted.
+  - **Auto-Cleanup on Submission**: Submitting a local Draft executes the unchanged **Submit for Processing** / **Submit for Approval** workflow and automatically removes the local Draft + temp media files.
+  - **Dashboard Resume & Discard**: Local Drafts appear directly in `SubmissionHistoryScreen` with a teal **`Draft (Local)`** badge, 1-tap **`Resume`** / **`Edit`** into `HcpWizardScreen`, and confirmed **Discard**.
+- **Tagged Release**: Published annotated Git tag `v1.5.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.4.1-alpha] - 2026-12-09
 ### Shared `dev` Clean Rollback (`versionName: 1.4.1`, `versionCode: 27`) — Safely Unmerged `feature/shared-submission-draft` (`035dde5`)
 - **What's New (Summary)**: Safely unmerged the Draft submission and signature pad feature branch (`feature/shared-submission-draft`) from `dev` via a non-destructive forward revert while keeping all three modular Dental filtering features (`v.1.3.0-alpha`) and existing functionality 100% intact.

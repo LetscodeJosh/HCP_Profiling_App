@@ -1,0 +1,16 @@
+{
+  "version": "v.1.5.0-alpha",
+  "versionName": "1.5.0",
+  "buildNumber": 29,
+  "releaseDate": "2026-12-09",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.5.0-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Added local-only HCP Profile Submission Draft storage in SQLite (isolated from ERPNext sync until submitted)",
+    "Added always-accessible Save button in AppBar and bottom bar across Step 1, Step 2, Step 3, and Review",
+    "Added 1-tap Resume and Discard for Local Drafts in HCP Profile Submissions dashboard with automatic cleanup upon submission"
+  ]
+}
