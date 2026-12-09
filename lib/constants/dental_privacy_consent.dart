@@ -98,6 +98,27 @@ class DentalPrivacyConsentContent {
   static const String channelOptOut =
       'I do not wish to receive promotional communications';
 
+  static const String fieldOptInPerson = 'opt_in_person';
+  static const String fieldOptEmail = 'opt_email';
+  static const String fieldOptTelephone = 'opt_telephone';
+  static const String fieldOptSms = 'opt_sms';
+  static const String fieldOptNoThanks = 'opt_no_thanks';
+
+  static const List<String> erpNextOptFields = [
+    fieldOptInPerson,
+    fieldOptEmail,
+    fieldOptTelephone,
+    fieldOptSms,
+    fieldOptNoThanks,
+  ];
+
+  static const Map<String, String> channelToErpNextField = {
+    channelInPerson: fieldOptInPerson,
+    channelEmail: fieldOptEmail,
+    channelTelephone: fieldOptTelephone,
+    channelSms: fieldOptSms,
+  };
+
   static const List<String> promotionalChannels = [
     channelInPerson,
     channelEmail,
@@ -131,12 +152,60 @@ class DentalConsentData {
     this.consentDate = '',
   });
 
+  bool get optInPerson =>
+      !optOutPromotional &&
+      promotionalChannels.contains(DentalPrivacyConsentContent.channelInPerson);
+  bool get optEmail =>
+      !optOutPromotional &&
+      promotionalChannels.contains(DentalPrivacyConsentContent.channelEmail);
+  bool get optTelephone =>
+      !optOutPromotional &&
+      promotionalChannels.contains(DentalPrivacyConsentContent.channelTelephone);
+  bool get optSms =>
+      !optOutPromotional &&
+      promotionalChannels.contains(DentalPrivacyConsentContent.channelSms);
+  bool get optNoThanks => optOutPromotional;
+
+  /// Returns the 5 ERPNext `Check` fields (`0`/`1`) mapped 1:1 to the
+  /// Optional Promotional Communications checkboxes on `HCP Profile Submission`.
+  Map<String, int> toErpNextCheckFields() {
+    return {
+      DentalPrivacyConsentContent.fieldOptInPerson: optInPerson ? 1 : 0,
+      DentalPrivacyConsentContent.fieldOptEmail: optEmail ? 1 : 0,
+      DentalPrivacyConsentContent.fieldOptTelephone: optTelephone ? 1 : 0,
+      DentalPrivacyConsentContent.fieldOptSms: optSms ? 1 : 0,
+      DentalPrivacyConsentContent.fieldOptNoThanks: optNoThanks ? 1 : 0,
+    };
+  }
+
+  /// Reconstructs promotional channels from the 5 top-level ERPNext `opt_*` booleans.
+  static List<String> channelsFromOptFlags({
+    required bool optInPerson,
+    required bool optEmail,
+    required bool optTelephone,
+    required bool optSms,
+    required bool optNoThanks,
+  }) {
+    if (optNoThanks) return const [];
+    return [
+      if (optInPerson) DentalPrivacyConsentContent.channelInPerson,
+      if (optEmail) DentalPrivacyConsentContent.channelEmail,
+      if (optTelephone) DentalPrivacyConsentContent.channelTelephone,
+      if (optSms) DentalPrivacyConsentContent.channelSms,
+    ];
+  }
+
+  static bool _asBool(dynamic value) {
+    return value == true || value == 1 || value == '1';
+  }
+
   Map<String, dynamic> toJson() {
     return {
       'form_title': formTitle,
       'consent_given': consentGiven,
       'promotional_channels': optOutPromotional ? const <String>[] : promotionalChannels,
       'opt_out_promotional': optOutPromotional,
+      ...toErpNextCheckFields(),
       'hcp_name': hcpName.trim(),
       'prc_number': prcNumber.trim(),
       'specialty': specialty.trim(),
@@ -150,11 +219,27 @@ class DentalConsentData {
     final List<String> parsedChannels = rawChannels is List
         ? rawChannels.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList()
         : const [];
-    final bool optOut = json['opt_out_promotional'] == true || json['opt_out_promotional'] == 1;
+    final bool hasTopOptFlags = DentalPrivacyConsentContent.erpNextOptFields
+        .any((k) => json.containsKey(k));
+    final bool optOut = _asBool(json['opt_out_promotional']) ||
+        _asBool(json[DentalPrivacyConsentContent.fieldOptNoThanks]);
+    final List<String> effectiveChannels = optOut
+        ? const []
+        : (parsedChannels.isNotEmpty
+            ? parsedChannels
+            : (hasTopOptFlags
+                ? channelsFromOptFlags(
+                    optInPerson: _asBool(json[DentalPrivacyConsentContent.fieldOptInPerson]),
+                    optEmail: _asBool(json[DentalPrivacyConsentContent.fieldOptEmail]),
+                    optTelephone: _asBool(json[DentalPrivacyConsentContent.fieldOptTelephone]),
+                    optSms: _asBool(json[DentalPrivacyConsentContent.fieldOptSms]),
+                    optNoThanks: optOut,
+                  )
+                : const []));
     return DentalConsentData(
       formTitle: (json['form_title'] ?? DentalPrivacyConsentContent.programSubtitle).toString(),
-      consentGiven: json['consent_given'] == true || json['consent_given'] == 1,
-      promotionalChannels: optOut ? const [] : parsedChannels,
+      consentGiven: _asBool(json['consent_given']),
+      promotionalChannels: effectiveChannels,
       optOutPromotional: optOut,
       hcpName: (json['hcp_name'] ?? '').toString(),
       prcNumber: (json['prc_number'] ?? '').toString(),

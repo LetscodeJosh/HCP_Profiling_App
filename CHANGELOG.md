@@ -5,6 +5,19 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.7] - 2026-12-09
+### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 26`, `staging-dental`) — Save as Draft, Direct Full-Form Draft Editing & Smooth Signature Pad
+- **What's New (Summary)**: Dental MedReps can now save profile submissions as editable Drafts, reopen and update any Draft directly across Step 1 to Review anytime from the HCP Profile Submission dashboard with accurate timestamps, and sign smoothly without cut-off strokes—while keeping existing Submit for Processing and Submit for Approval flows 100% untouched.
+- **Merged `dev` (`v.1.4.0-alpha` / `v1.4.0-alpha.1`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`).
+  - **Save as Draft Button in Review Tab**: Added a distinct teal **`Save`** button spaced generously beside **`Submit for Processing`** (Existing HCP) and **`Submit for Approval`** (New HCP) so users cannot accidentally press the wrong button; saves strictly in `Draft` status (`docstatus: 0`, `application_status: Not Applied`) without modifying `HCP` or `HCP Account`.
+  - **Direct Draft Editing from HCP Profile Submission Dashboard**: Added **`Edit Draft`** directly on Draft cards/rows and inside the Draft Detail Sheet (`Edit Draft (Step 1 – Review)`), unlocking Step 1 through Review with all fields, 5 ERPNext promotional consent checkboxes (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`), dynamic `HCP Practice` options, and saved signature/photo accurately hydrated. Saving updates the same Draft in-place, keeps status strictly **`Draft`**, and updates the timestamp accurately.
+  - **Enhanced Smooth Signature Pad (`SmoothSignaturePad`)**: Fixed cut-off / jagged signatures by adding eager gesture recognition + scroll lock during signing, quadratic Bézier curve smoothing, edge clamping, micro-jitter filtering, Undo Last Stroke + Clear, and matching high-DPI smooth PNG export.
+  - **Dynamic `HCP Practice` & 5 ERPNext Promotional Consent Fields**: Live ERPNext `HCP Practice` options (`HcpPracticeResolver`) and 1:1 `opt_*` promotional checkbox persistence active on Dental Staging.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.7` on `staging-dental` (`binariesDeferred: true`, no `.apk`/`.aab` generated per policy).
+
+---
+
 ## [v.1.2.0-beta.6] - 2026-12-09
 ### Dental Staging Beta Release (`versionName: 1.2.0`, `versionCode: 21`, `staging-dental`) — Merged All 3 Modular Dental Filtering Features from `dev` (`v.1.3.0-alpha`)
 - **What's New (Summary)**: Upgraded the **HCP Nexus Dental App** with all three clean, modular filtering updates—Dental Clinic institutions, Dental Medicine specializations, and dynamic Dental Medicine HCP Masterlist filtering—while keeping all streamlined Step 1 consent, Step 2 PRC Number, and HCP Account updates from `v.1.2.0-beta.3` 100% intact.

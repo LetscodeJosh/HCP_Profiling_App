@@ -4,6 +4,7 @@ import '../models/hcp_account.dart';
 import '../models/hcp.dart';
 import '../models/lookup_models.dart';
 import '../services/api_service.dart';
+import '../services/hcp_practice_resolver.dart';
 import 'components/app_drawer.dart';
 import 'components/paginated_footer_bar.dart';
 import 'components/user_initials_avatar.dart';
@@ -42,6 +43,8 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
   Map<String, String> _typeLabelById = const {};
   Map<String, Hcp> _doctorsById = {};
   List<HcpType> _hcpTypes = [];
+  List<String> _hcpPracticeOptions =
+      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   List<Institution> _institutions = [];
   bool _isLoading = true;
 
@@ -137,11 +140,13 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         apiService.fetchInstitutions().catchError((_) => <Institution>[]),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
+        apiService.fetchHcpPracticeOptions().catchError((_) => apiService.cachedHcpPracticeOptions),
       ]);
       final items = results[0] as List<HcpAccount>;
       final doctorsList = results[1] as List<Hcp>;
       final types = results[2] as List<HcpType>;
       final insts = results[3] as List<Institution>;
+      final practiceOpts = results[6] as List<String>;
 
       final docMap = <String, Hcp>{};
       for (final d in doctorsList) {
@@ -155,6 +160,9 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         _allAccounts = items;
         _doctorsById = docMap;
         _hcpTypes = types;
+        _hcpPracticeOptions = practiceOpts.isNotEmpty
+            ? practiceOpts
+            : apiService.cachedHcpPracticeOptions;
         _institutions = insts;
         _rebuildAccountSearchIndex();
         _applyFilters();
@@ -2051,7 +2059,15 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
-                      value: _selectedPracticeFilter,
+                      value: _selectedPracticeFilter == null
+                          ? null
+                          : HcpPracticeResolver.matchDropdownValue(
+                              HcpPracticeResolver.ensureOptionPresent(
+                                _hcpPracticeOptions,
+                                _selectedPracticeFilter,
+                              ),
+                              _selectedPracticeFilter,
+                            ),
                       dropdownColor: const Color(0xFF1E293B),
                       hint: const Text('Practice', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
                       icon: const Icon(Icons.arrow_drop_down, color: Colors.white70, size: 18),
@@ -2062,11 +2078,12 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                           _applyFilters();
                         });
                       },
-                      items: const [
-                        DropdownMenuItem<String>(value: null, child: Text('All Practices')),
-                        DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
-                        DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
-                        DropdownMenuItem(value: 'Both', child: Text('Both')),
+                      items: [
+                        const DropdownMenuItem<String>(value: null, child: Text('All Practices')),
+                        ...HcpPracticeResolver.ensureOptionPresent(
+                          _hcpPracticeOptions,
+                          _selectedPracticeFilter,
+                        ).map((p) => DropdownMenuItem<String>(value: p, child: Text(p))),
                       ],
                     ),
                   ),

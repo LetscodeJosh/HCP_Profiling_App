@@ -8,6 +8,7 @@ import '../models/lookup_models.dart';
 import '../models/hcp.dart';
 import '../models/hcp_account.dart';
 import '../services/api_service.dart';
+import '../services/hcp_practice_resolver.dart';
 import 'components/app_drawer.dart';
 import 'components/user_initials_avatar.dart';
 import 'hcp_wizard_screen.dart';
@@ -36,6 +37,8 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   final TextEditingController _doctorNameFilterCtrl = TextEditingController();
   final TextEditingController _typeFilterCtrl = TextEditingController();
   String _practiceFilter = 'All';
+  List<String> _hcpPracticeOptions =
+      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   String _statusFilter = 'All';
   String _programFilter = 'All';
   bool _onlyMySubmissions = false;
@@ -92,11 +95,18 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         apiService.fetchSubmissions(),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
+        apiService
+            .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
+            .catchError((_) => apiService.cachedHcpPracticeOptions),
       ]);
       final items = results[0] as List<HcpProfileSubmission>;
+      final practiceOpts = results[3] as List<String>;
       if (!mounted) return;
       setState(() {
         _submissions = items;
+        _hcpPracticeOptions = practiceOpts.isNotEmpty
+            ? practiceOpts
+            : apiService.cachedHcpPracticeOptions;
         _isLoading = false;
         // Prune any selected items that no longer exist or are not pending approval
         _selectedSubmissionNames.removeWhere((id) =>
@@ -571,10 +581,59 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     ).then((_) => _loadSubmissions());
   }
 
+  bool _isDraftSubmission(HcpProfileSubmission item) {
+    if (item.isOfflinePendingSync) return false;
+    final rawWf = (item.workflowState ?? item.status ?? '').toLowerCase().trim();
+    return rawWf == 'draft' && item.docstatus == 0;
+  }
+
+  Future<void> _openDraftEditor(
+    HcpProfileSubmission draftSub, {
+    BuildContext? sheetContext,
+    bool alreadyLoadedFull = false,
+  }) async {
+    if (sheetContext != null && Navigator.of(sheetContext).canPop()) {
+      Navigator.of(sheetContext).pop();
+    }
+
+    HcpProfileSubmission targetSub = draftSub;
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    if (!alreadyLoadedFull &&
+        !draftSub.isOfflinePendingSync &&
+        draftSub.name != null &&
+        draftSub.name!.isNotEmpty &&
+        apiService.isAuthenticated &&
+        !apiService.isOffline) {
+      try {
+        targetSub = await apiService
+            .fetchSubmissionDetail(draftSub.name!)
+            .timeout(const Duration(seconds: 12), onTimeout: () => draftSub);
+      } catch (_) {
+        targetSub = draftSub;
+      }
+    }
+
+    if (!mounted) return;
+    final result = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => HcpWizardScreen(
+          existingSubmission: targetSub,
+          isDraftEdit: true,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (result == true) {
+      await _loadSubmissions();
+    }
+  }
+
   void _showSubmissionDetail(HcpProfileSubmission submission) {
     int activeDetailTab = 0;
     HcpProfileSubmission currentSub = submission;
     bool isFetchingFull = submission.name != null && !submission.isOfflinePendingSync;
+    bool hasLoadedFullDetail = submission.isOfflinePendingSync;
 
     showModalBottomSheet(
       context: context,
@@ -587,11 +646,14 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           if (isFetchingFull && submission.name != null) {
             final apiService = Provider.of<ApiService>(context, listen: false);
             apiService.fetchSubmissionDetail(submission.name!).then((full) {
+              if (!ctx.mounted) return;
               setModalState(() {
                 currentSub = full;
                 isFetchingFull = false;
+                hasLoadedFullDetail = true;
               });
             }).catchError((_) {
+              if (!ctx.mounted) return;
               setModalState(() {
                 isFetchingFull = false;
               });
@@ -614,6 +676,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     final apiService = Provider.of<ApiService>(context, listen: false);
                     final bool isOfflineQueued = currentSub.isOfflinePendingSync;
                     final rawWf = (currentSub.workflowState ?? currentSub.status ?? '').toLowerCase().trim();
+                    final bool isDraft = !isOfflineQueued && rawWf == 'draft' && currentSub.docstatus == 0;
                     final bool isProcessed = !isOfflineQueued && (rawWf == 'processed' || rawWf.contains('proc'));
                     final bool isApproved = !isOfflineQueued && ((rawWf == 'approved' || currentSub.docstatus == 1) && !rawWf.contains('pend'));
                     final bool isPending = !isOfflineQueued && ((rawWf.contains('pend') || rawWf.isEmpty) && currentSub.docstatus == 0 && rawWf != 'draft' && !isProcessed);
@@ -621,27 +684,33 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
 
                     final Color bannerBg = isOfflineQueued
                         ? const Color(0xFF4F46E5)
-                        : (canApproveOrReject
-                            ? const Color(0xFF1E3A8A)
-                            : (isProcessed
-                                ? const Color(0xFF1D4ED8)
-                                : (isApproved ? const Color(0xFF047857) : const Color(0xFF0284C7))));
+                        : (isDraft
+                            ? const Color(0xFF0F766E)
+                            : (canApproveOrReject
+                                ? const Color(0xFF1E3A8A)
+                                : (isProcessed
+                                    ? const Color(0xFF1D4ED8)
+                                    : (isApproved ? const Color(0xFF047857) : const Color(0xFF0284C7)))));
                     final IconData bannerIcon = isOfflineQueued
                         ? Icons.cloud_upload_rounded
-                        : (canApproveOrReject
-                            ? Icons.verified_user_rounded
-                            : (isProcessed
-                                ? Icons.task_alt_rounded
-                                : (isApproved ? Icons.check_circle_rounded : Icons.info_outline_rounded)));
+                        : (isDraft
+                            ? Icons.edit_document
+                            : (canApproveOrReject
+                                ? Icons.verified_user_rounded
+                                : (isProcessed
+                                    ? Icons.task_alt_rounded
+                                    : (isApproved ? Icons.check_circle_rounded : Icons.info_outline_rounded))));
                     final String bannerText = isOfflineQueued
                         ? 'Saved Offline — Safely queued on this device and will sync automatically when internet returns.'
-                        : (canApproveOrReject
-                            ? 'Managerial Review — Action buttons (Approve / Reject) are available below.'
-                            : (isProcessed
-                                ? 'Submission Finalized & Processed — Auto-merged into HCP Masterlist & HCP Account.'
-                                : (isApproved
-                                    ? 'Submission Approved — Doctor profile active in universal HCP & program account.'
-                                    : 'This form is locked in accordance with ERPNext Workflow.')));
+                        : (isDraft
+                            ? 'Draft Submission — Tap "Edit Draft" below to edit Step 1 through Review anytime.'
+                            : (canApproveOrReject
+                                ? 'Managerial Review — Action buttons (Approve / Reject) are available below.'
+                                : (isProcessed
+                                    ? 'Submission Finalized & Processed — Auto-merged into HCP Masterlist & HCP Account.'
+                                    : (isApproved
+                                        ? 'Submission Approved — Doctor profile active in universal HCP & program account.'
+                                        : 'This form is locked in accordance with ERPNext Workflow.'))));
 
                     return Container(
                       width: double.infinity,
@@ -760,11 +829,14 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                       );
                     }
                     final rawWf = (currentSub.workflowState ?? currentSub.status ?? '').toLowerCase().trim();
-                    final bool isDraft = rawWf == 'draft';
+                    final bool isDraft = rawWf == 'draft' && currentSub.docstatus == 0;
                     final bool isProcessed = rawWf == 'processed' || rawWf.contains('proc');
                     final bool isPending = (rawWf.contains('pend') || rawWf.isEmpty) && currentSub.docstatus == 0 && !isDraft && !isProcessed;
                     final bool isApproved = (rawWf == 'approved' || currentSub.docstatus == 1) && !isPending;
                     final bool isRejected = rawWf == 'rejected' || rawWf.contains('reject') || currentSub.docstatus == 2;
+
+                    // 0. Direct Draft Editing (Step 1 to Review — stays Draft when saved)
+                    final bool canEditDraft = isDraft && !currentSub.isOfflinePendingSync;
 
                     // 1. Draft -> Submit for Processing -> Processed (Sales User, System Manager, SFE)
                     final bool canSubmitForProcessing = (apiService.isMedRep || apiService.isAdmin || apiService.isSfe) && isDraft;
@@ -776,7 +848,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     // 3. Pending Approval -> Approve / Reject (Sales Manager, System Manager, SFE)
                     final bool canApproveOrReject = (apiService.isManager || apiService.isAdmin || apiService.isSfe) && isPending;
 
-                    if (!canSubmitForProcessing && !canSubmitForApproval && !canApproveOrReject) {
+                    if (!canEditDraft && !canSubmitForProcessing && !canSubmitForApproval && !canApproveOrReject) {
                       return Container(
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                         decoration: const BoxDecoration(
@@ -839,7 +911,34 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (canEditDraft) ...[
+                            SizedBox(
+                              width: double.infinity,
+                              child: ElevatedButton.icon(
+                                key: const Key('submission_detail_edit_draft_button'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: const Color(0xFF0F766E),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(vertical: 13),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                icon: const Icon(Icons.edit_document, size: 18),
+                                label: const Text(
+                                  'Edit Draft (Step 1 – Review)',
+                                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                                ),
+                                onPressed: () => _openDraftEditor(
+                                  currentSub,
+                                  sheetContext: ctx,
+                                  alreadyLoadedFull: hasLoadedFullDetail,
+                                ),
+                              ),
+                            ),
+                            if (canSubmitForProcessing || canSubmitForApproval || canApproveOrReject)
+                              const SizedBox(height: 10),
+                          ],
                           // Primary allowed actions row
+                          if (canSubmitForProcessing || canSubmitForApproval || canApproveOrReject)
                           Row(
                             children: [
                               // 1. Action: Submit for Processing (Draft -> Processed)
@@ -1253,8 +1352,29 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     switch (tabIdx) {
       case 0: // Step 1 View
         final apiService = Provider.of<ApiService>(context, listen: false);
-        final savedDentalConsent =
+        final parsedChangesDentalConsent =
             DentalConsentData.tryParseFromChangesJson(submission.changesJson);
+        final DentalConsentData? savedDentalConsent = submission.hasAnyPromotionalOptField
+            ? DentalConsentData(
+                formTitle: parsedChangesDentalConsent?.formTitle ??
+                    DentalPrivacyConsentContent.programSubtitle,
+                consentGiven: parsedChangesDentalConsent?.consentGiven ??
+                    submission.consentPrivacyUnderstood,
+                promotionalChannels: DentalConsentData.channelsFromOptFlags(
+                  optInPerson: submission.optInPerson,
+                  optEmail: submission.optEmail,
+                  optTelephone: submission.optTelephone,
+                  optSms: submission.optSms,
+                  optNoThanks: submission.optNoThanks,
+                ),
+                optOutPromotional: submission.optNoThanks,
+                hcpName: parsedChangesDentalConsent?.hcpName ?? '',
+                prcNumber: parsedChangesDentalConsent?.prcNumber ?? (submission.prcNumber ?? ''),
+                specialty: parsedChangesDentalConsent?.specialty ?? '',
+                clinicPractice: parsedChangesDentalConsent?.clinicPractice ?? '',
+                consentDate: parsedChangesDentalConsent?.consentDate ?? '',
+              )
+            : parsedChangesDentalConsent;
         final bool showDentalConsentView =
             AppConfig.isDentalApp || savedDentalConsent != null;
         final consentCompany = LocationResolver.resolveConsentCompanyDetails(
@@ -2907,14 +3027,24 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     ),
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<String>(
-                        value: _practiceFilter,
+                        value: _practiceFilter == 'All'
+                            ? 'All'
+                            : (HcpPracticeResolver.matchDropdownValue(
+                                  HcpPracticeResolver.ensureOptionPresent(
+                                    _hcpPracticeOptions,
+                                    _practiceFilter,
+                                  ),
+                                  _practiceFilter,
+                                ) ??
+                                'All'),
                         dropdownColor: const Color(0xFF0F172A),
                         style: const TextStyle(color: Colors.white, fontSize: 12),
-                        items: const [
-                          DropdownMenuItem(value: 'All', child: Text('Practice: All')),
-                          DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
-                          DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
-                          DropdownMenuItem(value: 'Both', child: Text('Both')),
+                        items: [
+                          const DropdownMenuItem(value: 'All', child: Text('Practice: All')),
+                          ...HcpPracticeResolver.ensureOptionPresent(
+                            _hcpPracticeOptions,
+                            _practiceFilter == 'All' ? null : _practiceFilter,
+                          ).map((p) => DropdownMenuItem<String>(value: p, child: Text(p))),
                         ],
                         onChanged: (val) {
                           if (val != null) setState(() => _practiceFilter = val);
@@ -3225,7 +3355,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                               ),
                               Container(width: 1, color: Colors.white24, margin: const EdgeInsets.symmetric(horizontal: 6)),
                               SizedBox(
-                                width: 55,
+                                width: 68,
                                 child: Builder(
                                   builder: (_) {
                                     final total = _getProgramTotalCount(apiService);
@@ -3398,11 +3528,45 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                     children: [
                                                       const Icon(Icons.calendar_today_rounded, size: 12, color: Color(0xFF64748B)),
                                                       const SizedBox(width: 4),
-                                                      Text(
-                                                        _formatSubmissionDate12Hr(item.submissionDate),
-                                                        style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                                                      Expanded(
+                                                        child: Text(
+                                                          _formatSubmissionDate12Hr(item.submissionDate),
+                                                          style: const TextStyle(color: Color(0xFF64748B), fontSize: 11.5),
+                                                          overflow: TextOverflow.ellipsis,
+                                                        ),
                                                       ),
-                                                      const Spacer(),
+                                                      if (_isDraftSubmission(item)) ...[
+                                                        const SizedBox(width: 6),
+                                                        InkWell(
+                                                          key: Key('submission_card_edit_draft_${item.name ?? idx}'),
+                                                          borderRadius: BorderRadius.circular(6),
+                                                          onTap: () => _openDraftEditor(item),
+                                                          child: Container(
+                                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                            decoration: BoxDecoration(
+                                                              color: const Color(0xFFF0FDFA),
+                                                              borderRadius: BorderRadius.circular(6),
+                                                              border: Border.all(color: const Color(0xFF0F766E)),
+                                                            ),
+                                                            child: const Row(
+                                                              mainAxisSize: MainAxisSize.min,
+                                                              children: [
+                                                                Icon(Icons.edit_outlined, size: 12, color: Color(0xFF0F766E)),
+                                                                SizedBox(width: 4),
+                                                                Text(
+                                                                  'Edit Draft',
+                                                                  style: TextStyle(
+                                                                    color: Color(0xFF0F766E),
+                                                                    fontSize: 11,
+                                                                    fontWeight: FontWeight.bold,
+                                                                  ),
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                        ),
+                                                        const SizedBox(width: 6),
+                                                      ],
                                                       Text(
                                                         item.name ?? '',
                                                         style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 11, fontFamily: 'monospace'),
@@ -3530,7 +3694,48 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                   ),
                                                 ),
                                                 const SizedBox(width: 6),
-                                                const SizedBox(width: 55),
+                                                SizedBox(
+                                                  width: 68,
+                                                  child: _isDraftSubmission(item)
+                                                      ? Align(
+                                                          alignment: Alignment.centerRight,
+                                                          child: Tooltip(
+                                                            message: 'Edit Draft (Step 1 – Review)',
+                                                            child: InkWell(
+                                                              key: Key('submission_row_edit_draft_${item.name ?? idx}'),
+                                                              borderRadius: BorderRadius.circular(6),
+                                                              onTap: () => _openDraftEditor(item),
+                                                              child: Container(
+                                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                                                decoration: BoxDecoration(
+                                                                  color: const Color(0xFFF0FDFA),
+                                                                  borderRadius: BorderRadius.circular(6),
+                                                                  border: Border.all(color: const Color(0xFF0F766E)),
+                                                                ),
+                                                                child: const FittedBox(
+                                                                  fit: BoxFit.scaleDown,
+                                                                  child: Row(
+                                                                    mainAxisSize: MainAxisSize.min,
+                                                                    children: [
+                                                                      Icon(Icons.edit_outlined, size: 11, color: Color(0xFF0F766E)),
+                                                                      SizedBox(width: 2),
+                                                                      Text(
+                                                                        'Edit',
+                                                                        style: TextStyle(
+                                                                          color: Color(0xFF0F766E),
+                                                                          fontSize: 10,
+                                                                          fontWeight: FontWeight.bold,
+                                                                        ),
+                                                                      ),
+                                                                    ],
+                                                                  ),
+                                                                ),
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        )
+                                                      : const SizedBox.shrink(),
+                                                ),
                                               ],
                                             ),
                                           ),

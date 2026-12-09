@@ -10,6 +10,7 @@ import '../models/submission.dart';
 import '../services/api_service.dart';
 import '../services/app_logger.dart';
 import '../services/hcp_dental_filter.dart';
+import '../services/hcp_practice_resolver.dart';
 import 'components/app_drawer.dart';
 import 'components/paginated_footer_bar.dart';
 import 'components/user_initials_avatar.dart';
@@ -48,6 +49,8 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
   List<Institution> _institutions = [];
   List<Specialization> _specializations = [];
   List<HcpType> _hcpTypes = [];
+  List<String> _hcpPracticeOptions =
+      List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   List<HcpAccount> _hcpAccounts = [];
   List<HcpProfileSubmission> _submissions = [];
   String _programFilter = 'All';
@@ -134,6 +137,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
         apiService.fetchHcpTypes().catchError((_) => <HcpType>[]),
         apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
         apiService.fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]),
+        apiService.fetchHcpPracticeOptions(doctype: 'HCP').catchError((_) => apiService.cachedHcpPracticeOptions),
       ]);
       final doctors = results[0] as List<Hcp>;
       final institutions = results[1] as List<Institution>;
@@ -141,6 +145,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
       final types = results[4] as List<HcpType>;
       final accounts = results[5] as List<HcpAccount>;
       final subs = results[6] as List<HcpProfileSubmission>;
+      final practiceOpts = results[7] as List<String>;
 
       if (mounted) {
         final Map<String, Specialization> uniqueSpecs = {};
@@ -162,6 +167,9 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
           // main specialties so resolution, registration, and specialty filters never drop them.
           _specializations = sortedSpecs;
           _hcpTypes = types;
+          _hcpPracticeOptions = practiceOpts.isNotEmpty
+              ? practiceOpts
+              : apiService.cachedHcpPracticeOptions;
           _hcpAccounts = accounts;
           _submissions = subs;
           _rebuildDoctorIndex();
@@ -1176,15 +1184,28 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                     onChanged: (val) => selectedType = val,
                   ),
                   const SizedBox(height: 12),
-                  DropdownButtonFormField<String>(
-                    value: selectedPractice,
-                    decoration: const InputDecoration(labelText: 'Practice *'),
-                    items: const [
-                      DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
-                      DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
-                      DropdownMenuItem(value: 'Both', child: Text('Both')),
-                    ],
-                    onChanged: (val) => selectedPractice = val!,
+                  Builder(
+                    builder: (_) {
+                      final dialogPracticeItems = HcpPracticeResolver.ensureOptionPresent(
+                        _hcpPracticeOptions,
+                        selectedPractice,
+                      );
+                      final safeSelected = HcpPracticeResolver.matchDropdownValue(
+                            dialogPracticeItems,
+                            selectedPractice,
+                          ) ??
+                          dialogPracticeItems.first;
+                      return DropdownButtonFormField<String>(
+                        value: safeSelected,
+                        decoration: const InputDecoration(labelText: 'Practice *'),
+                        items: dialogPracticeItems
+                            .map((p) => DropdownMenuItem<String>(value: p, child: Text(p)))
+                            .toList(),
+                        onChanged: (val) {
+                          if (val != null) selectedPractice = val;
+                        },
+                      );
+                    },
                   ),
                   const SizedBox(height: 12),
                   DropdownButtonFormField<String>(
@@ -1748,36 +1769,50 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                   ),
                 ),
 
-                // Practice Filter Dropdown
-                Container(
-                  height: 36,
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF1E293B),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFF334155)),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _selectedPracticeFilter,
-                      dropdownColor: const Color(0xFF1E293B),
-                      hint: const Text('Practice', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
-                      icon: const Icon(Icons.arrow_drop_down, color: Colors.white70, size: 18),
-                      style: const TextStyle(color: Colors.white, fontSize: 12),
-                      onChanged: (val) {
-                        setState(() {
-                          _selectedPracticeFilter = val;
-                          _applyFilters();
-                        });
-                      },
-                      items: const [
-                        DropdownMenuItem<String>(value: null, child: Text('All Practices')),
-                        DropdownMenuItem(value: 'Prescribing', child: Text('Prescribing')),
-                        DropdownMenuItem(value: 'Dispensing', child: Text('Dispensing')),
-                        DropdownMenuItem(value: 'Both', child: Text('Both')),
-                      ],
-                    ),
-                  ),
+                // Practice Filter Dropdown (dynamic from ERPNext metadata)
+                Builder(
+                  builder: (_) {
+                    final filterPracticeItems = HcpPracticeResolver.ensureOptionPresent(
+                      _hcpPracticeOptions,
+                      _selectedPracticeFilter,
+                    );
+                    final safePracticeFilter = _selectedPracticeFilter == null
+                        ? null
+                        : HcpPracticeResolver.matchDropdownValue(
+                            filterPracticeItems,
+                            _selectedPracticeFilter,
+                          );
+                    return Container(
+                      height: 36,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF1E293B),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFF334155)),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: safePracticeFilter,
+                          dropdownColor: const Color(0xFF1E293B),
+                          hint: const Text('Practice', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 12)),
+                          icon: const Icon(Icons.arrow_drop_down, color: Colors.white70, size: 18),
+                          style: const TextStyle(color: Colors.white, fontSize: 12),
+                          onChanged: (val) {
+                            setState(() {
+                              _selectedPracticeFilter = val;
+                              _applyFilters();
+                            });
+                          },
+                          items: [
+                            const DropdownMenuItem<String>(value: null, child: Text('All Practices')),
+                            ...filterPracticeItems.map(
+                              (p) => DropdownMenuItem<String>(value: p, child: Text(p)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
