@@ -5,6 +5,19 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.4-alpha] - 2026-12-10
+### Shared `dev` Bug Fix Release (`versionName: 1.6.4`, `versionCode: 45`) — Display Actual HCP Submission Workplace in HCP Account Dashboard & Remove `Manila Doctors Hospital` Fallback
+- **What's New (Summary)**: Fixed the HCP Account dashboard Institution column so it always displays each doctor's real clinic/hospital from their HCP Account or HCP Profile Submission instead of falling back to `Manila Doctors Hospital`.
+- **Merged `fix/hcp_account` (`3ae91c1`)**:
+  - Removed all 4 hardcoded `'Manila Doctors Hospital'` / `'Ermita, Metro Manila'` fallbacks in `DoctorAccountScreen` (`_getMatchedDoctor`, `_getEffectiveWorkplaces`, `_getEffectiveInstitutionDisplay`, and `_showAccountDetail`) and removed the `'INST-00001'` silent fallback injection in `ApiService.syncHcpAccount()`.
+  - Added batched server hydration (`_hydrateHcpAccountWorkplacesFromServer`) inside `fetchHcpAccounts()` to load `HCP Account Workplace` (`workplace_info`) child rows omitted by Frappe's `fields=["*"]` list endpoint, fall back to the doctor's actual `HCP Profile Submission Workplaces` (`table_workplaces`) when `workplace_id` is empty, and additively resolve non-Dental `INST-*` names via `LocationResolver.registerInstitutionNamesAdditive()`.
+  - Fixed `Hcp.fromJson` and `HcpAccount.fromJson` to read ERPNext's actual `institution_name` custom field cleanly and added `ApiService.resolveWorkplacesFromSubmissions()` prioritizing exact HCP ID, matching program, `Processed`/`Approved` status, and preferred workplace rows.
+  - Hardened `syncHcpAccount()` callers (`submitProfileSubmission`, `processExistingSubmission`, `approveSubmission`) to pass `_cachedInstitutions` and keep workplaces with `workplaceName` intact, plus added regression unit & widget tests in `test/hcp_account_workplace_test.dart`.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.4-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.3-alpha] - 2026-12-10
 ### Shared `dev` Bug Fix Release (`versionName: 1.6.3`, `versionCode: 42`) — Align Propose New Institution Step 3 Location Details 1:1 with ERPNext PSGC Tree
 - **What's New (Summary)**: Fixed Propose New Institution Step 3 location pickers so Region IV-A (CALABARZON), NCR, Negros Island Region (NIR), and NO REGION display exact ERPNext PSGC provinces, cities/municipalities, and barangays.
