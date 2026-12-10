@@ -5,6 +5,19 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.8-alpha] - 2026-12-10
+### Shared `dev` Feature Update (`versionName: 1.6.8`, `versionCode: 57`) — Strict Dental Institution Filter (`Clinic` + `Dental Clinic`) & Exact Count Accuracy
+- **What's New (Summary)**: Updated Dental Institution filtering to match strictly `Institution Type == Clinic` AND `Service Capability == Dental Clinic` with guaranteed accurate institution counts across ERPNext pagination, caches, and the Institution Directory UI.
+- **Merged `feature/dental-institution-filter` (`116361b`)**:
+  - Updated `InstitutionFilter` (`lib/services/institution_filter.dart`) to strictly require BOTH `institution_type == "Clinic"` AND `service_capability == "Dental Clinic"` (case-insensitive, trimmed) in Dental mode (`AppVariant.dental`), with `deduplicateById`, `filterByCapability`, `filterByTypeAndCapability`, and canonical server filter constants (`dentalServerFilters`, `dentalReportViewFilters`, `dentalLinkFilters`), while leaving General HCP (`AppVariant.general`) 100% untouched.
+  - Upgraded `ApiService.fetchInstitutions()` (`lib/services/api_service.dart`) to send dual server filters (`Clinic` + `Dental Clinic`), query `frappe.client.get_count` to prevent truncation under non-standard server page caps, discard incomplete mid-pagination tiers rather than returning partial counts, include `service_capability` & `ownership` in every fallback tier (including `frappe.desk.reportview.get` and `search_link`), protect live ERPNext classification fields from stale `PIMS_META` comment overwrites, bump Dental cache to `dental_clinic_institutions_cache_v2.json`, and track `institutionsRevision`.
+  - Updated `InstitutionDirectoryScreen` (`lib/screens/institution_directory_screen.dart`) to filter and display BOTH `Type: Clinic` and `Capability: Dental Clinic` (locked in Dental mode, interactive in General mode), key the exact header count badge (`institution_directory_count_badge`), re-index immediately on `institutionsRevision`, and display `Institution Type` & `Service Capability` in the details sheet.
+  - Expanded `test/institution_filter_test.dart` to 9 unit & widget tests verifying strict filtering, multi-page count accuracy, mid-pagination truncation recovery, `reportview.get` fallback, stale comment protection, and exact UI counts.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.8-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.7-alpha] - 2026-12-10
 ### Shared `dev` Bug Fix Release (`versionName: 1.6.7`, `versionCode: 54`) — Guarantee All Existing HCP Submissions Transition to `Processed` (Never Stuck in `Draft`)
 - **What's New (Summary)**: Fixed Existing HCP profile submissions occasionally remaining stuck in `Draft` status in ERPNext so every submitted Existing HCP update reliably transitions to `Processed`.

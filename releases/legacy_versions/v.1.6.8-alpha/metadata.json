@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.8-alpha",
+  "versionName": "1.6.8",
+  "buildNumber": 57,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.8-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Updated Dental Institution filtering to strictly match Institution Type == Clinic AND Service Capability == Dental Clinic",
+    "Guaranteed exact accurate institution counts using ERPNext get_count pagination guidance, complete fallback field lists (including service_capability), mid-pagination truncation recovery, and case-insensitive ID deduplication",
+    "Protected live ERPNext Institution Type and Service Capability fields from being overwritten by stale historical Comment metadata",
+    "Added Service Capability filter pill and live-indexed count badges in Institution Directory while keeping General HCP 100% untouched"
+  ]
+}
