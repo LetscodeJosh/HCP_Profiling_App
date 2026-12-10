@@ -442,12 +442,15 @@ void main() {
     // 1. Initialize PSGC hierarchy engine
     await LocationResolver.initializePsgc();
 
-    // 2. Regions list validation (Must contain 18 official Philippine regions)
+    // 2. Regions list validation (Must contain all 19 official ERPNext PSGC regions including NO REGION)
     final regions = LocationResolver.getRegions();
-    expect(regions.length, equals(18));
+    expect(regions.length, equals(19));
     expect(regions.contains('NCR'), isTrue);
     expect(regions.contains('Region I (Ilocos Region)'), isTrue);
     expect(regions.contains('Region III (Central Luzon)'), isTrue);
+    expect(regions.contains('Region IV-A (CALABARZON)'), isTrue);
+    expect(regions.contains('Negros Island Region (NIR)'), isTrue);
+    expect(regions.contains('NO REGION'), isTrue);
 
     // 3. Region -> Province Cascading
     // Region I must contain Ilocos Norte, and NEVER Metro Manila or Nueva Ecija

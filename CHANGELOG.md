@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.18] - 2026-12-10 (staging-dental, Build 43)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 43`, `staging-dental`) — Align Propose New Institution Step 3 Location Details 1:1 with ERPNext PSGC Tree
+- **What's New (Summary)**: Fixed Propose New Institution Step 3 location pickers on Dental Staging so Region IV-A (CALABARZON), NCR, Negros Island Region (NIR), and NO REGION display exact ERPNext PSGC provinces, cities/municipalities, and barangays.
+- **Promoted `dev` (`v.1.6.3-alpha` / `v1.6.3-alpha.1` / `fix/location_details`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, and `Employee.branch` Account/Program mapping 100% intact.
+  - Synced bundled PSGC locations (`assets/data/psgc_locations.json`) 1:1 with the ERPNext `PSGC Location` tree (`19` Regions, `100` Provinces, `1,656` Cities/Municipalities, plus `NO BARANGAY`).
+  - Fixed `Region IV-A (CALABARZON)` (`0400000000`) cascading, removed standalone `'Metro Manila'` from `NCR` (`1300000000`) leaving strictly the 17 official ERPNext `Metro Manila-*` districts, fixed `Negros Island Region (NIR)` (`1800000000`) provinces & cities with type-separated PSGC maps, and added the cascading **Barangay** picker with automatic `NO REGION` -> `NO PROVINCE` -> `NO CITY` -> `NO BARANGAY` cascading wired into `barangay_name`.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.18` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.16] - 2026-12-10 (staging-dental, Build 40)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 40`, `staging-dental`) — Map Account/Program Directly from ERPNext `Employee.branch` (`iNova-Dental`) & Remove `COREnergy` Fallback
 - **What's New (Summary)**: Fixed first-time login after app updates on Dental Staging so the app automatically shows the user's real ERPNext `Employee.branch` (e.g., `iNova-Dental`) instead of defaulting to `COREnergy`.

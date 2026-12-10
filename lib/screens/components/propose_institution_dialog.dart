@@ -90,6 +90,8 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
   String? _selectedRegion;
   String? _selectedProvince;
   String? _selectedCity;
+  String? _selectedBarangay;
+  bool _isLoadingBarangays = false;
 
   // Smart suggestions & auto-fill detection (Non-blocking)
   List<InstitutionSearchResult> _detectedMatches = [];
@@ -104,6 +106,34 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
   void initState() {
     super.initState();
     _selectedCapability = InstitutionClassification.hospitalCapabilities.first;
+    _primePsgcHierarchy();
+  }
+
+  Future<void> _primePsgcHierarchy() async {
+    await LocationResolver.initializePsgc();
+    if (!mounted) return;
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.fetchPsgcLocations().catchError((_) => <PsgcLocation>[]);
+    } catch (_) {}
+  }
+
+  Future<void> _prefetchBarangaysForSelectedCity(String city, {String? province}) async {
+    if (city.trim().isEmpty) return;
+    if (city.trim().toLowerCase() == 'no city') {
+      if (mounted) {
+        setState(() => _selectedBarangay = 'NO BARANGAY');
+      }
+      return;
+    }
+    if (mounted) setState(() => _isLoadingBarangays = true);
+    try {
+      final api = Provider.of<ApiService>(context, listen: false);
+      await api.fetchPsgcBarangaysForCity(city, provinceFilter: province);
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingBarangays = false);
+    }
   }
 
   @override
@@ -221,6 +251,11 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       if (inst.regionName != null && inst.regionName!.isNotEmpty) _selectedRegion = inst.regionName;
       if (inst.provinceName != null && inst.provinceName!.isNotEmpty) _selectedProvince = inst.provinceName;
       if (inst.cityMunicipality != null && inst.cityMunicipality!.isNotEmpty) _selectedCity = inst.cityMunicipality;
+      if (inst.barangayName != null && inst.barangayName!.isNotEmpty) {
+        _selectedBarangay = LocationResolver.resolveBarangayName(inst.barangayName);
+      } else {
+        _selectedBarangay = null;
+      }
       if (inst.streetAddress != null && inst.streetAddress!.isNotEmpty) _addressCtrl.text = inst.streetAddress!;
       if (inst.ownership != null && inst.ownership!.isNotEmpty) _selectedOwnership = inst.ownership;
       if (inst.institutionType != null && inst.institutionType!.isNotEmpty) {
@@ -255,6 +290,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
     final wp = _workplaceCtrl.text.trim();
     final prov = _selectedProvince?.trim() ?? '';
     final city = _selectedCity?.trim() ?? '';
+    final brgy = _selectedBarangay?.trim() ?? '';
     final reg = _selectedRegion?.trim() ?? '';
     final street = _addressCtrl.text.trim();
 
@@ -311,6 +347,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
         region: reg.isNotEmpty ? reg : null,
         city: city,
         province: prov,
+        barangay: brgy.isNotEmpty ? brgy : null,
         ownership: _selectedOwnership,
         institutionType: _selectedType,
         serviceCapability: _selectedCapability,
@@ -473,9 +510,12 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                             children: const [
                               Icon(Icons.category_outlined, size: 15, color: Color(0xFF0066FF)),
                               SizedBox(width: 6),
-                              Text(
-                                'Step 1: Classification (Ownership & Type) *',
-                                style: TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold),
+                              Expanded(
+                                child: Text(
+                                  'Step 1: Classification (Ownership & Type) *',
+                                  style: TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
                             ],
                           ),
@@ -576,14 +616,23 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                       children: [
                         const Icon(Icons.local_hospital_outlined, size: 15, color: Color(0xFF0066FF)),
                         const SizedBox(width: 6),
-                        const Text(
-                          'Step 2: Workplace / Institution Name *',
-                          style: TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold),
+                        const Flexible(
+                          child: Text(
+                            'Step 2: Workplace / Institution Name *',
+                            style: TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold),
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
                         if (!_isClassificationFulfilled)
-                          const Padding(
-                            padding: EdgeInsets.only(left: 6),
-                            child: Text('(Select classification above first)', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+                          const Flexible(
+                            child: Padding(
+                              padding: EdgeInsets.only(left: 6),
+                              child: Text(
+                                '(Select classification above first)',
+                                style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
                           ),
                       ],
                     ),
@@ -626,6 +675,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                                         _selectedRegion = null;
                                         _selectedProvince = null;
                                         _selectedCity = null;
+                                        _selectedBarangay = null;
                                         _addressCtrl.clear();
                                         _selectedExistingInstitution = null;
                                       });
@@ -1002,18 +1052,27 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
 
                     // Region Selector
                     InkWell(
+                      key: const Key('propose_inst_region_picker'),
                       onTap: !_isLocationUnlocked
                           ? null
                           : () async {
                               final picked = await _showRegionPicker(context, _selectedRegion);
                               if (picked != null) {
+                                final isNoRegion = picked.trim().toLowerCase() == 'no region' ||
+                                    LocationResolver.resolveRegionId(picked) == '2000000000';
                                 setState(() {
                                   _selectedRegion = picked;
-                                  if (_selectedProvince != null) {
+                                  if (isNoRegion) {
+                                    // Match ERPNext PSGC tree 1:1: NO REGION -> NO PROVINCE -> NO CITY -> NO BARANGAY
+                                    _selectedProvince = 'NO PROVINCE';
+                                    _selectedCity = 'NO CITY';
+                                    _selectedBarangay = 'NO BARANGAY';
+                                  } else if (_selectedProvince != null) {
                                     final allowed = LocationResolver.getProvincesForRegion(picked);
                                     if (!allowed.contains(_selectedProvince)) {
                                       _selectedProvince = null;
                                       _selectedCity = null;
+                                      _selectedBarangay = null;
                                     }
                                   }
                                 });
@@ -1060,16 +1119,26 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
 
                     // Province Selector
                     InkWell(
+                      key: const Key('propose_inst_province_picker'),
                       onTap: !_isLocationUnlocked
                           ? null
                           : () async {
                               final picked = await _showProvincePicker(context, _selectedProvince, regionFilter: _selectedRegion);
                               if (picked != null) {
+                                final isNoProv = picked.trim().toLowerCase() == 'no province' ||
+                                    LocationResolver.resolveProvinceId(picked) == '2000700000';
                                 setState(() {
                                   _selectedProvince = picked;
-                                  _selectedCity = null;
-                                  final autoReg = LocationResolver.resolveRegionFromProvince(picked);
-                                  if (autoReg.isNotEmpty) _selectedRegion = autoReg;
+                                  if (isNoProv) {
+                                    _selectedRegion = 'NO REGION';
+                                    _selectedCity = 'NO CITY';
+                                    _selectedBarangay = 'NO BARANGAY';
+                                  } else {
+                                    _selectedCity = null;
+                                    _selectedBarangay = null;
+                                    final autoReg = LocationResolver.resolveRegionFromProvince(picked);
+                                    if (autoReg.isNotEmpty) _selectedRegion = autoReg;
+                                  }
                                 });
                               }
                             },
@@ -1114,22 +1183,35 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
 
                     // City Selector
                     InkWell(
+                      key: const Key('propose_inst_city_picker'),
                       onTap: !_isLocationUnlocked
                           ? null
                           : () async {
                               final picked = await _showCityPicker(context, _selectedCity, provinceFilter: _selectedProvince);
                               if (picked != null) {
+                                final isNoCity = picked.trim().toLowerCase() == 'no city' ||
+                                    LocationResolver.resolveCityId(picked, null, _selectedProvince) == '2090101000';
                                 setState(() {
                                   _selectedCity = picked;
-                                  if (_selectedProvince == null || _selectedProvince!.isEmpty) {
-                                    final autoProv = LocationResolver.resolveProvinceFromCity(picked);
-                                    if (autoProv != null) {
-                                      _selectedProvince = autoProv;
-                                      final autoReg = LocationResolver.resolveRegionFromProvince(autoProv);
-                                      if (autoReg.isNotEmpty) _selectedRegion = autoReg;
+                                  if (isNoCity) {
+                                    _selectedRegion = 'NO REGION';
+                                    _selectedProvince = 'NO PROVINCE';
+                                    _selectedBarangay = 'NO BARANGAY';
+                                  } else {
+                                    _selectedBarangay = null;
+                                    if (_selectedProvince == null || _selectedProvince!.isEmpty) {
+                                      final autoProv = LocationResolver.resolveProvinceFromCity(picked);
+                                      if (autoProv != null) {
+                                        _selectedProvince = autoProv;
+                                        final autoReg = LocationResolver.resolveRegionFromProvince(autoProv);
+                                        if (autoReg.isNotEmpty) _selectedRegion = autoReg;
+                                      }
                                     }
                                   }
                                 });
+                                if (!isNoCity) {
+                                  unawaited(_prefetchBarangaysForSelectedCity(picked, province: _selectedProvince));
+                                }
                               }
                             },
                       borderRadius: BorderRadius.circular(8),
@@ -1165,6 +1247,76 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                               Icons.arrow_drop_down,
                               color: !_isLocationUnlocked ? const Color(0xFF94A3B8) : const Color(0xFF64748B),
                             ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    // Barangay Selector (1:1 with ERPNext PSGC Location tree / Institution.barangay_name)
+                    InkWell(
+                      key: const Key('propose_inst_barangay_picker'),
+                      onTap: (!_isLocationUnlocked || _selectedCity == null || _selectedCity!.trim().isEmpty)
+                          ? null
+                          : () async {
+                              final picked = await _showBarangayPicker(
+                                context,
+                                _selectedBarangay,
+                                cityFilter: _selectedCity!,
+                                provinceFilter: _selectedProvince,
+                              );
+                              if (picked != null) {
+                                setState(() => _selectedBarangay = picked);
+                              }
+                            },
+                      borderRadius: BorderRadius.circular(8),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                        decoration: BoxDecoration(
+                          color: (!_isLocationUnlocked || _selectedCity == null || _selectedCity!.trim().isEmpty)
+                              ? const Color(0xFFF8FAFC)
+                              : Colors.white,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFCBD5E1)),
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              Icons.signpost_outlined,
+                              color: (!_isLocationUnlocked || _selectedCity == null || _selectedCity!.trim().isEmpty)
+                                  ? const Color(0xFF94A3B8)
+                                  : const Color(0xFF0B192C),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                (_selectedBarangay != null && _selectedBarangay!.isNotEmpty)
+                                    ? _selectedBarangay!
+                                    : (_isLoadingBarangays
+                                        ? 'Loading Barangays...'
+                                        : 'Select Barangay (Optional)'),
+                                style: TextStyle(
+                                  color: (_selectedBarangay != null && _selectedBarangay!.isNotEmpty)
+                                      ? const Color(0xFF0F172A)
+                                      : const Color(0xFF94A3B8),
+                                  fontSize: 13,
+                                ),
+                              ),
+                            ),
+                            if (_isLoadingBarangays)
+                              const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF0066FF)),
+                              )
+                            else
+                              Icon(
+                                Icons.arrow_drop_down,
+                                color: (!_isLocationUnlocked || _selectedCity == null || _selectedCity!.trim().isEmpty)
+                                    ? const Color(0xFF94A3B8)
+                                    : const Color(0xFF64748B),
+                              ),
                           ],
                         ),
                       ),
@@ -1402,6 +1554,89 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                                 title: Text(city),
                                 trailing: city == current ? const Icon(Icons.check, color: Color(0xFF0066FF)) : null,
                                 onTap: () => Navigator.pop(dialogCtx, city),
+                              );
+                            },
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<String?> _showBarangayPicker(
+    BuildContext context,
+    String? current, {
+    required String cityFilter,
+    String? provinceFilter,
+  }) async {
+    final searchCtrl = TextEditingController();
+    final api = Provider.of<ApiService>(context, listen: false);
+    List<String> barangays = LocationResolver.getBarangaysForCity(cityFilter, provinceFilter: provinceFilter);
+    if (barangays.isEmpty) {
+      barangays = await api.fetchPsgcBarangaysForCity(cityFilter, provinceFilter: provinceFilter);
+    }
+    if (!context.mounted) return null;
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dialogCtx, setDlgState) {
+          final q = searchCtrl.text.toLowerCase().trim();
+          final filtered = q.isEmpty ? barangays : barangays.where((b) => b.toLowerCase().contains(q)).toList();
+          return AlertDialog(
+            title: Text(
+              'Select Barangay ($cityFilter)',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+            ),
+            content: SizedBox(
+              width: double.maxFinite,
+              height: 380,
+              child: Column(
+                children: [
+                  TextField(
+                    controller: searchCtrl,
+                    decoration: const InputDecoration(
+                      hintText: 'Search barangay...',
+                      prefixIcon: Icon(Icons.search, size: 20),
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    ),
+                    onChanged: (_) => setDlgState(() {}),
+                  ),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: filtered.isEmpty
+                        ? Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 24),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  'No matching PSGC barangay found for this city',
+                                  style: TextStyle(color: Color(0xFF64748B), fontSize: 12.5),
+                                ),
+                                const SizedBox(height: 12),
+                                if (searchCtrl.text.trim().isNotEmpty)
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF0066FF)),
+                                    onPressed: () => Navigator.pop(dialogCtx, searchCtrl.text.trim()),
+                                    child: Text('Use "${searchCtrl.text.trim()}"', style: const TextStyle(color: Colors.white, fontSize: 12)),
+                                  ),
+                              ],
+                            ),
+                          )
+                        : ListView.builder(
+                            itemCount: filtered.length,
+                            itemBuilder: (_, i) {
+                              final brgy = filtered[i];
+                              return ListTile(
+                                dense: true,
+                                title: Text(brgy),
+                                trailing: brgy == current ? const Icon(Icons.check, color: Color(0xFF0066FF)) : null,
+                                onTap: () => Navigator.pop(dialogCtx, brgy),
                               );
                             },
                           ),

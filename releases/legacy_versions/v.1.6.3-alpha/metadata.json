@@ -1,0 +1,18 @@
+{
+  "version": "v.1.6.3-alpha",
+  "versionName": "1.6.3",
+  "buildNumber": 42,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.3-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Synced bundled PSGC locations 1:1 with ERPNext PSGC Location tree (19 Regions, 100 Provinces, 1,656 Cities/Municipalities, plus NO BARANGAY)",
+    "Fixed Region IV-A (CALABARZON) province and city cascading in Propose New Institution Step 3",
+    "Removed standalone Metro Manila from NCR so strictly the 17 official ERPNext Metro Manila-* districts appear",
+    "Fixed Negros Island Region (NIR) province and city cascading (Negros Occidental, Negros Oriental, Siquijor) with type-separated PSGC lookups",
+    "Added cascading Barangay picker and automatic NO REGION -> NO PROVINCE -> NO CITY -> NO BARANGAY cascading wired to ERPNext barangay_name"
+  ]
+}
