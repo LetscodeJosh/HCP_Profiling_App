@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.24",
+  "versionName": "1.2.0",
+  "buildNumber": 52,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.24",
+  "binariesDeferred": true,
+  "highlights": [
+    "Fixed Frappe v15 upload_file HTTP 417 rejection so Step 1 consent photos reliably upload, attach, and persist on ERPNext HCP Profile Submission",
+    "Guaranteed Save Locally as Draft -> Resume -> Submit always preserves and uploads captured consent photos without race conditions",
+    "Added direct in-app full-screen zoomable consent photo viewing in both HcpWizardScreen (Step 1 & Review) and SubmissionHistoryScreen (including offline-queued submissions)",
+    "Preserved all Dental Staging invariants (AppVariant.dental, Environment.staging, Dental Privacy Consent, Dental filters, PSGC alignment, and Propose New Institution guard)"
+  ]
+}
