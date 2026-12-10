@@ -3170,6 +3170,44 @@ class LocationResolver {
     return score >= 65.0 ? (score, isHighConfidence) : (0.0, false);
   }
 
+  /// Canonical case- and punctuation-insensitive key for comparing Institution names
+  /// across ERPNext and mobile inputs (catches lowercase/mixed-case and spacing variants).
+  static String normalizeInstitutionKey(String raw) {
+    return raw
+        .replaceAll("'", "")
+        .replaceAll("’", "")
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  /// Finds an exact normalized-name duplicate in [pool] regardless of capitalization,
+  /// punctuation, or institution_type. Excludes rejected institutions so MedReps can
+  /// re-propose rejected names if needed, while blocking Approved, Pending Approval,
+  /// and Draft records when [includePending] is true.
+  static Institution? findExactDuplicateInstitution(
+    String rawName,
+    Iterable<Institution> pool, {
+    bool includePending = true,
+  }) {
+    final targetKey = normalizeInstitutionKey(rawName);
+    if (targetKey.isEmpty) return null;
+    Institution? pendingMatch;
+    for (final inst in pool) {
+      if (inst.isRejected) continue;
+      if (!includePending && !inst.isApproved) continue;
+      final nameKey = normalizeInstitutionKey(inst.institutionName);
+      final idKey = normalizeInstitutionKey(inst.name);
+      if ((nameKey.isNotEmpty && nameKey == targetKey) ||
+          (idKey.isNotEmpty && idKey == targetKey)) {
+        if (inst.isApproved) return inst;
+        pendingMatch ??= inst;
+      }
+    }
+    return pendingMatch;
+  }
+
   /// Smart predictive directory search with duplicate detection and PSGC location embedding.
   /// Detects if an institution is already present in the directory (exact match, token overlap, or acronym)
   /// with Gemini 4 Argon Progressive Phrase Shrinking to eliminate unrelated facilities.
