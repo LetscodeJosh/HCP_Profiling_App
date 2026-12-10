@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.6-alpha] - 2026-12-10
+### Shared `dev` Bug Fix Release (`versionName: 1.6.6`, `versionCode: 51`) — Fix Step 1 Consent Photo Upload, Local Draft Preservation & Direct In-App Viewing
+- **What's New (Summary)**: Fixed Step 1 consent photos disappearing on `HCP Profile Submission` (including Save Locally as Draft -> Submit) so every captured or uploaded photo saves reliably to ERPNext and can be viewed full-screen directly inside the app.
+- **Merged `fix/consent_photo` (`cbabf85`)**:
+  - Fixed Frappe v15 `/api/method/upload_file` HTTP 417 (`ValidationError: Attached To Name must be a string or an integer`) caused by sending `doctype` without `docname` prior to document insertion; added `ApiService.buildUploadFileFields()`, removed the incompatible v12 JSON `filedata` fallback, switched `attached_to_field` to `fieldname`, added automatic unattached retry, and added post-insert `File` document linking (`_linkUploadedFileToDocument`) plus `stateFields` safeguard for `consent_photo` and `hcp_photo`.
+  - Prevented silent consent photo loss when online upload fails (`submitProfileOfflineAware` retries cleanly and throws instead of submitting a photo-less record; `syncOfflineQueue` preserves queued photos on retry).
+  - Eliminated Local Draft -> Submit media hydration race in `HcpWizardScreen` via a `Completer`-tracked `_draftMediaLoadFuture` plus direct `readLocalDraftMedia` fallback, tracked `_existingConsentPhotoUrl` for reopened submissions, fixed explicit removal tracking, and added a tappable Consent Photo preview right on the Review tab.
+  - Upgraded `SubmissionHistoryScreen` Step 1 consent photo display with `ApiService.mediaAuthHeaders`, `ApiService.formatFileUrl()`, local offline-queued (`local-file://`) and `data:image/...` rendering, and a full-screen zoomable (`InteractiveViewer`) preview dialog on tap.
+  - Added automated unit & widget test coverage in `test/consent_photo_test.dart` (8 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.6-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.5-alpha] - 2026-12-10
 ### Shared `dev` Bug Fix Release (`versionName: 1.6.5`, `versionCode: 48`) — Server-Wide Case-Insensitive Institution Duplicate Guard & Dental Step 1 Auto-Lock
 - **What's New (Summary)**: Fixed Propose New Institution so existing ERPNext facilities are always detected and blocked regardless of capitalization or institution type, and automatically locked Dental proposals to Institution Type `Clinic` and Service Capability `Dental Clinic` (with Ownership editable).

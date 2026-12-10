@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.6-alpha",
+  "versionName": "1.6.6",
+  "buildNumber": 51,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.6-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Fixed Frappe v15 upload_file HTTP 417 rejection so Step 1 consent photos reliably upload, attach, and persist on ERPNext HCP Profile Submission",
+    "Guaranteed Save Locally as Draft -> Resume -> Submit always preserves and uploads captured consent photos without race conditions",
+    "Added direct in-app full-screen zoomable consent photo viewing in both HcpWizardScreen (Step 1 & Review) and SubmissionHistoryScreen (including offline-queued submissions)",
+    "Prevented silent consent photo drops if an online upload fails"
+  ]
+}
