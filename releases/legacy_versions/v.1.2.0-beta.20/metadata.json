@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.20",
+  "versionName": "1.2.0",
+  "buildNumber": 46,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.20",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted fix/hcp_account from dev (v.1.6.4-alpha): removed all 4 hardcoded Manila Doctors Hospital fallbacks in DoctorAccountScreen and INST-00001 injection in syncHcpAccount",
+    "Added batched HCP Account Workplace (workplace_info) and HCP Profile Submission Workplaces (table_workplaces) server hydration inside fetchHcpAccounts",
+    "Fixed Hcp.fromJson and HcpAccount.fromJson to read ERPNext institution_name cleanly and additively resolve non-Dental INST-* institution names",
+    "Preserved AppVariant.dental, Environment.staging (staging.pmii-marketing.com), Dental Privacy Consent, Dental filters, Local Drafts, Step 3 Survey, signature scroll lock, Review Tab Summary, Employee.branch mapping, and PSGC Location alignment"
+  ]
+}

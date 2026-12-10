@@ -6577,6 +6577,408 @@ class ApiService extends ChangeNotifier {
     return canonicalMap.values.toList();
   }
 
+  /// Pure authoritative resolver extracting a doctor's actual workplace(s) from their
+  /// matching `HCP Profile Submission` records (preferring exact HCP ID, matching program,
+  /// Processed/Approved state, and preferred workplace rows). Never fabricates a fallback hospital.
+  static List<HcpAccountWorkplace> resolveWorkplacesFromSubmissions({
+    required HcpAccount account,
+    required List<HcpProfileSubmission> submissions,
+    List<Institution> institutions = const [],
+  }) {
+    if (submissions.isEmpty) return const [];
+    final accHcpId = (account.hcp ?? '').trim().toLowerCase();
+    final accHcpName = (account.hcpName ?? '').trim().toLowerCase();
+    final accHasHumanName = accHcpName.isNotEmpty && !accHcpName.startsWith('hcp-');
+
+    int scoreSubmission(HcpProfileSubmission sub) {
+      final subHcpId = sub.hcpName.trim().toLowerCase();
+      final subParts = [
+        if ((sub.firstName ?? '').trim().isNotEmpty) sub.firstName!.trim(),
+        if ((sub.middleName ?? '').trim().isNotEmpty && sub.middleName!.trim() != '-') sub.middleName!.trim(),
+        if ((sub.lastName ?? '').trim().isNotEmpty) sub.lastName!.trim(),
+      ].join(' ').toLowerCase();
+      final subFull = (sub.hcpFullName ?? '').trim().toLowerCase();
+
+      final bool idMatch = accHcpId.isNotEmpty && subHcpId.isNotEmpty && accHcpId == subHcpId;
+      final bool nameMatch = accHasHumanName &&
+          ((subFull.isNotEmpty && subFull == accHcpName) ||
+              (subParts.isNotEmpty && subParts == accHcpName));
+      if (!idMatch && !nameMatch) return -1000;
+
+      final bool hasWpRows = sub.workplaces.any(
+        (w) =>
+            (w.workplaceName != null && w.workplaceName!.trim().isNotEmpty) ||
+            (w.hcpWorkplace != null && w.hcpWorkplace!.trim().isNotEmpty),
+      );
+      final bool hasTopInst = sub.institution != null && sub.institution!.trim().isNotEmpty;
+      if (!hasWpRows && !hasTopInst) return -1000;
+
+      int score = 0;
+      if (idMatch) score += 100;
+      if (nameMatch) score += 40;
+      if (sub.accountOrProgram != null &&
+          sub.accountOrProgram!.trim().isNotEmpty &&
+          account.accountOrProgram.trim().isNotEmpty &&
+          LocationResolver.isSameProgram(sub.accountOrProgram!, account.accountOrProgram)) {
+        score += 50;
+      }
+      final wf = (sub.workflowState ?? '').trim().toLowerCase();
+      if (wf == 'processed' || wf == 'approved') {
+        score += 40;
+      } else if (wf.contains('pending')) {
+        score += 20;
+      } else if (wf == 'draft') {
+        score += 10;
+      } else if (wf.contains('reject') || wf.contains('cancel')) {
+        score -= 50;
+      }
+      return score;
+    }
+
+    HcpProfileSubmission? bestSub;
+    int bestScore = -999;
+    for (final sub in submissions) {
+      final sc = scoreSubmission(sub);
+      if (sc > bestScore) {
+        bestScore = sc;
+        bestSub = sub;
+      }
+    }
+    if (bestSub == null) return const [];
+
+    final usableRows = bestSub.workplaces.where((w) {
+      final hasId = w.hcpWorkplace != null && w.hcpWorkplace!.trim().isNotEmpty;
+      final hasName = w.workplaceName != null && w.workplaceName!.trim().isNotEmpty;
+      return hasId || hasName;
+    }).toList();
+
+    if (usableRows.isNotEmpty) {
+      final prefRows = usableRows.where((w) => w.preferred).toList();
+      final selectedRows = prefRows.isNotEmpty ? prefRows : usableRows;
+      return selectedRows.map((w) {
+        final rawId = (w.hcpWorkplace ?? '').trim();
+        final rawName = (w.workplaceName ?? '').trim();
+        final primaryRef = rawId.isNotEmpty ? rawId : rawName;
+        final resolvedFromId = LocationResolver.resolveInstitutionName(primaryRef, institutions);
+        final displayName = (rawName.isNotEmpty && !rawName.toUpperCase().startsWith('INST-'))
+            ? rawName
+            : (resolvedFromId.isNotEmpty ? resolvedFromId : primaryRef);
+        final rawCity = (w.cityTitle != null && w.cityTitle!.trim().isNotEmpty)
+            ? w.cityTitle!.trim()
+            : w.cityMunicipality;
+        final rawProv = (w.provinceTitle != null && w.provinceTitle!.trim().isNotEmpty)
+            ? w.provinceTitle!.trim()
+            : w.provinceName;
+        final loc = LocationResolver.resolveCompleteWorkplaceLocation(
+          workplaceNameOrId: primaryRef,
+          institutionName: displayName,
+          rawCity: rawCity,
+          rawProvince: rawProv,
+          institutions: institutions,
+        );
+        return HcpAccountWorkplace(
+          hcpWorkplace: displayName,
+          cityMunicipality: loc.cityName,
+          provinceName: loc.provinceName,
+          address: displayName,
+          isPrimary: w.preferred || selectedRows.length == 1,
+          preferred: w.preferred || selectedRows.length == 1,
+        );
+      }).toList();
+    }
+
+    final topInst = (bestSub.institution ?? '').trim();
+    if (topInst.isNotEmpty) {
+      final resolved = LocationResolver.resolveInstitutionName(topInst, institutions);
+      final displayName = resolved.isNotEmpty ? resolved : topInst;
+      final loc = LocationResolver.resolveCompleteWorkplaceLocation(
+        workplaceNameOrId: displayName,
+        rawCity: bestSub.cityMunicipality,
+        rawProvince: bestSub.provinceName,
+        institutions: institutions,
+      );
+      return [
+        HcpAccountWorkplace(
+          hcpWorkplace: displayName,
+          cityMunicipality: loc.cityName,
+          provinceName: loc.provinceName,
+          address: displayName,
+          isPrimary: true,
+          preferred: true,
+        ),
+      ];
+    }
+    return const [];
+  }
+
+  /// Hydrates `HCP Account` child table (`workplace_info` -> `HCP Account Workplace`) rows,
+  /// falls back to the doctor's actual `HCP Profile Submission Workplaces` when an account has
+  /// no workplace yet, and resolves any uncached `INST-*` IDs (e.g. non-Dental Clinics in Dental
+  /// mode) in minimal batched GET/reportview calls.
+  Future<List<HcpAccount>> _hydrateHcpAccountWorkplacesFromServer(List<HcpAccount> accounts) async {
+    if (_isOffline || accounts.isEmpty) return accounts;
+
+    final Map<String, List<Map<String, String>>> childWpsByAccName = {};
+    final Set<String> unresolvedInstIds = {};
+
+    void trackIfInstId(String? candidate) {
+      final s = (candidate ?? '').trim();
+      if (s.isEmpty) return;
+      if (s.toUpperCase().startsWith('INST-')) {
+        final resolved = LocationResolver.resolveInstitutionName(s, _cachedInstitutions);
+        if (resolved.isEmpty || resolved.toUpperCase().startsWith('INST-')) {
+          unresolvedInstIds.add(s.toUpperCase());
+        }
+      }
+    }
+
+    // 1. Batch-fetch HCP Account Workplace child table rows (since REST list fields=["*"] omits child tables)
+    try {
+      final rvUrl = Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get');
+      final rvResp = await http
+          .post(
+            rvUrl,
+            headers: _headers,
+            body: jsonEncode({
+              'doctype': 'HCP Account',
+              'fields': [
+                '`tabHCP Account`.`name`',
+                '`tabHCP Account Workplace`.`hcp_workplace`',
+                '`tabHCP Account Workplace`.`city_municipality`',
+                '`tabHCP Account Workplace`.`province_name`',
+              ],
+              'page_length': 5000,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (rvResp.statusCode == 200) {
+        final body = jsonDecode(rvResp.body);
+        final msg = body['message'];
+        if (msg is Map) {
+          final keys = (msg['keys'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+          final values = (msg['values'] as List?) ?? const [];
+          final nameIdx = keys.indexOf('name');
+          final wpIdx = keys.indexOf('hcp_workplace');
+          final cityIdx = keys.indexOf('city_municipality');
+          final provIdx = keys.indexOf('province_name');
+          if (nameIdx != -1 && wpIdx != -1) {
+            for (final row in values) {
+              if (row is! List || row.length <= wpIdx || row.length <= nameIdx) continue;
+              final accName = (row[nameIdx] ?? '').toString().trim().toUpperCase();
+              final wpVal = (row[wpIdx] ?? '').toString().trim();
+              if (accName.isEmpty || wpVal.isEmpty) continue;
+              final cityVal = (cityIdx != -1 && row.length > cityIdx) ? (row[cityIdx] ?? '').toString().trim() : '';
+              final provVal = (provIdx != -1 && row.length > provIdx) ? (row[provIdx] ?? '').toString().trim() : '';
+              childWpsByAccName.putIfAbsent(accName, () => []).add({
+                'hcp_workplace': wpVal,
+                'city_municipality': cityVal,
+                'province_name': provVal,
+              });
+              trackIfInstId(wpVal);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Batch HCP Account Workplace hydration notice: $e');
+    }
+
+    // Track any existing top-level workplace IDs that still need human name resolution
+    for (final acc in accounts) {
+      trackIfInstId(acc.workplaceId);
+      for (final w in acc.workplaces) {
+        trackIfInstId(w.hcpWorkplace);
+      }
+    }
+
+    // Check if any account STILL lacks both child workplaces and top-level workplaceId
+    final bool anyMissingWorkplace = accounts.any((acc) {
+      final accKey = (acc.name ?? '').trim().toUpperCase();
+      final hasChild = accKey.isNotEmpty && (childWpsByAccName[accKey]?.isNotEmpty ?? false);
+      final hasOwn = acc.workplaces.isNotEmpty || (acc.workplaceId != null && acc.workplaceId!.trim().isNotEmpty);
+      return !hasChild && !hasOwn;
+    });
+
+    // 2. Batch-fetch HCP Profile Submission Workplaces for accounts missing workplaces
+    final List<HcpProfileSubmission> serverSubWorkplaces = [];
+    if (anyMissingWorkplace) {
+      try {
+        final subRvUrl = Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get');
+        final subRvResp = await http
+            .post(
+              subRvUrl,
+              headers: _headers,
+              body: jsonEncode({
+                'doctype': 'HCP Profile Submission',
+                'fields': [
+                  '`tabHCP Profile Submission`.`name`',
+                  '`tabHCP Profile Submission`.`hcp_name`',
+                  '`tabHCP Profile Submission`.`hcp_full_name`',
+                  '`tabHCP Profile Submission`.`account_or_program`',
+                  '`tabHCP Profile Submission`.`workflow_state`',
+                  '`tabHCP Profile Submission`.`modified`',
+                  '`tabHCP Profile Submission Workplaces`.`hcp_workplace`',
+                  '`tabHCP Profile Submission Workplaces`.`workplace_name`',
+                  '`tabHCP Profile Submission Workplaces`.`city_municipality`',
+                  '`tabHCP Profile Submission Workplaces`.`province_name`',
+                  '`tabHCP Profile Submission Workplaces`.`preferred`',
+                ],
+                'order_by': '`tabHCP Profile Submission`.`modified` desc',
+                'page_length': 5000,
+              }),
+            )
+            .timeout(const Duration(seconds: 15));
+        if (subRvResp.statusCode == 200) {
+          final body = jsonDecode(subRvResp.body);
+          final msg = body['message'];
+          if (msg is Map) {
+            final keys = (msg['keys'] as List?)?.map((e) => e.toString()).toList() ?? const [];
+            final values = (msg['values'] as List?) ?? const [];
+            final nameIdx = keys.indexOf('name');
+            final hcpIdx = keys.indexOf('hcp_name');
+            final fullIdx = keys.indexOf('hcp_full_name');
+            final progIdx = keys.indexOf('account_or_program');
+            final wfIdx = keys.indexOf('workflow_state');
+            final wpIdx = keys.indexOf('hcp_workplace');
+            final wpNameIdx = keys.indexOf('workplace_name');
+            final cityIdx = keys.indexOf('city_municipality');
+            final provIdx = keys.indexOf('province_name');
+            final prefIdx = keys.indexOf('preferred');
+            if (nameIdx != -1 && (wpIdx != -1 || wpNameIdx != -1)) {
+              final Map<String, Map<String, dynamic>> grouped = {};
+              for (final row in values) {
+                if (row is! List || row.length <= nameIdx) continue;
+                final subName = (row[nameIdx] ?? '').toString().trim();
+                if (subName.isEmpty) continue;
+                final wpId = (wpIdx != -1 && row.length > wpIdx) ? (row[wpIdx] ?? '').toString().trim() : '';
+                final wpTitle = (wpNameIdx != -1 && row.length > wpNameIdx) ? (row[wpNameIdx] ?? '').toString().trim() : '';
+                if (wpId.isEmpty && wpTitle.isEmpty) continue;
+                trackIfInstId(wpId);
+
+                final entry = grouped.putIfAbsent(subName, () {
+                  return {
+                    'name': subName,
+                    'hcp_name': (hcpIdx != -1 && row.length > hcpIdx) ? (row[hcpIdx] ?? '').toString().trim() : '',
+                    'hcp_full_name': (fullIdx != -1 && row.length > fullIdx) ? (row[fullIdx] ?? '').toString().trim() : '',
+                    'account_or_program': (progIdx != -1 && row.length > progIdx) ? (row[progIdx] ?? '').toString().trim() : '',
+                    'workflow_state': (wfIdx != -1 && row.length > wfIdx) ? (row[wfIdx] ?? '').toString().trim() : '',
+                    'table_workplaces': <Map<String, dynamic>>[],
+                  };
+                });
+                final prefRaw = (prefIdx != -1 && row.length > prefIdx) ? row[prefIdx] : 0;
+                (entry['table_workplaces'] as List<Map<String, dynamic>>).add({
+                  'hcp_workplace': wpId,
+                  'workplace_name': wpTitle,
+                  'city_municipality': (cityIdx != -1 && row.length > cityIdx) ? (row[cityIdx] ?? '').toString().trim() : '',
+                  'province_name': (provIdx != -1 && row.length > provIdx) ? (row[provIdx] ?? '').toString().trim() : '',
+                  'preferred': (prefRaw == 1 || prefRaw == true || prefRaw.toString() == '1') ? 1 : 0,
+                });
+              }
+              for (final map in grouped.values) {
+                serverSubWorkplaces.add(HcpProfileSubmission.fromJson(map));
+              }
+            }
+          }
+        }
+      } catch (e) {
+        AppLogger.d('ApiService', 'Batch Submission Workplace hydration notice: $e');
+      }
+    }
+
+    // 3. Resolve any uncached INST-* IDs additively (critical in Dental mode when a doctor's workplace is non-Dental)
+    if (unresolvedInstIds.isNotEmpty) {
+      final idList = unresolvedInstIds.toList();
+      for (int i = 0; i < idList.length; i += 100) {
+        final chunk = idList.sublist(i, (i + 100 > idList.length) ? idList.length : i + 100);
+        try {
+          final encodedFilters = Uri.encodeQueryComponent(
+            jsonEncode([
+              ['name', 'in', chunk],
+            ]),
+          );
+          final instUrl = Uri.parse(
+            '$baseUrl/api/resource/Institution?fields=["name","institution_name","city_municipality","province_name"]&filters=$encodedFilters&limit_page_length=0',
+          );
+          final instResp = await http.get(instUrl, headers: _headers).timeout(const Duration(seconds: 15));
+          if (instResp.statusCode == 200) {
+            final instBody = jsonDecode(instResp.body);
+            final List<dynamic> instData = instBody['data'] ?? [];
+            final parsedInsts = instData
+                .whereType<Map>()
+                .map((m) => Institution.fromJson(Map<String, dynamic>.from(m)))
+                .toList();
+            if (parsedInsts.isNotEmpty) {
+              LocationResolver.registerInstitutionNamesAdditive(parsedInsts);
+            }
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Extra institution name lookup notice: $e');
+        }
+      }
+    }
+
+    final combinedSubs = <HcpProfileSubmission>[
+      ...serverSubWorkplaces,
+      ..._cachedSubmissions,
+    ];
+
+    return accounts.map((acc) {
+      final accKey = (acc.name ?? '').trim().toUpperCase();
+      final childRows = accKey.isNotEmpty ? childWpsByAccName[accKey] : null;
+      if (childRows != null && childRows.isNotEmpty) {
+        final hydratedWps = <HcpAccountWorkplace>[];
+        for (int i = 0; i < childRows.length; i++) {
+          final row = childRows[i];
+          final wpRaw = row['hcp_workplace'] ?? '';
+          if (wpRaw.isEmpty) continue;
+          final resolvedName = LocationResolver.resolveInstitutionName(wpRaw, _cachedInstitutions);
+          final displayName = resolvedName.isNotEmpty ? resolvedName : wpRaw;
+          final loc = LocationResolver.resolveCompleteWorkplaceLocation(
+            workplaceNameOrId: wpRaw,
+            institutionName: displayName,
+            rawCity: row['city_municipality'],
+            rawProvince: row['province_name'],
+            institutions: _cachedInstitutions,
+          );
+          hydratedWps.add(
+            HcpAccountWorkplace(
+              hcpWorkplace: displayName,
+              cityMunicipality: loc.cityName,
+              provinceName: loc.provinceName,
+              address: displayName,
+              isPrimary: i == 0,
+              preferred: i == 0,
+            ),
+          );
+        }
+        if (hydratedWps.isNotEmpty) {
+          final effWpId = (acc.workplaceId != null && acc.workplaceId!.trim().isNotEmpty)
+              ? acc.workplaceId
+              : childRows.first['hcp_workplace'];
+          return acc.copyWith(
+            workplaceId: effWpId,
+            workplaces: hydratedWps,
+          );
+        }
+      }
+
+      if (acc.workplaces.isEmpty && (acc.workplaceId == null || acc.workplaceId!.trim().isEmpty) && combinedSubs.isNotEmpty) {
+        final subWps = resolveWorkplacesFromSubmissions(
+          account: acc,
+          submissions: combinedSubs,
+          institutions: _cachedInstitutions,
+        );
+        if (subWps.isNotEmpty) {
+          return acc.copyWith(
+            workplaceId: subWps.first.hcpWorkplace,
+            workplaces: subWps,
+          );
+        }
+      }
+      return acc;
+    }).toList();
+  }
+
   /// Enriches an HCP Account with doctor masterlist data if child tables or fields are missing
   HcpAccount _enrichSingleAccountWithMasterData(HcpAccount account) {
     if (account.specialties.isNotEmpty && account.workplaces.isNotEmpty && account.contacts.isNotEmpty) {
@@ -6594,12 +6996,19 @@ class ApiService extends ChangeNotifier {
       return false;
     }).firstOrNull;
 
-    // 2. Try finding in previous cached accounts for this doctor
-    final prevAcc = _cachedHcpAccounts.where((a) =>
+    // 2. Try finding in previous cached accounts for this doctor (preferring same program)
+    final sameProgPrevAcc = _cachedHcpAccounts.where((a) =>
         a != account &&
+        LocationResolver.isSameProgram(a.accountOrProgram, account.accountOrProgram) &&
         ((a.hcp != null && a.hcp == account.hcp) || (a.hcpName != null && a.hcpName == account.hcpName)) &&
         (a.specialties.isNotEmpty || a.workplaces.isNotEmpty || a.contacts.isNotEmpty)
     ).firstOrNull;
+    final prevAcc = sameProgPrevAcc ??
+        _cachedHcpAccounts.where((a) =>
+            a != account &&
+            ((a.hcp != null && a.hcp == account.hcp) || (a.hcpName != null && a.hcpName == account.hcpName)) &&
+            (a.specialties.isNotEmpty || a.workplaces.isNotEmpty || a.contacts.isNotEmpty)
+        ).firstOrNull;
 
     List<HcpAccountSpecialization> effectiveSpecs = List.from(account.specialties);
     if (effectiveSpecs.isEmpty) {
@@ -6632,38 +7041,72 @@ class ApiService extends ChangeNotifier {
 
     List<HcpAccountWorkplace> effectiveWps = List.from(account.workplaces);
     if (effectiveWps.isEmpty) {
-      if (prevAcc != null && prevAcc.workplaces.isNotEmpty) {
-        effectiveWps = List.from(prevAcc.workplaces);
-      } else if (doc != null && doc.workplaces.isNotEmpty) {
-        effectiveWps = doc.workplaces.map((w) {
-          final loc = LocationResolver.resolveCompleteWorkplaceLocation(
-            workplaceNameOrId: w.workplace,
-            rawCity: w.cityMunicipality,
-            rawProvince: w.provinceName,
-          );
-          return HcpAccountWorkplace(
-            hcpWorkplace: LocationResolver.resolveInstitutionName(w.workplace),
-            cityMunicipality: loc.cityName,
-            provinceName: loc.provinceName,
-            address: w.address,
-            isPrimary: w.isPrimary,
-            preferred: true,
-          );
-        }).toList();
-      } else if (account.workplaceId != null && account.workplaceId!.isNotEmpty) {
-        final wpResolved = LocationResolver.resolveInstitutionName(account.workplaceId);
+      if (account.workplaceId != null && account.workplaceId!.trim().isNotEmpty) {
+        final wpResolved = LocationResolver.resolveInstitutionName(account.workplaceId!.trim(), _cachedInstitutions);
+        final effName = wpResolved.isNotEmpty ? wpResolved : account.workplaceId!.trim();
         final loc = LocationResolver.resolveCompleteWorkplaceLocation(
-          workplaceNameOrId: wpResolved,
+          workplaceNameOrId: effName,
+          institutions: _cachedInstitutions,
         );
         effectiveWps = [
           HcpAccountWorkplace(
-            hcpWorkplace: wpResolved,
+            hcpWorkplace: effName,
             cityMunicipality: loc.cityName,
             provinceName: loc.provinceName,
+            address: effName,
             isPrimary: true,
             preferred: true,
           ),
         ];
+      } else {
+        final fromSubs = resolveWorkplacesFromSubmissions(
+          account: account,
+          submissions: _cachedSubmissions,
+          institutions: _cachedInstitutions,
+        );
+        if (fromSubs.isNotEmpty) {
+          effectiveWps = fromSubs;
+        } else if (doc != null && doc.workplaces.isNotEmpty) {
+          effectiveWps = doc.workplaces.map((w) {
+            final resolvedName = LocationResolver.resolveInstitutionName(w.workplace, _cachedInstitutions);
+            final effName = resolvedName.isNotEmpty ? resolvedName : w.workplace;
+            final loc = LocationResolver.resolveCompleteWorkplaceLocation(
+              workplaceNameOrId: effName,
+              rawCity: w.cityMunicipality,
+              rawProvince: w.provinceName,
+              institutions: _cachedInstitutions,
+            );
+            return HcpAccountWorkplace(
+              hcpWorkplace: effName,
+              cityMunicipality: loc.cityName,
+              provinceName: loc.provinceName,
+              address: (w.address != null && w.address!.isNotEmpty && !w.address!.toUpperCase().startsWith('INST-'))
+                  ? w.address
+                  : effName,
+              isPrimary: w.isPrimary,
+              preferred: true,
+            );
+          }).toList();
+        } else if (doc != null && doc.institution != null && doc.institution!.trim().isNotEmpty) {
+          final resolvedName = LocationResolver.resolveInstitutionName(doc.institution!.trim(), _cachedInstitutions);
+          final effName = resolvedName.isNotEmpty ? resolvedName : doc.institution!.trim();
+          final loc = LocationResolver.resolveCompleteWorkplaceLocation(
+            workplaceNameOrId: effName,
+            institutions: _cachedInstitutions,
+          );
+          effectiveWps = [
+            HcpAccountWorkplace(
+              hcpWorkplace: effName,
+              cityMunicipality: loc.cityName,
+              provinceName: loc.provinceName,
+              address: effName,
+              isPrimary: true,
+              preferred: true,
+            ),
+          ];
+        } else if (prevAcc != null && prevAcc.workplaces.isNotEmpty) {
+          effectiveWps = List.from(prevAcc.workplaces);
+        }
       }
     }
 
@@ -6738,10 +7181,11 @@ class ApiService extends ChangeNotifier {
         final List<dynamic> dataList = body['data'] ?? [];
         final raw = dataList.map((json) => HcpAccount.fromJson(json)).toList();
         final deduplicated = _deduplicateHcpAccounts(raw);
-        final enriched = _enrichAccountsWithMasterDoctors(deduplicated);
+        final hydrated = await _hydrateHcpAccountWorkplacesFromServer(deduplicated);
+        final enriched = _enrichAccountsWithMasterDoctors(hydrated);
         final processed = enableAutoRollover ? applyMonthlyAutoRollover(enriched, referenceDate: referenceDate) : enriched;
         _cachedHcpAccounts = processed;
-        await _writeToCache('hcp_accounts_cache.json', jsonEncode(deduplicated.map((a) => a.toJson()).toList()));
+        await _writeToCache('hcp_accounts_cache.json', jsonEncode(hydrated.map((a) => a.toJson()).toList()));
         return processed;
       }
     } catch (e) {
@@ -6761,10 +7205,11 @@ class ApiService extends ChangeNotifier {
             : (body['data'] is List ? body['data'] : []);
         final raw = dataList.map((json) => HcpAccount.fromJson(json)).toList();
         final deduplicated = _deduplicateHcpAccounts(raw);
-        final enriched = _enrichAccountsWithMasterDoctors(deduplicated);
+        final hydrated = await _hydrateHcpAccountWorkplacesFromServer(deduplicated);
+        final enriched = _enrichAccountsWithMasterDoctors(hydrated);
         final processed = enableAutoRollover ? applyMonthlyAutoRollover(enriched, referenceDate: referenceDate) : enriched;
         _cachedHcpAccounts = processed;
-        await _writeToCache('hcp_accounts_cache.json', jsonEncode(deduplicated.map((a) => a.toJson()).toList()));
+        await _writeToCache('hcp_accounts_cache.json', jsonEncode(hydrated.map((a) => a.toJson()).toList()));
         return processed;
       }
     } catch (e) {
@@ -8217,15 +8662,22 @@ class ApiService extends ChangeNotifier {
                     ))
                 .toList(),
             workplaces: enrichedSubmission.workplaces
-                .where((e) => e.hcpWorkplace != null)
-                .map((e) => HcpAccountWorkplace(
-                      hcpWorkplace: e.hcpWorkplace!,
-                      cityMunicipality: e.cityMunicipality,
-                      provinceName: e.provinceName,
-                      address: e.workplaceName ?? e.hcpWorkplace,
-                      isPrimary: e.preferred,
-                      preferred: e.preferred,
-                    ))
+                .where((e) =>
+                    (e.hcpWorkplace != null && e.hcpWorkplace!.trim().isNotEmpty) ||
+                    (e.workplaceName != null && e.workplaceName!.trim().isNotEmpty))
+                .map((e) {
+                  final rawWp = (e.hcpWorkplace != null && e.hcpWorkplace!.trim().isNotEmpty)
+                      ? e.hcpWorkplace!.trim()
+                      : e.workplaceName!.trim();
+                  return HcpAccountWorkplace(
+                    hcpWorkplace: rawWp,
+                    cityMunicipality: e.cityMunicipality,
+                    provinceName: e.provinceName,
+                    address: e.workplaceName ?? rawWp,
+                    isPrimary: e.preferred,
+                    preferred: e.preferred,
+                  );
+                })
                 .toList(),
             contacts: enrichedSubmission.contacts
                 .where((e) =>
@@ -9755,7 +10207,7 @@ class ApiService extends ChangeNotifier {
           ? prefWpsList.first
           : (usableWorkplaces.isNotEmpty ? usableWorkplaces.first : null);
 
-      // Clean workplace child table links - strictly 1 preferred row
+      // Clean workplace child table links - strictly 1 preferred row (never fabricate Manila Doctors Hospital / INST-00001)
       final List<Map<String, dynamic>> cleanWps = [];
       if (effectiveWp != null) {
         final resolvedLoc = LocationResolver.resolveCompleteWorkplaceLocation(
@@ -9777,19 +10229,13 @@ class ApiService extends ChangeNotifier {
             }
           }
         }
-        cleanWps.add({
-          'hcp_workplace': resolvedAccountWpId,
-          'city_municipality': resolvedLoc.cityId,
-          'province_name': resolvedLoc.provinceId,
-        });
-      }
-      if (cleanWps.isEmpty) {
-        final fallbackInst = _defaultFallbackInstitutionId();
-        cleanWps.add({
-          'hcp_workplace': fallbackInst,
-          'city_municipality': '1380608000',
-          'province_name': '1380600000',
-        });
+        if (resolvedAccountWpId.trim().isNotEmpty) {
+          cleanWps.add({
+            'hcp_workplace': resolvedAccountWpId,
+            if (resolvedLoc.cityId.trim().isNotEmpty) 'city_municipality': resolvedLoc.cityId,
+            if (resolvedLoc.provinceId.trim().isNotEmpty) 'province_name': resolvedLoc.provinceId,
+          });
+        }
       }
 
       final prefContactsList = contacts.where((c) => c.preferred || c.isPrimary).toList();
@@ -9835,11 +10281,11 @@ class ApiService extends ChangeNotifier {
         if (primarySpecId != null) 'specialty': primarySpecId,
         if (primarySubSpecId != null) 'sub_specialty': primarySubSpecId,
         if (primaryWpId != null) 'workplace_id': primaryWpId,
-        'workplace_approval_note': wpApprovalNote,
+        if (primaryWpId != null) 'workplace_approval_note': wpApprovalNote,
         if (primaryContactNum != null) 'contact_number': primaryContactNum,
         if (primaryEmail != null) 'contact_email': primaryEmail,
         'specialization': cleanSpecs,
-        'workplace_info': cleanWps,
+        if (cleanWps.isNotEmpty) 'workplace_info': cleanWps,
         'contact_info': cleanContacts,
       };
 
@@ -10144,15 +10590,23 @@ class ApiService extends ChangeNotifier {
                 ))
             .toList(),
         workplaces: effectiveSubWps
-            .where((w) => w.hcpWorkplace != null && w.hcpWorkplace!.isNotEmpty)
-            .map((w) => HcpAccountWorkplace(
-                  hcpWorkplace: LocationResolver.resolveInstitutionId(w.hcpWorkplace),
-                  cityMunicipality: w.cityMunicipality,
-                  provinceName: w.provinceName,
-                  address: w.workplaceName,
-                  isPrimary: true,
-                  preferred: true,
-                ))
+            .where((w) =>
+                (w.hcpWorkplace != null && w.hcpWorkplace!.trim().isNotEmpty) ||
+                (w.workplaceName != null && w.workplaceName!.trim().isNotEmpty))
+            .map((w) {
+              final rawRef = (w.hcpWorkplace != null && w.hcpWorkplace!.trim().isNotEmpty)
+                  ? w.hcpWorkplace!.trim()
+                  : w.workplaceName!.trim();
+              final resolvedId = LocationResolver.resolveInstitutionId(rawRef, _cachedInstitutions);
+              return HcpAccountWorkplace(
+                hcpWorkplace: resolvedId.isNotEmpty ? resolvedId : rawRef,
+                cityMunicipality: w.cityMunicipality,
+                provinceName: w.provinceName,
+                address: w.workplaceName,
+                isPrimary: true,
+                preferred: true,
+              );
+            })
             .toList(),
         contacts: effectiveSubContacts
             .where((c) => ((c.contactNumber != null && c.contactNumber!.isNotEmpty) || (c.emailAddress != null && c.emailAddress!.isNotEmpty)))
@@ -10512,13 +10966,23 @@ class ApiService extends ChangeNotifier {
                   ))
               .toList(),
           workplaces: effectiveSubWps
-              .where((w) => w.hcpWorkplace != null && w.hcpWorkplace!.isNotEmpty)
-              .map((w) => HcpAccountWorkplace(
-                    hcpWorkplace: LocationResolver.resolveInstitutionId(w.hcpWorkplace),
-                    address: w.workplaceName,
-                    isPrimary: true,
-                    preferred: true,
-                  ))
+              .where((w) =>
+                  (w.hcpWorkplace != null && w.hcpWorkplace!.trim().isNotEmpty) ||
+                  (w.workplaceName != null && w.workplaceName!.trim().isNotEmpty))
+              .map((w) {
+                final rawRef = (w.hcpWorkplace != null && w.hcpWorkplace!.trim().isNotEmpty)
+                    ? w.hcpWorkplace!.trim()
+                    : w.workplaceName!.trim();
+                final resolvedId = LocationResolver.resolveInstitutionId(rawRef, _cachedInstitutions);
+                return HcpAccountWorkplace(
+                  hcpWorkplace: resolvedId.isNotEmpty ? resolvedId : rawRef,
+                  cityMunicipality: w.cityMunicipality,
+                  provinceName: w.provinceName,
+                  address: w.workplaceName,
+                  isPrimary: true,
+                  preferred: true,
+                );
+              })
               .toList(),
           contacts: effectiveSubContacts
               .where((c) => ((c.contactNumber != null && c.contactNumber!.isNotEmpty) || (c.emailAddress != null && c.emailAddress!.isNotEmpty)))

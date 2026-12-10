@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.4-alpha",
+  "versionName": "1.6.4",
+  "buildNumber": 45,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.4-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Eliminated all 4 hardcoded Manila Doctors Hospital fallbacks in DoctorAccountScreen and removed INST-00001 fallback injection in ApiService.syncHcpAccount",
+    "Added batched HCP Account Workplace (workplace_info) and HCP Profile Submission Workplaces (table_workplaces) server hydration in fetchHcpAccounts",
+    "Fixed Hcp.fromJson and HcpAccount.fromJson to read ERPNext institution_name cleanly and additively resolve non-Dental INST-* institution names",
+    "Wired DoctorAccountScreen to resolve each doctor's actual submission workplace and display Not specified only when genuinely absent"
+  ]
+}

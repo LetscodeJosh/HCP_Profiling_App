@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.20] - 2026-12-10 (staging-dental, Build 46)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 46`, `staging-dental`) — Display Actual HCP Submission Workplace in HCP Account Dashboard & Remove `Manila Doctors Hospital` Fallback
+- **What's New (Summary)**: Fixed the HCP Account dashboard Institution column on Dental Staging so it always displays each doctor's real submitted workplace instead of falling back to `Manila Doctors Hospital`.
+- **Promoted `dev` (`v.1.6.4-alpha` / `v1.6.4-alpha.1` / `fix/hcp_account`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, and PSGC Location alignment 100% intact.
+  - Removed all 4 hardcoded `'Manila Doctors Hospital'` fallbacks in `DoctorAccountScreen` and removed `'INST-00001'` injection in `ApiService.syncHcpAccount()`.
+  - Added batched `HCP Account Workplace` (`workplace_info`) and `HCP Profile Submission Workplaces` (`table_workplaces`) hydration in `fetchHcpAccounts()`, fixed `institution_name` parsing in `Hcp.fromJson` / `HcpAccount.fromJson`, and additively resolved non-Dental `INST-*` IDs cleanly.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.20` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.18] - 2026-12-10 (staging-dental, Build 43)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 43`, `staging-dental`) — Align Propose New Institution Step 3 Location Details 1:1 with ERPNext PSGC Tree
 - **What's New (Summary)**: Fixed Propose New Institution Step 3 location pickers on Dental Staging so Region IV-A (CALABARZON), NCR, Negros Island Region (NIR), and NO REGION display exact ERPNext PSGC provinces, cities/municipalities, and barangays.
