@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/local_submission_draft.dart';
@@ -1326,6 +1327,177 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     );
   }
 
+  /// Renders a submission photo cleanly from local offline storage (`local-file://`),
+  /// inline base64 data URI (`data:image/...`), or ERPNext server URL (`/files/...`, `/private/files/...`, `https://...`).
+  Widget _buildSubmissionPhotoWidget({
+    required ApiService apiService,
+    required String photoRef,
+    required BoxFit fit,
+    String errorLabel = 'Image unavailable',
+    Widget? fallbackWidget,
+  }) {
+    final trimmed = photoRef.trim();
+    final Widget fallback = fallbackWidget ??
+        Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              const Icon(Icons.broken_image_outlined, color: Color(0xFFA1A1AA), size: 28),
+              const SizedBox(height: 6),
+              Text(errorLabel, style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            ],
+          ),
+        );
+
+    if (trimmed.startsWith('local-file://')) {
+      return FutureBuilder<Uint8List?>(
+        future: apiService.readLocalMediaFile(trimmed),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const Center(
+              child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF38BDF8)),
+            );
+          }
+          final bytes = snapshot.data;
+          if (bytes != null && bytes.isNotEmpty) {
+            return Image.memory(
+              bytes,
+              fit: fit,
+              width: double.infinity,
+              errorBuilder: (_, __, ___) => fallback,
+            );
+          }
+          return fallback;
+        },
+      );
+    }
+
+    if (trimmed.startsWith('data:image')) {
+      final commaIdx = trimmed.indexOf(',');
+      if (commaIdx != -1 && commaIdx + 1 < trimmed.length) {
+        try {
+          final cleaned = trimmed.substring(commaIdx + 1).replaceAll(RegExp(r'\s+'), '');
+          final bytes = base64Decode(cleaned);
+          if (bytes.isNotEmpty) {
+            return Image.memory(
+              bytes,
+              fit: fit,
+              width: double.infinity,
+              errorBuilder: (_, __, ___) => fallback,
+            );
+          }
+        } catch (_) {}
+      }
+      return fallback;
+    }
+
+    final fullUrl = apiService.formatFileUrl(trimmed);
+    if (fullUrl.isEmpty) return fallback;
+    return Image.network(
+      fullUrl,
+      headers: apiService.mediaAuthHeaders,
+      fit: fit,
+      width: double.infinity,
+      loadingBuilder: (context, child, loadingProgress) {
+        if (loadingProgress == null) return child;
+        return const Center(
+          child: CircularProgressIndicator(strokeWidth: 2, color: Color(0xFF38BDF8)),
+        );
+      },
+      errorBuilder: (_, __, ___) => fallback,
+    );
+  }
+
+  /// Opens a full-screen zoomable preview dialog for viewing the saved consent photo directly in the app.
+  void _showSubmissionConsentPhotoDialog(BuildContext ctx, ApiService apiService, String photoRef) {
+    showDialog<void>(
+      context: ctx,
+      builder: (dialogCtx) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: Container(
+          decoration: BoxDecoration(
+            color: const Color(0xFF18181B),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF3F3F46)),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                decoration: const BoxDecoration(
+                  color: Color(0xFF0B192C),
+                  borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    const Row(
+                      children: [
+                        Icon(Icons.photo_camera_rounded, color: Colors.white, size: 18),
+                        SizedBox(width: 8),
+                        Text(
+                          'Group Consent Photo',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 15),
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Colors.white, size: 20),
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints(),
+                      onPressed: () => Navigator.pop(dialogCtx),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: Container(
+                  constraints: BoxConstraints(
+                    maxHeight: MediaQuery.of(ctx).size.height * 0.7,
+                  ),
+                  width: double.infinity,
+                  color: const Color(0xFF0F172A),
+                  child: InteractiveViewer(
+                    minScale: 0.5,
+                    maxScale: 4.0,
+                    child: _buildSubmissionPhotoWidget(
+                      apiService: apiService,
+                      photoRef: photoRef,
+                      fit: BoxFit.contain,
+                      errorLabel: 'Unable to load full consent photo',
+                    ),
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                decoration: const BoxDecoration(
+                  color: Color(0xFF18181B),
+                  borderRadius: BorderRadius.vertical(bottom: Radius.circular(16)),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF0066FF),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      onPressed: () => Navigator.pop(dialogCtx),
+                      child: const Text('Close', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildDetailTabContent(int tabIdx, HcpProfileSubmission submission) {
     switch (tabIdx) {
       case 0: // Step 1 View
@@ -1436,10 +1608,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     }
                   }
                   if (sigVal.startsWith('http') || sigVal.startsWith('/files/') || sigVal.startsWith('/private/files/')) {
-                    final fullUrl = sigVal.startsWith('http') ? sigVal : '${apiService.baseUrl}$sigVal';
+                    final fullUrl = apiService.formatFileUrl(sigVal);
                     return Image.network(
                       fullUrl,
-                      headers: apiService.authHeaders,
+                      headers: apiService.mediaAuthHeaders,
                       fit: BoxFit.contain,
                       errorBuilder: (_, __, ___) => const Center(
                         child: Text('Signature image unavailable offline', style: TextStyle(color: Colors.black54, fontSize: 12)),
@@ -1498,24 +1670,70 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                     ],
                     if (hasSig && hasPhoto) const SizedBox(height: 12),
                     if (hasPhoto) ...[
-                      const Text('Group Consent Photo', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Group Consent Photo', style: TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600)),
+                          InkWell(
+                            onTap: () => _showSubmissionConsentPhotoDialog(context, apiService, photoUrl),
+                            borderRadius: BorderRadius.circular(6),
+                            child: const Padding(
+                              padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.zoom_in_rounded, color: Color(0xFF38BDF8), size: 14),
+                                  SizedBox(width: 4),
+                                  Text('View Full', style: TextStyle(color: Color(0xFF38BDF8), fontSize: 11.5, fontWeight: FontWeight.bold)),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                       const SizedBox(height: 6),
-                      Container(
-                        height: 160,
-                        width: double.infinity,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF27272A),
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFF3F3F46)),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(10),
-                          child: Image.network(
-                            photoUrl.startsWith('http') ? photoUrl : '${apiService.baseUrl}$photoUrl',
-                            headers: apiService.authHeaders,
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => const Center(
-                              child: Text('Group Consent Photo Attached', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                      InkWell(
+                        onTap: () => _showSubmissionConsentPhotoDialog(context, apiService, photoUrl),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Container(
+                          height: 180,
+                          width: double.infinity,
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF27272A),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: const Color(0xFF3F3F46)),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: Stack(
+                              fit: StackFit.expand,
+                              children: [
+                                _buildSubmissionPhotoWidget(
+                                  apiService: apiService,
+                                  photoRef: photoUrl,
+                                  fit: BoxFit.cover,
+                                  errorLabel: 'Unable to load consent photo',
+                                ),
+                                Positioned(
+                                  bottom: 8,
+                                  right: 8,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: 0.7),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(Icons.open_in_full_rounded, size: 13, color: Colors.white),
+                                        SizedBox(width: 4),
+                                        Text('Tap to view', style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600)),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -1546,10 +1764,8 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                 Builder(
                   builder: (ctx) {
                     final apiService = Provider.of<ApiService>(context, listen: false);
-                    final docPhoto = submission.hcpPhoto;
-                    final fullDocPhotoUrl = (docPhoto != null && docPhoto.isNotEmpty)
-                        ? (docPhoto.startsWith('http') ? docPhoto : '${apiService.baseUrl}$docPhoto')
-                        : null;
+                    final docPhoto = submission.hcpPhoto?.trim();
+                    final hasDocPhoto = docPhoto != null && docPhoto.isNotEmpty;
 
                     return ClipRRect(
                       borderRadius: BorderRadius.circular(12),
@@ -1557,12 +1773,12 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                         width: 110,
                         height: 140,
                         color: const Color(0xFF27272A),
-                        child: fullDocPhotoUrl != null
-                            ? Image.network(
-                                fullDocPhotoUrl,
-                                headers: apiService.authHeaders,
+                        child: hasDocPhoto
+                            ? _buildSubmissionPhotoWidget(
+                                apiService: apiService,
+                                photoRef: docPhoto,
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => const Icon(Icons.person_rounded, color: Color(0xFF38BDF8), size: 64),
+                                fallbackWidget: const Icon(Icons.person_rounded, color: Color(0xFF38BDF8), size: 64),
                               )
                             : const Icon(Icons.person_rounded, color: Color(0xFF38BDF8), size: 64),
                       ),

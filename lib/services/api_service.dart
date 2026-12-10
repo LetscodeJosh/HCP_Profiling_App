@@ -906,6 +906,16 @@ class ApiService extends ChangeNotifier {
           subMap['name'] = subMap['name'] ?? item.localId;
           subMap['is_pending_sync'] = true;
           subMap['local_queue_id'] = item.localId;
+          if (item.consentPhotoPath != null &&
+              item.consentPhotoPath!.isNotEmpty &&
+              (subMap['consent_photo'] == null || subMap['consent_photo'].toString().trim().isEmpty)) {
+            subMap['consent_photo'] = 'local-file://${item.consentPhotoPath!}';
+          }
+          if (item.hcpPhotoPath != null &&
+              item.hcpPhotoPath!.isNotEmpty &&
+              (subMap['hcp_photo'] == null || subMap['hcp_photo'].toString().trim().isEmpty)) {
+            subMap['hcp_photo'] = 'local-file://${item.hcpPhotoPath!}';
+          }
           if (item.lastError != null && item.lastError!.isNotEmpty) {
             subMap['sync_error'] = item.lastError;
           }
@@ -1383,10 +1393,44 @@ class ApiService extends ChangeNotifier {
 
   Map<String, String> get authHeaders => _headers;
 
+  /// Headers tailored for binary image/file GET requests (sends session Cookie without JSON Content-Type/Accept).
+  Map<String, String> get mediaAuthHeaders {
+    final headers = <String, String>{
+      'Accept': 'image/*, */*',
+    };
+    if (_sessionCookie != null && _sessionCookie!.isNotEmpty) {
+      headers['Cookie'] = _sessionCookie!;
+    }
+    return headers;
+  }
+
+  /// Reads raw media bytes saved locally by the offline queue or local draft store.
+  Future<Uint8List?> readLocalMediaFile(String path) async {
+    final cleanPath = path.startsWith('local-file://')
+        ? path.substring('local-file://'.length).trim()
+        : path.trim();
+    if (cleanPath.isEmpty) return null;
+    final fromOffline = await _offlineStore.readMediaBytes(cleanPath);
+    if (fromOffline != null && fromOffline.isNotEmpty) return fromOffline;
+    return _draftStore.readMediaBytes(cleanPath);
+  }
+
   String formatFileUrl(String? path) {
-    if (path == null || path.isEmpty) return '';
-    if (path.startsWith('http')) return path;
-    return '$baseUrl$path';
+    if (path == null) return '';
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return '';
+    if (trimmed.startsWith('data:') || trimmed.startsWith('local-file://')) {
+      return trimmed;
+    }
+    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+      return Uri.encodeFull(trimmed);
+    }
+    final normalizedPath = trimmed.startsWith('/')
+        ? trimmed
+        : (trimmed.startsWith('files/') || trimmed.startsWith('private/files/'))
+            ? '/$trimmed'
+            : '/files/$trimmed';
+    return Uri.encodeFull('$baseUrl$normalizedPath');
   }
 
   /// Offline authentication against the local SQLite PBKDF2-HMAC-SHA256 credential vault.
@@ -7878,6 +7922,107 @@ class ApiService extends ChangeNotifier {
     throw Exception('Failed to load submission details: $name');
   }
 
+  /// Maps recently uploaded `/files/...` URLs to their ERPNext `File` DocType primary keys
+  /// so newly created submissions can link the uploaded file cleanly after insert.
+  final Map<String, String> _uploadedFileDocIds = {};
+
+  /// Builds Frappe v15-compliant multipart fields for `/api/method/upload_file`.
+  ///
+  /// Frappe v15 `File.validate()` rejects uploads with HTTP 417 (`ValidationError:
+  /// Attached To Name must be a string or an integer`) whenever `doctype` is sent
+  /// without a non-empty `docname`. Therefore `doctype`, `docname`, and `fieldname`
+  /// are only included when both `doctype` and `docname` are present.
+  @visibleForTesting
+  static Map<String, String> buildUploadFileFields({
+    String? doctype,
+    String? docname,
+    String? fieldname,
+    bool isPrivate = false,
+  }) {
+    final fields = <String, String>{
+      'is_private': isPrivate ? '1' : '0',
+    };
+    final cleanDoctype = (doctype ?? '').trim();
+    final cleanDocname = (docname ?? '').trim();
+    final cleanFieldname = (fieldname ?? '').trim();
+    if (cleanDoctype.isNotEmpty && cleanDocname.isNotEmpty) {
+      fields['doctype'] = cleanDoctype;
+      fields['docname'] = cleanDocname;
+      if (cleanFieldname.isNotEmpty) {
+        fields['fieldname'] = cleanFieldname;
+      }
+    }
+    return fields;
+  }
+
+  /// Normalizes a Frappe `upload_file` JSON response into a usable relative/absolute file URL
+  /// and caches the returned `File` DocType ID for optional post-create document attachment.
+  String? _extractUploadedFileUrl(String responseBody, {required bool isPrivate}) {
+    try {
+      final body = jsonDecode(responseBody);
+      if (body is Map && body['message'] is Map) {
+        final msg = body['message'] as Map;
+        final rawFileUrl = msg['file_url']?.toString().trim() ?? '';
+        final rawFileName = msg['file_name']?.toString().trim() ?? '';
+        String resolved = rawFileUrl;
+        if (resolved.isEmpty && rawFileName.isNotEmpty) {
+          resolved = rawFileName.startsWith('/') || rawFileName.startsWith('http')
+              ? rawFileName
+              : '${isPrivate ? '/private/files/' : '/files/'}$rawFileName';
+        }
+        if (resolved.isNotEmpty) {
+          final fileDocId = msg['name']?.toString().trim() ?? '';
+          if (fileDocId.isNotEmpty) {
+            if (_uploadedFileDocIds.length >= 60) {
+              _uploadedFileDocIds.remove(_uploadedFileDocIds.keys.first);
+            }
+            _uploadedFileDocIds[resolved] = fileDocId;
+          }
+          return resolved;
+        }
+      }
+    } catch (e) {
+      AppLogger.w('ApiService', 'Could not parse upload_file response: $e');
+    }
+    return null;
+  }
+
+  /// Best-effort links an already-uploaded `File` record to a newly created ERPNext document
+  /// so the image appears both in the `Attach Image` field and the document's Attachments sidebar.
+  Future<void> _linkUploadedFileToDocument({
+    required String? fileUrl,
+    required String doctype,
+    required String docname,
+    required String fieldname,
+  }) async {
+    final cleanUrl = (fileUrl ?? '').trim();
+    if (cleanUrl.isEmpty || docname.trim().isEmpty) return;
+    final fileDocId = _uploadedFileDocIds[cleanUrl];
+    if (fileDocId == null || fileDocId.isEmpty) return;
+    try {
+      await ensureCsrfToken();
+      final linkUrl = Uri.parse('$baseUrl/api/resource/File/${Uri.encodeComponent(fileDocId)}');
+      final body = jsonEncode({
+        'attached_to_doctype': doctype,
+        'attached_to_name': docname,
+        'attached_to_field': fieldname,
+      });
+      var resp = await http.put(linkUrl, headers: _headers, body: body).timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+        _csrfToken = null;
+        await ensureCsrfToken();
+        resp = await http.put(linkUrl, headers: _headers, body: body).timeout(const Duration(seconds: 15));
+      }
+      if (resp.statusCode == 200) {
+        _uploadedFileDocIds.remove(cleanUrl);
+      } else {
+        AppLogger.d('ApiService', 'Non-blocking File attach notice (${resp.statusCode}) for $fileDocId -> $docname.$fieldname');
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Non-blocking File attach error for $docname.$fieldname: $e');
+    }
+  }
+
   /// Upload a file or image to ERPNext (/api/method/upload_file)
   Future<String?> uploadFile({
     required Uint8List bytes,
@@ -7894,75 +8039,71 @@ class ApiService extends ChangeNotifier {
     final url = Uri.parse('$baseUrl/api/method/upload_file');
     try {
       await ensureCsrfToken();
-      // 1. Try standard Frappe multipart form-data upload
-      Future<http.Response> sendMultipart() async {
+      final initialFields = buildUploadFileFields(
+        doctype: doctype,
+        docname: docname,
+        fieldname: fieldname,
+        isPrivate: isPrivate,
+      );
+
+      // Standard Frappe v15 multipart/form-data upload
+      Future<http.Response> sendMultipart(Map<String, String> fields) async {
         final request = http.MultipartRequest('POST', url);
         _headers.forEach((key, val) {
           if (key.toLowerCase() != 'content-type') {
             request.headers[key] = val;
           }
         });
-
-        request.fields['is_private'] = isPrivate ? '1' : '0';
-        if (doctype != null && doctype.isNotEmpty) request.fields['doctype'] = doctype;
-        if (docname != null && docname.isNotEmpty) request.fields['docname'] = docname;
-        if (fieldname != null && fieldname.isNotEmpty) request.fields['attached_to_field'] = fieldname;
-
+        request.fields.addAll(fields);
         request.files.add(http.MultipartFile.fromBytes(
           'file',
           bytes,
           filename: filename,
         ));
 
-        final streamedResponse = await request.send().timeout(const Duration(seconds: 20));
-        return http.Response.fromStream(streamedResponse).timeout(const Duration(seconds: 20));
+        final streamedResponse = await request.send().timeout(const Duration(seconds: 25));
+        return http.Response.fromStream(streamedResponse).timeout(const Duration(seconds: 25));
       }
 
-      var response = await sendMultipart();
+      var response = await sendMultipart(initialFields);
       if (response.statusCode == 400 && response.body.contains('CSRFTokenError')) {
         _csrfToken = null;
         await ensureCsrfToken();
-        response = await sendMultipart();
+        response = await sendMultipart(initialFields);
       }
 
       if (response.statusCode == 200) {
-        final body = jsonDecode(response.body);
-        if (body is Map && body['message'] is Map) {
-          final fileUrl = body['message']['file_url'] ?? body['message']['file_name'];
-          if (fileUrl != null) return '$fileUrl';
-        }
+        final uploaded = _extractUploadedFileUrl(response.body, isPrivate: isPrivate);
+        if (uploaded != null && uploaded.isNotEmpty) return uploaded;
       }
 
-      // 2. Fallback: Try JSON base64 filedata upload
-      final jsonPayload = {
-        'filename': filename,
-        'filedata': base64Encode(bytes),
-        'is_private': isPrivate ? 1 : 0,
-        if (doctype != null) 'doctype': doctype,
-        if (docname != null) 'docname': docname,
-        if (fieldname != null) 'attached_to_field': fieldname,
-      };
-
-      final jsonResp = await http
-          .post(
-            url,
-            headers: _headers,
-            body: jsonEncode(jsonPayload),
-          )
-          .timeout(const Duration(seconds: 20));
-
-      if (jsonResp.statusCode == 200) {
-        final body = jsonDecode(jsonResp.body);
-        if (body is Map && body['message'] is Map) {
-          final fileUrl = body['message']['file_url'] ?? body['message']['file_name'];
-          if (fileUrl != null) return '$fileUrl';
+      // If an attached upload failed (e.g., doc validation/permission), retry once as an unattached upload
+      if (initialFields.containsKey('doctype')) {
+        AppLogger.w(
+          'ApiService',
+          'Attached upload_file failed (HTTP ${response.statusCode}) for $filename; retrying unattached.',
+        );
+        final unattachedFields = buildUploadFileFields(isPrivate: isPrivate);
+        var retryResp = await sendMultipart(unattachedFields);
+        if (retryResp.statusCode == 400 && retryResp.body.contains('CSRFTokenError')) {
+          _csrfToken = null;
+          await ensureCsrfToken();
+          retryResp = await sendMultipart(unattachedFields);
         }
+        if (retryResp.statusCode == 200) {
+          final uploaded = _extractUploadedFileUrl(retryResp.body, isPrivate: isPrivate);
+          if (uploaded != null && uploaded.isNotEmpty) return uploaded;
+        }
+        response = retryResp;
       }
+
+      final errSnippet = response.body.length > 240 ? response.body.substring(0, 240) : response.body;
+      AppLogger.w('ApiService', 'uploadFile failed (HTTP ${response.statusCode}) for $filename: $errSnippet');
     } catch (e) {
       if (isConnectivityError(e)) {
         _isOffline = true;
       }
-      AppLogger.d('ApiService', 'uploadFile error: $e');
+      AppLogger.w('ApiService', 'uploadFile error for $filename: $e');
     }
     return null;
   }
@@ -7985,7 +8126,9 @@ class ApiService extends ChangeNotifier {
       // Ensure consent_photo does not exceed column size (upload to ERPNext /files/ if base64)
       if (payload['consent_photo'] != null) {
         final cp = payload['consent_photo'].toString().trim();
-        if (cp.startsWith('data:') || cp.length > 200) {
+        if (cp.startsWith('local-file://')) {
+          payload.remove('consent_photo');
+        } else if (cp.startsWith('data:') || cp.length > 200) {
           try {
             Uint8List? rawBytes;
             if (cp.contains(',')) {
@@ -7997,6 +8140,7 @@ class ApiService extends ChangeNotifier {
               bytes: rawBytes,
               filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
               doctype: 'HCP Profile Submission',
+              fieldname: 'consent_photo',
             );
             if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
               payload['consent_photo'] = uploadedUrl;
@@ -8013,7 +8157,9 @@ class ApiService extends ChangeNotifier {
       // Ensure hcp_photo does not exceed column size (upload to ERPNext /files/ if base64)
       if (payload['hcp_photo'] != null) {
         final hp = payload['hcp_photo'].toString().trim();
-        if (hp.startsWith('data:') || hp.length > 200) {
+        if (hp.startsWith('local-file://')) {
+          payload.remove('hcp_photo');
+        } else if (hp.startsWith('data:') || hp.length > 200) {
           try {
             Uint8List? rawBytes;
             if (hp.contains(',')) {
@@ -8025,6 +8171,7 @@ class ApiService extends ChangeNotifier {
               bytes: rawBytes,
               filename: 'hcp_${DateTime.now().millisecondsSinceEpoch}.jpg',
               doctype: 'HCP Profile Submission',
+              fieldname: 'hcp_photo',
             );
             if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
               payload['hcp_photo'] = uploadedUrl;
@@ -8425,6 +8572,20 @@ class ApiService extends ChangeNotifier {
         final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
         final updateUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(createdName)}');
 
+        // Best-effort attach uploaded consent_photo & hcp_photo File records to the newly created submission
+        await _linkUploadedFileToDocument(
+          fileUrl: payload['consent_photo']?.toString(),
+          doctype: 'HCP Profile Submission',
+          docname: createdName,
+          fieldname: 'consent_photo',
+        );
+        await _linkUploadedFileToDocument(
+          fileUrl: payload['hcp_photo']?.toString(),
+          doctype: 'HCP Profile Submission',
+          docname: createdName,
+          fieldname: 'hcp_photo',
+        );
+
         // Create and link HCP Survey Response + HCP Survey Answer rows while submission is still editable (docstatus == 0)
         String? linkedSurveyResponseName = submission.surveyResponse;
         if ((submission.surveyTemplate ?? '').trim().isNotEmpty &&
@@ -8552,6 +8713,12 @@ class ApiService extends ChangeNotifier {
         final submittedSig = (payload['consent_signature'] ?? '').toString().trim();
         final serverSigMissing = liveDoc['consent_signature'] == null ||
             liveDoc['consent_signature'].toString().trim().isEmpty;
+        final submittedConsentPhoto = (payload['consent_photo'] ?? '').toString().trim();
+        final serverConsentPhotoMissing = liveDoc['consent_photo'] == null ||
+            liveDoc['consent_photo'].toString().trim().isEmpty;
+        final submittedHcpPhoto = (payload['hcp_photo'] ?? '').toString().trim();
+        final serverHcpPhotoMissing = liveDoc['hcp_photo'] == null ||
+            liveDoc['hcp_photo'].toString().trim().isEmpty;
         final Map<String, dynamic> stateFields = {
           'workflow_state': targetWfState,
           'status': targetWfState,
@@ -8559,6 +8726,8 @@ class ApiService extends ChangeNotifier {
           'profile_action': effectiveProfileAction,
           if (targetDocstatus != 0) 'docstatus': targetDocstatus,
           if (submittedSig.isNotEmpty && serverSigMissing) 'consent_signature': submittedSig,
+          if (submittedConsentPhoto.isNotEmpty && serverConsentPhotoMissing) 'consent_photo': submittedConsentPhoto,
+          if (submittedHcpPhoto.isNotEmpty && serverHcpPhotoMissing) 'hcp_photo': submittedHcpPhoto,
         };
 
         final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
@@ -8673,6 +8842,14 @@ class ApiService extends ChangeNotifier {
           if ((rawData['consent_signature'] == null || rawData['consent_signature'].toString().trim().isEmpty) &&
               submittedSig.isNotEmpty) {
             rawData['consent_signature'] = submittedSig;
+          }
+          if ((rawData['consent_photo'] == null || rawData['consent_photo'].toString().trim().isEmpty) &&
+              submittedConsentPhoto.isNotEmpty) {
+            rawData['consent_photo'] = submittedConsentPhoto;
+          }
+          if ((rawData['hcp_photo'] == null || rawData['hcp_photo'].toString().trim().isEmpty) &&
+              submittedHcpPhoto.isNotEmpty) {
+            rawData['hcp_photo'] = submittedHcpPhoto;
           }
           var freshSub = HcpProfileSubmission.fromJson(rawData);
           if ((freshSub.surveyResponse == null || freshSub.surveyResponse!.trim().isEmpty) &&
@@ -8847,15 +9024,27 @@ class ApiService extends ChangeNotifier {
       // 1. Upload newly captured photos online first; if network drops mid-upload, preserve raw bytes in offline queue!
       String? uploadedConsentUrl = submission.consentPhoto;
       if (consentPhotoBytes != null && consentPhotoBytes.isNotEmpty) {
-        final newConsentUrl = await uploadFile(
+        var newConsentUrl = await uploadFile(
           bytes: consentPhotoBytes,
           filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
           doctype: 'HCP Profile Submission',
+          docname: isResubmission ? existingSubmissionName : null,
+          fieldname: 'consent_photo',
         );
+        if ((newConsentUrl == null || newConsentUrl.isEmpty) && !_isOffline) {
+          _csrfToken = null;
+          newConsentUrl = await uploadFile(
+            bytes: consentPhotoBytes,
+            filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          );
+        }
         if (newConsentUrl != null && newConsentUrl.isNotEmpty) {
           uploadedConsentUrl = newConsentUrl;
         } else if (_isOffline) {
           return await enqueueAtomically();
+        } else {
+          AppLogger.w('ApiService', 'Consent photo upload failed while online; aborting submission to prevent photo loss.');
+          throw Exception('Failed to upload consent photo to server. Please check your connection and try again.');
         }
       }
 
@@ -8865,6 +9054,8 @@ class ApiService extends ChangeNotifier {
           bytes: doctorPhotoBytes,
           filename: 'hcp_${DateTime.now().millisecondsSinceEpoch}.jpg',
           doctype: 'HCP',
+          docname: isExistingDoctor ? existingDoctorUpdate?.name : null,
+          fieldname: 'hcp_photo',
         );
         if (newDoctorUrl != null && newDoctorUrl.isNotEmpty) {
           uploadedDoctorUrl = newDoctorUrl;
@@ -9368,19 +9559,38 @@ class ApiService extends ChangeNotifier {
             remappedSubMap.remove('local_queue_id');
             remappedSubMap.remove('sync_error');
 
+            // Strip any local-file display placeholders before uploading queued media
+            if ((remappedSubMap['consent_photo'] ?? '').toString().trim().startsWith('local-file://')) {
+              remappedSubMap.remove('consent_photo');
+            }
+            if ((remappedSubMap['hcp_photo'] ?? '').toString().trim().startsWith('local-file://')) {
+              remappedSubMap.remove('hcp_photo');
+            }
+
             // Upload locally persisted consent & doctor photos before submission
             if (item.consentPhotoPath != null && item.consentPhotoPath!.isNotEmpty) {
               final bytes = await _offlineStore.readMediaBytes(item.consentPhotoPath!);
               if (bytes != null && bytes.isNotEmpty) {
-                final uploadedUrl = await uploadFile(
+                var uploadedUrl = await uploadFile(
                   bytes: bytes,
                   filename: 'consent_sync_${DateTime.now().millisecondsSinceEpoch}.jpg',
                   doctype: 'HCP Profile Submission',
+                  docname: isResub ? existingSubName : null,
+                  fieldname: 'consent_photo',
                 );
+                if ((uploadedUrl == null || uploadedUrl.isEmpty) && !_isOffline) {
+                  _csrfToken = null;
+                  uploadedUrl = await uploadFile(
+                    bytes: bytes,
+                    filename: 'consent_sync_${DateTime.now().millisecondsSinceEpoch}.jpg',
+                  );
+                }
                 if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
                   remappedSubMap['consent_photo'] = uploadedUrl;
                 } else if (_isOffline) {
                   throw const SocketException('Network dropped while uploading offline consent photo');
+                } else {
+                  throw Exception('Failed to upload queued consent photo; will retry on next sync');
                 }
               }
             }
@@ -9391,6 +9601,7 @@ class ApiService extends ChangeNotifier {
                   bytes: bytes,
                   filename: 'hcp_sync_${DateTime.now().millisecondsSinceEpoch}.jpg',
                   doctype: 'HCP',
+                  fieldname: 'hcp_photo',
                 );
                 if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
                   remappedSubMap['hcp_photo'] = uploadedUrl;
@@ -9583,10 +9794,12 @@ class ApiService extends ChangeNotifier {
         payload['rejection_reason'] = '';
       }
 
-      // Handle consent_photo if base64
+      // Handle consent_photo if base64 or local-file placeholder
       if (payload['consent_photo'] != null) {
         final cp = payload['consent_photo'].toString().trim();
-        if (cp.startsWith('data:') || cp.length > 200) {
+        if (cp.startsWith('local-file://')) {
+          payload.remove('consent_photo');
+        } else if (cp.startsWith('data:') || cp.length > 200) {
           try {
             Uint8List? rawBytes;
             if (cp.contains(',')) {
@@ -9599,6 +9812,7 @@ class ApiService extends ChangeNotifier {
               filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
               doctype: 'HCP Profile Submission',
               docname: submissionName,
+              fieldname: 'consent_photo',
             );
             if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
               payload['consent_photo'] = uploadedUrl;
@@ -9611,10 +9825,12 @@ class ApiService extends ChangeNotifier {
         }
       }
 
-      // Handle hcp_photo if base64
+      // Handle hcp_photo if base64 or local-file placeholder
       if (payload['hcp_photo'] != null) {
         final hp = payload['hcp_photo'].toString().trim();
-        if (hp.startsWith('data:') || hp.length > 200) {
+        if (hp.startsWith('local-file://')) {
+          payload.remove('hcp_photo');
+        } else if (hp.startsWith('data:') || hp.length > 200) {
           try {
             Uint8List? rawBytes;
             if (hp.contains(',')) {
@@ -9627,6 +9843,7 @@ class ApiService extends ChangeNotifier {
               filename: 'hcp_${DateTime.now().millisecondsSinceEpoch}.jpg',
               doctype: 'HCP Profile Submission',
               docname: submissionName,
+              fieldname: 'hcp_photo',
             );
             if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
               payload['hcp_photo'] = uploadedUrl;
