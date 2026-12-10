@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.23] - 2026-12-10 (prod-dental, Build 50)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 50`, `prod-dental`) — Server-Wide Case-Insensitive Institution Duplicate Guard & Dental Step 1 Auto-Lock
+- **What's New (Summary)**: Fixed Propose New Institution in Production so existing ERPNext facilities are always detected and prevented from duplicate submission regardless of capitalization or type, and auto-locked Step 1 to `Clinic` / `Dental Clinic` (keeping Ownership editable).
+- **Promoted `staging-dental` (`v.1.2.0-beta.22` / `dental-v1.2.0-beta.22` / `fix/propose_institution_duplicate`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, PSGC Location alignment, and HCP Account workplace hydration 100% intact.
+  - Added live server-wide unfiltered case-insensitive duplicate search (`searchAllInstitutionsForDuplicateCheck`) and pre-submission duplicate verification (`findServerDuplicateInstitution` + `DuplicateInstitutionException`) across all `institution_type` values and non-rejected workflow states (`Approved`, `Pending Approval`, `Draft`).
+  - Auto-locked `ProposeInstitutionDialog` Step 1 in Dental App to `Institution Type = Clinic` and `Service Capability = Dental Clinic` while keeping `Ownership` editable, and resolved pre-existing dropdown/scrollbar/action-bar layout overflows.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.23` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.21] - 2026-12-10 (prod-dental, Build 47)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 47`, `prod-dental`) — Display Actual HCP Submission Workplace in HCP Account Dashboard & Remove `Manila Doctors Hospital` Fallback
 - **What's New (Summary)**: Fixed the HCP Account dashboard Institution column in Production so it always displays each doctor's real submitted workplace instead of falling back to `Manila Doctors Hospital`.

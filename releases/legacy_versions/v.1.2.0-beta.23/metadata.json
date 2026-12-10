@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.23",
+  "versionName": "1.2.0",
+  "buildNumber": 50,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.23",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted fix/propose_institution_duplicate via staging-dental (v.1.2.0-beta.22): added live server-wide case-insensitive Institution duplicate guard across all institution_types and non-rejected workflow states",
+    "Auto-locked Propose New Institution Step 1 in Dental App to Institution Type = Clinic and Service Capability = Dental Clinic while keeping Ownership editable",
+    "Fixed dropdown header overflow, Scrollbar controller assertion, and action bar overflow in ProposeInstitutionDialog",
+    "Preserved Environment.production (hris.pmii-marketing.com), dynamic HCP Practice, 5 opt_* consent fields, Step 1 signature scroll lock, Review Tab Summary, Local Drafts, Step 3 Survey Questionnaire, Employee.branch mapping, PSGC Location alignment, and HCP Account workplace hydration"
+  ]
+}
