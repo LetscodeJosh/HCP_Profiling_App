@@ -3244,6 +3244,7 @@ class ApiService extends ChangeNotifier {
     String? region,
     required String city,
     required String province,
+    String? barangay,
     String? ownership,
     String? institutionType,
     String? serviceCapability,
@@ -3256,8 +3257,14 @@ class ApiService extends ChangeNotifier {
     final cleanWp = workplaceName.trim();
     final resolvedCity = LocationResolver.resolveCityName(city);
     final resolvedProv = LocationResolver.resolveProvinceName(province);
-    final cityId = LocationResolver.resolveCityId(city);
+    final cityId = LocationResolver.resolveCityId(city, null, province);
     final provId = LocationResolver.resolveProvinceId(province);
+    final brgyId = (barangay != null && barangay.trim().isNotEmpty)
+        ? LocationResolver.resolveBarangayId(barangay, cityFilter: cityId.isNotEmpty ? cityId : city, provinceFilter: province)
+        : '';
+    final resolvedBrgy = brgyId.isNotEmpty
+        ? LocationResolver.resolveBarangayName(brgyId)
+        : (barangay?.trim() ?? '');
 
     // Resolve Region: explicit selection, or auto-derived from province
     String regId = LocationResolver.resolveRegionId(region);
@@ -3288,6 +3295,7 @@ class ApiService extends ChangeNotifier {
         regionName: resolvedReg.isNotEmpty ? resolvedReg : region,
         provinceName: resolvedProv.isNotEmpty ? resolvedProv : province,
         cityMunicipality: resolvedCity.isNotEmpty ? resolvedCity : city,
+        barangayName: resolvedBrgy.isNotEmpty ? resolvedBrgy : barangay,
         streetAddress: streetAddress,
         rawRegionName: regId.isNotEmpty ? regId : region,
         rawProvinceName: provId.isNotEmpty ? provId : province,
@@ -3321,6 +3329,7 @@ class ApiService extends ChangeNotifier {
           'region': region,
           'city': city,
           'province': province,
+          if (barangay != null && barangay.trim().isNotEmpty) 'barangay': barangay.trim(),
           'streetAddress': streetAddress,
           'ownership': ownership,
           'institutionType': institutionType,
@@ -3356,16 +3365,18 @@ class ApiService extends ChangeNotifier {
 
     await ensureCsrfToken();
 
-    // In ERPNext, region_name, province_name and city_municipality link to PSGC Location (e.g. 1380200000 or 1380200000C)
+    // In ERPNext, region_name, province_name, city_municipality, and barangay_name link to PSGC Location
     final bool validRegId = regId.isNotEmpty && RegExp(r'^\d{9,10}[A-Za-z]?$').hasMatch(regId);
     final bool validCityId = cityId.isNotEmpty && RegExp(r'^\d{9,10}[A-Za-z]?$').hasMatch(cityId);
     final bool validProvId = provId.isNotEmpty && RegExp(r'^\d{9,10}[A-Za-z]?$').hasMatch(provId);
+    final bool validBrgyId = brgyId.isNotEmpty && RegExp(r'^\d{9,10}[A-Za-z]?$').hasMatch(brgyId);
 
     final payload = <String, dynamic>{
       'institution_name': cleanWp,
       if (validRegId) 'region_name': regId,
       if (validCityId) 'city_municipality': cityId,
       if (validProvId) 'province_name': provId,
+      if (validBrgyId) 'barangay_name': brgyId,
       if (streetAddress != null && streetAddress.trim().isNotEmpty) 'street_address': streetAddress.trim(),
       if (ownership != null) 'ownership': ownership,
       if (institutionType != null) 'institution_type': institutionType,
@@ -8566,6 +8577,7 @@ class ApiService extends ChangeNotifier {
                 region: p['region']?.toString(),
                 city: (p['city'] ?? '').toString(),
                 province: (p['province'] ?? '').toString(),
+                barangay: p['barangay']?.toString(),
                 streetAddress: p['streetAddress']?.toString(),
                 ownership: p['ownership']?.toString(),
                 institutionType: p['institutionType']?.toString(),
@@ -11235,6 +11247,73 @@ class ApiService extends ChangeNotifier {
       } catch (_) {}
       rethrow;
     }
+  }
+
+  /// Retrieve Barangays for a specific City/Municipality from ERPNext `PSGC Location` tree (on-demand + disk cache).
+  Future<List<String>> fetchPsgcBarangaysForCity(
+    String cityNameOrCode, {
+    String? provinceFilter,
+  }) async {
+    final cityId = LocationResolver.resolveCityId(cityNameOrCode, null, provinceFilter);
+    final existing = LocationResolver.getBarangaysForCity(
+      cityId.isNotEmpty ? cityId : cityNameOrCode,
+      provinceFilter: provinceFilter,
+    );
+    if (cityId == '2090101000' || cityNameOrCode.trim().toLowerCase() == 'no city') {
+      return existing.isNotEmpty ? existing : const ['NO BARANGAY'];
+    }
+    if (cityId.isEmpty || !RegExp(r'^\d{9,10}[A-Za-z]?$').hasMatch(cityId)) {
+      return existing;
+    }
+
+    final cacheName = 'psgc_brgy_${cityId.replaceAll(RegExp(r'[^A-Za-z0-9_]'), '_')}.json';
+    if (_isOffline) {
+      if (existing.isNotEmpty) return existing;
+      final cached = await _readFromCache(cacheName);
+      if (cached != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(cached);
+          final list = dataList.map((j) => PsgcLocation.fromJson(Map<String, dynamic>.from(j as Map))).toList();
+          LocationResolver.registerPsgcLocations(list);
+          return list.map((b) => b.locationLabel.trim()).where((s) => s.isNotEmpty).toSet().toList();
+        } catch (_) {}
+      }
+      return [];
+    }
+
+    try {
+      final filtersJson = jsonEncode([
+        ['parent_psgc_location', '=', cityId],
+        ['location_type', '=', 'Barangay'],
+      ]);
+      const fieldsJson = '["name","location_label","location_type","parent_psgc_location","psgc_code","is_group"]';
+      final url = Uri.parse(
+        '$baseUrl/api/resource/PSGC%20Location?fields=${Uri.encodeQueryComponent(fieldsJson)}&filters=${Uri.encodeQueryComponent(filtersJson)}&limit_page_length=500&order_by=location_label%20asc',
+      );
+      final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      if (resp.statusCode == 200) {
+        final body = jsonDecode(resp.body);
+        final List<dynamic> dataList = body['data'] ?? [];
+        if (dataList.isNotEmpty) {
+          await _writeToCache(cacheName, jsonEncode(dataList));
+          final list = dataList.map((j) => PsgcLocation.fromJson(Map<String, dynamic>.from(j as Map))).toList();
+          LocationResolver.registerPsgcLocations(list);
+          return list.map((b) => b.locationLabel.trim()).where((s) => s.isNotEmpty).toSet().toList();
+        }
+      }
+    } catch (e) {
+      AppLogger.d('ApiService', 'Fetch PSGC barangays ($cityId) error: $e');
+      final cached = await _readFromCache(cacheName);
+      if (cached != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(cached);
+          final list = dataList.map((j) => PsgcLocation.fromJson(Map<String, dynamic>.from(j as Map))).toList();
+          LocationResolver.registerPsgcLocations(list);
+          return list.map((b) => b.locationLabel.trim()).where((s) => s.isNotEmpty).toSet().toList();
+        } catch (_) {}
+      }
+    }
+    return existing;
   }
 
   /// Sanitizes `survey_template`, `survey_response`, and `answers` (`HCP Profile Submission Answer`)

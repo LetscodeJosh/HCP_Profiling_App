@@ -1126,17 +1126,24 @@ class LocationResolver {
   static final Map<String, String> _dynamicPsgcLocations = {};
   static final Map<String, String> _dynamicHcpTypes = {};
 
-  // Structured PSGC Collections and Parent-Child Mappings (1,772 official Philippine locations)
+  // Structured PSGC Collections and Parent-Child Mappings (synced 1:1 with ERPNext PSGC Location tree)
   static final List<PsgcLocation> _psgcLocations = [];
   static final Map<String, PsgcLocation> _psgcById = {};
   static final Map<String, PsgcLocation> _psgcByLabelLower = {};
+  static final Map<String, PsgcLocation> _psgcRegionByLabelLower = {};
+  static final Map<String, PsgcLocation> _psgcProvinceByLabelLower = {};
+  static final Map<String, PsgcLocation> _psgcCityByLabelLower = {};
+  static final Map<String, PsgcLocation> _psgcBarangayByLabelLower = {};
   static final List<PsgcLocation> _psgcRegions = [];
   static final List<PsgcLocation> _psgcProvinces = [];
   static final List<PsgcLocation> _psgcCities = [];
+  static final List<PsgcLocation> _psgcBarangays = [];
   static final Map<String, List<PsgcLocation>> _psgcProvincesByRegion = {};
   static final Map<String, List<PsgcLocation>> _psgcCitiesByProvince = {};
+  static final Map<String, List<PsgcLocation>> _psgcBarangaysByCity = {};
   static final Map<String, PsgcLocation> _provinceToRegionMap = {};
   static final Map<String, PsgcLocation> _cityToProvinceMap = {};
+  static final Map<String, PsgcLocation> _barangayToCityMap = {};
   static bool _isPsgcInitialized = false;
 
   static const Map<String, String> _staticHcpTypes = {
@@ -1404,11 +1411,11 @@ class LocationResolver {
     GeographicUnit('Capiz', '0601900000'),
     GeographicUnit('Guimaras', '0607900000'),
     GeographicUnit('Iloilo', '0603000000'),
-    GeographicUnit('Negros Occidental', '0604500000'),
     GeographicUnit('Bohol', '0701200000'),
     GeographicUnit('Cebu', '0702200000'),
-    GeographicUnit('Negros Oriental', '0704600000'),
-    GeographicUnit('Siquijor', '0706100000'),
+    GeographicUnit('Negros Occidental', '1804500000'),
+    GeographicUnit('Negros Oriental', '1804600000'),
+    GeographicUnit('Siquijor', '1806100000'),
     GeographicUnit('Eastern Samar', '0802600000'),
     GeographicUnit('Leyte', '0803700000'),
     GeographicUnit('Northern Samar', '0804800000'),
@@ -1440,6 +1447,8 @@ class LocationResolver {
     GeographicUnit('Basilan', '1900700000'),
     GeographicUnit('Lanao del Sur', '1903600000'),
     GeographicUnit('Maguindanao', '1903800000'),
+    GeographicUnit('Maguindanao del Norte', '1908700000'),
+    GeographicUnit('Maguindanao del Sur', '1908800000'),
     GeographicUnit('Sulu', '1906600000'),
     GeographicUnit('Tawi-Tawi', '1907000000'),
     GeographicUnit('Abra', '1400100000'),
@@ -1465,14 +1474,14 @@ class LocationResolver {
     GeographicUnit('Metro Manila-Taguig', '1381500000'),
     GeographicUnit('Metro Manila-Valenzuela', '1381600000'),
     GeographicUnit('Metro Manila-Pateros', '1381701000'),
+    GeographicUnit('NO PROVINCE', '2000700000'),
   ];
 
   static const List<GeographicUnit> standardRegions = [
     GeographicUnit('Region I (Ilocos Region)', '0100000000'),
     GeographicUnit('Region II (Cagayan Valley)', '0200000000'),
     GeographicUnit('Region III (Central Luzon)', '0300000000'),
-    GeographicUnit('CALABARZON', '0400000000'),
-    GeographicUnit('MIMAROPA Region', '1700000000'),
+    GeographicUnit('Region IV-A (CALABARZON)', '0400000000'),
     GeographicUnit('Region V (Bicol Region)', '0500000000'),
     GeographicUnit('Region VI (Western Visayas)', '0600000000'),
     GeographicUnit('Region VII (Central Visayas)', '0700000000'),
@@ -1481,10 +1490,13 @@ class LocationResolver {
     GeographicUnit('Region X (Northern Mindanao)', '1000000000'),
     GeographicUnit('Region XI (Davao Region)', '1100000000'),
     GeographicUnit('Region XII (SOCCSKSARGEN)', '1200000000'),
-    GeographicUnit('Region XIII (Caraga)', '1600000000'),
-    GeographicUnit('BARMM', '1900000000'),
-    GeographicUnit('CAR', '1400000000'),
     GeographicUnit('NCR', '1300000000'),
+    GeographicUnit('CAR', '1400000000'),
+    GeographicUnit('Region XIII (Caraga)', '1600000000'),
+    GeographicUnit('MIMAROPA Region', '1700000000'),
+    GeographicUnit('Negros Island Region (NIR)', '1800000000'),
+    GeographicUnit('BARMM', '1900000000'),
+    GeographicUnit('NO REGION', '2000000000'),
   ];
 
   static const List<GeographicUnit> standardCities = [
@@ -1668,13 +1680,14 @@ class LocationResolver {
     GeographicUnit('Lapu-Lapu City', '0702226000'),
     GeographicUnit('Davao City', '1102404000'),
     GeographicUnit('Iloilo City', '0603010000'),
-    GeographicUnit('Bacolod City', '0604501000'),
+    GeographicUnit('Bacolod City', '1830200000'),
     GeographicUnit('Cagayan de Oro City', '1004305000'),
     GeographicUnit('Zamboanga City', '0907332000'),
     GeographicUnit('General Santos City', '1206303000'),
     GeographicUnit('Baguio City', '1401102000'),
     GeographicUnit('Laoag City', '0102812000'),
     GeographicUnit('Vigan City', '0102921000'),
+    GeographicUnit('NO CITY', '2090101000'),
   ];
 
   // Dynamic registration methods
@@ -1719,50 +1732,127 @@ class LocationResolver {
   }
 
   static void registerPsgcLocations(Iterable<PsgcLocation> list) {
-    for (var p in list) {
-      if (p.name.isNotEmpty && p.locationLabel.isNotEmpty) {
-        final label = p.locationLabel.trim();
-        _dynamicPsgcLocations[p.name] = label;
-        _dynamicPsgcLocations[p.name.toLowerCase()] = label;
-        if (p.psgcCode != null && p.psgcCode!.isNotEmpty) {
-          _dynamicPsgcLocations[p.psgcCode!] = label;
-          _dynamicPsgcLocations[p.psgcCode!.toLowerCase()] = label;
-        }
+    final incoming = list.toList();
+    if (incoming.isEmpty) return;
 
-        _psgcById[p.name] = p;
-        _psgcByLabelLower[label.toLowerCase()] = p;
-        if (p.psgcCode != null && p.psgcCode!.isNotEmpty) {
-          _psgcById[p.psgcCode!] = p;
-        }
+    // Ensure NO BARANGAY (2090101002) is always registered whenever NO CITY (2090101000) is present
+    final bool hasNoCity = incoming.any((p) => p.name.trim() == '2090101000');
+    final bool hasNoBarangay = incoming.any((p) => p.name.trim() == '2090101002');
+    if (hasNoCity && !hasNoBarangay && !_psgcById.containsKey('2090101002')) {
+      incoming.add(PsgcLocation(
+        name: '2090101002',
+        locationLabel: 'NO BARANGAY',
+        locationType: 'Barangay',
+        parentPsgcLocation: '2090101000',
+        psgcCode: '2090101002',
+        isGroup: false,
+      ));
+    }
 
-        if (!_psgcLocations.any((loc) => loc.name == p.name)) {
-          _psgcLocations.add(p);
-        }
+    for (var rawLoc in incoming) {
+      final cleanName = rawLoc.name.trim();
+      final label = rawLoc.locationLabel.trim();
+      if (cleanName.isEmpty || label.isEmpty) continue;
 
-        final type = p.locationType.toLowerCase();
-        if (type == 'region') {
-          if (!_psgcRegions.any((r) => r.name == p.name)) {
-            _psgcRegions.add(p);
+      final p = PsgcLocation(
+        name: cleanName,
+        locationLabel: label,
+        locationType: rawLoc.locationType.trim(),
+        parentPsgcLocation: rawLoc.parentPsgcLocation?.trim(),
+        psgcCode: rawLoc.psgcCode?.trim(),
+        isGroup: rawLoc.isGroup,
+      );
+
+      final existing = _psgcById[p.name];
+      final oldParent = existing?.parentPsgcLocation;
+
+      _dynamicPsgcLocations[p.name] = label;
+      _dynamicPsgcLocations[p.name.toLowerCase()] = label;
+      if (p.psgcCode != null && p.psgcCode!.isNotEmpty) {
+        _dynamicPsgcLocations[p.psgcCode!] = label;
+        _dynamicPsgcLocations[p.psgcCode!.toLowerCase()] = label;
+      }
+
+      _psgcById[p.name] = p;
+      _psgcByLabelLower[label.toLowerCase()] = p;
+      if (p.psgcCode != null && p.psgcCode!.isNotEmpty) {
+        _psgcById[p.psgcCode!] = p;
+      }
+
+      final locIdx = _psgcLocations.indexWhere((loc) => loc.name == p.name);
+      if (locIdx >= 0) {
+        _psgcLocations[locIdx] = p;
+      } else {
+        _psgcLocations.add(p);
+      }
+
+      final type = p.locationType.toLowerCase();
+      if (type == 'region') {
+        _psgcRegionByLabelLower[label.toLowerCase()] = p;
+        final idx = _psgcRegions.indexWhere((r) => r.name == p.name);
+        if (idx >= 0) {
+          _psgcRegions[idx] = p;
+        } else {
+          _psgcRegions.add(p);
+        }
+      } else if (type == 'province') {
+        _psgcProvinceByLabelLower[label.toLowerCase()] = p;
+        final idx = _psgcProvinces.indexWhere((pr) => pr.name == p.name);
+        if (idx >= 0) {
+          _psgcProvinces[idx] = p;
+        } else {
+          _psgcProvinces.add(p);
+        }
+        if (oldParent != null && oldParent.isNotEmpty && oldParent != p.parentPsgcLocation) {
+          _psgcProvincesByRegion[oldParent]?.removeWhere((pr) => pr.name == p.name);
+        }
+        if (p.parentPsgcLocation != null && p.parentPsgcLocation!.isNotEmpty) {
+          final bucket = _psgcProvincesByRegion.putIfAbsent(p.parentPsgcLocation!, () => []);
+          final bIdx = bucket.indexWhere((pr) => pr.name == p.name);
+          if (bIdx >= 0) {
+            bucket[bIdx] = p;
+          } else {
+            bucket.add(p);
           }
-        } else if (type == 'province') {
-          if (!_psgcProvinces.any((pr) => pr.name == p.name)) {
-            _psgcProvinces.add(p);
+        }
+      } else if (type == 'city') {
+        _psgcCityByLabelLower[label.toLowerCase()] = p;
+        final idx = _psgcCities.indexWhere((c) => c.name == p.name);
+        if (idx >= 0) {
+          _psgcCities[idx] = p;
+        } else {
+          _psgcCities.add(p);
+        }
+        if (oldParent != null && oldParent.isNotEmpty && oldParent != p.parentPsgcLocation) {
+          _psgcCitiesByProvince[oldParent]?.removeWhere((c) => c.name == p.name);
+        }
+        if (p.parentPsgcLocation != null && p.parentPsgcLocation!.isNotEmpty) {
+          final bucket = _psgcCitiesByProvince.putIfAbsent(p.parentPsgcLocation!, () => []);
+          final bIdx = bucket.indexWhere((c) => c.name == p.name);
+          if (bIdx >= 0) {
+            bucket[bIdx] = p;
+          } else {
+            bucket.add(p);
           }
-          if (p.parentPsgcLocation != null && p.parentPsgcLocation!.isNotEmpty) {
-            _psgcProvincesByRegion.putIfAbsent(p.parentPsgcLocation!, () => []);
-            if (!_psgcProvincesByRegion[p.parentPsgcLocation!]!.any((pr) => pr.name == p.name)) {
-              _psgcProvincesByRegion[p.parentPsgcLocation!]!.add(p);
-            }
-          }
-        } else if (type == 'city') {
-          if (!_psgcCities.any((c) => c.name == p.name)) {
-            _psgcCities.add(p);
-          }
-          if (p.parentPsgcLocation != null && p.parentPsgcLocation!.isNotEmpty) {
-            _psgcCitiesByProvince.putIfAbsent(p.parentPsgcLocation!, () => []);
-            if (!_psgcCitiesByProvince[p.parentPsgcLocation!]!.any((c) => c.name == p.name)) {
-              _psgcCitiesByProvince[p.parentPsgcLocation!]!.add(p);
-            }
+        }
+      } else if (type == 'barangay') {
+        _psgcBarangayByLabelLower[label.toLowerCase()] = p;
+        final idx = _psgcBarangays.indexWhere((b) => b.name == p.name);
+        if (idx >= 0) {
+          _psgcBarangays[idx] = p;
+        } else {
+          _psgcBarangays.add(p);
+        }
+        if (oldParent != null && oldParent.isNotEmpty && oldParent != p.parentPsgcLocation) {
+          _psgcBarangaysByCity[oldParent]?.removeWhere((b) => b.name == p.name);
+        }
+        if (p.parentPsgcLocation != null && p.parentPsgcLocation!.isNotEmpty) {
+          final bucket = _psgcBarangaysByCity.putIfAbsent(p.parentPsgcLocation!, () => []);
+          final bIdx = bucket.indexWhere((b) => b.name == p.name);
+          if (bIdx >= 0) {
+            bucket[bIdx] = p;
+          } else {
+            bucket.add(p);
           }
         }
       }
@@ -1782,6 +1872,14 @@ class LocationResolver {
         final prov = _psgcById[city.parentPsgcLocation!]!;
         _cityToProvinceMap[city.name] = prov;
         _cityToProvinceMap[city.locationLabel.trim().toLowerCase()] = prov;
+      }
+    }
+
+    for (var brgy in _psgcBarangays) {
+      if (brgy.parentPsgcLocation != null && _psgcById.containsKey(brgy.parentPsgcLocation!)) {
+        final city = _psgcById[brgy.parentPsgcLocation!]!;
+        _barangayToCityMap[brgy.name] = city;
+        _barangayToCityMap[brgy.locationLabel.trim().toLowerCase()] = city;
       }
     }
 
@@ -1833,16 +1931,17 @@ class LocationResolver {
     }
   }
 
-  /// Returns all official Regions from PSGC (18 regions)
+  /// Returns all official Regions from PSGC (19 regions matching ERPNext PSGC Location tree, including NO REGION)
   static List<String> getRegions() {
     _ensurePsgcSynchronousFallback();
     if (_psgcRegions.isNotEmpty) {
-      return _psgcRegions.map((r) => r.locationLabel).toList();
+      return _psgcRegions.map((r) => r.locationLabel.trim()).toList();
     }
     return standardRegions.map((r) => r.name).toList();
   }
 
-  /// Returns strictly the Provinces belonging to the specified Region.
+  /// Returns strictly the Provinces belonging to the specified Region (1:1 with ERPNext PSGC Location tree).
+  /// Never injects a synthetic standalone "Metro Manila" option under NCR.
   /// If [regionNameOrCode] is null or empty, returns all Provinces in the Philippines.
   static List<String> getProvincesForRegion(String? regionNameOrCode) {
     _ensurePsgcSynchronousFallback();
@@ -1850,51 +1949,37 @@ class LocationResolver {
     if (regInput.isEmpty) {
       if (_psgcProvinces.isNotEmpty) {
         final list = <String>[];
-        list.add('Metro Manila');
         for (var p in _psgcProvinces) {
-          if (!list.contains(p.locationLabel)) {
-            list.add(p.locationLabel);
+          final lbl = p.locationLabel.trim();
+          if (lbl.isNotEmpty && !list.contains(lbl)) {
+            list.add(lbl);
           }
         }
         return list;
       }
-      final list = standardProvinces.map((p) => p.name).toList();
-      if (!list.contains('Metro Manila')) list.insert(0, 'Metro Manila');
-      return list;
+      return standardProvinces.map((p) => p.name).toList();
     }
 
     final regId = resolveRegionId(regInput);
     if (_psgcProvincesByRegion.containsKey(regId)) {
-      final list = _psgcProvincesByRegion[regId]!.map((p) => p.locationLabel).toList();
-      if (regId == '1300000000' || regInput.toLowerCase().contains('ncr') || regInput.toLowerCase().contains('capital')) {
-        if (!list.contains('Metro Manila')) {
-          list.insert(0, 'Metro Manila');
-        }
-      }
-      return list;
+      return _psgcProvincesByRegion[regId]!.map((p) => p.locationLabel.trim()).toList();
     }
 
-    // Fallback using 2-digit PSGC prefix
-    if (regId.length >= 2) {
+    // Fallback using 2-digit PSGC prefix (only when regId is a numeric PSGC code)
+    if (RegExp(r'^\d{2,}').hasMatch(regId)) {
       final prefix = regId.substring(0, 2);
       if (_psgcProvinces.isNotEmpty) {
         final list = _psgcProvinces
             .where((p) => p.name.startsWith(prefix) || (p.psgcCode != null && p.psgcCode!.startsWith(prefix)))
-            .map((p) => p.locationLabel)
+            .map((p) => p.locationLabel.trim())
             .toList();
-        if (prefix == '13' && !list.contains('Metro Manila')) {
-          list.insert(0, 'Metro Manila');
-        }
         if (list.isNotEmpty) return list;
       }
       final standard = standardProvinces.where((p) => p.code.startsWith(prefix)).map((p) => p.name).toList();
-      if (prefix == '13' && !standard.contains('Metro Manila')) {
-        standard.insert(0, 'Metro Manila');
-      }
-      return standard;
+      if (standard.isNotEmpty) return standard;
     }
 
-    return standardProvinces.map((p) => p.name).toList();
+    return [];
   }
 
   /// Returns strictly the Cities / Municipalities belonging to the specified Province.
@@ -1904,17 +1989,17 @@ class LocationResolver {
     final provInput = provinceNameOrCode?.trim() ?? '';
     if (provInput.isEmpty) {
       if (_psgcCities.isNotEmpty) {
-        return _psgcCities.map((c) => c.locationLabel).toSet().toList();
+        return _psgcCities.map((c) => c.locationLabel.trim()).toSet().toList();
       }
       return standardCities.map((c) => c.name).toSet().toList();
     }
 
-    // Handle "Metro Manila" umbrella province -> returns all NCR cities
+    // Backward-compatible legacy alias if a historical record stores standalone "Metro Manila"
     if (provInput.toLowerCase() == 'metro manila' || provInput.toLowerCase().contains('national capital')) {
       if (_psgcCities.isNotEmpty) {
         final ncrCities = _psgcCities
             .where((c) => c.name.startsWith('13') || (c.parentPsgcLocation != null && c.parentPsgcLocation!.startsWith('13')))
-            .map((c) => c.locationLabel)
+            .map((c) => c.locationLabel.trim())
             .toSet()
             .toList();
         if (ncrCities.isNotEmpty) return ncrCities;
@@ -1922,28 +2007,29 @@ class LocationResolver {
       return standardCities.where((c) => c.code.startsWith('13')).map((c) => c.name).toSet().toList();
     }
 
-    // Lookup province record by ID or label
-    PsgcLocation? provLoc;
-    final provId = resolveProvinceId(provInput);
-    if (_psgcById.containsKey(provId)) {
+    // Lookup province strictly from Province-scoped indexes first (prevents collision with same-named City, e.g. Siquijor)
+    PsgcLocation? provLoc = _psgcProvinceByLabelLower[provInput.toLowerCase()];
+    if (provLoc == null && _psgcById.containsKey(provInput) && _psgcById[provInput]!.locationType.toLowerCase() == 'province') {
+      provLoc = _psgcById[provInput];
+    }
+    final provId = provLoc?.name ?? resolveProvinceId(provInput);
+    if (provLoc == null && _psgcById.containsKey(provId) && _psgcById[provId]!.locationType.toLowerCase() == 'province') {
       provLoc = _psgcById[provId];
-    } else if (_psgcByLabelLower.containsKey(provInput.toLowerCase())) {
-      provLoc = _psgcByLabelLower[provInput.toLowerCase()];
     }
 
     final targetProvId = provLoc?.name ?? provId;
     if (_psgcCitiesByProvince.containsKey(targetProvId)) {
-      final cities = _psgcCitiesByProvince[targetProvId]!.map((c) => c.locationLabel).toSet().toList();
+      final cities = _psgcCitiesByProvince[targetProvId]!.map((c) => c.locationLabel.trim()).toSet().toList();
       if (cities.isNotEmpty) return cities;
     }
 
-    // Fallback: match by 4-digit PSGC prefix
-    if (targetProvId.length >= 4) {
-      final prefix = targetProvId.substring(0, 4);
+    // Fallback: match by 5-digit PSGC province prefix (only for numeric codes)
+    if (RegExp(r'^\d{5,}').hasMatch(targetProvId)) {
+      final prefix = targetProvId.substring(0, 5);
       if (_psgcCities.isNotEmpty) {
         final cities = _psgcCities
             .where((c) => c.name.startsWith(prefix) || (c.parentPsgcLocation != null && c.parentPsgcLocation!.startsWith(prefix)))
-            .map((c) => c.locationLabel)
+            .map((c) => c.locationLabel.trim())
             .toSet()
             .toList();
         if (cities.isNotEmpty) return cities;
@@ -1951,6 +2037,24 @@ class LocationResolver {
       return standardCities.where((c) => c.code.startsWith(prefix)).map((c) => c.name).toSet().toList();
     }
 
+    return [];
+  }
+
+  /// Returns strictly the Barangays registered under the specified City / Municipality.
+  /// Works offline immediately for `NO CITY` (`2090101000` -> `['NO BARANGAY']`) and for any city
+  /// whose Barangays have been fetched from ERPNext `PSGC Location`.
+  static List<String> getBarangaysForCity(String? cityNameOrCode, {String? provinceFilter}) {
+    _ensurePsgcSynchronousFallback();
+    final cityInput = cityNameOrCode?.trim() ?? '';
+    if (cityInput.isEmpty) return [];
+
+    final cityId = resolveCityId(cityInput, null, provinceFilter);
+    if (cityId.isNotEmpty && _psgcBarangaysByCity.containsKey(cityId)) {
+      return _psgcBarangaysByCity[cityId]!.map((b) => b.locationLabel.trim()).toSet().toList();
+    }
+    if (cityId == '2090101000' || cityInput.toLowerCase() == 'no city') {
+      return const ['NO BARANGAY'];
+    }
     return [];
   }
 
@@ -3744,31 +3848,36 @@ class LocationResolver {
   }
 
 
-  /// Resolve a Province name (e.g. "Metro Manila", "Bulacan") to its ERPNext Link ID / PSGC Code
+  /// Resolve a Province name (e.g. "Cavite", "Metro Manila-Makati", "NO PROVINCE") to its ERPNext Link ID / PSGC Code
   static String resolveProvinceId(String? raw, [List<PsgcLocation>? dynamicLocations]) {
     if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
+    _ensurePsgcSynchronousFallback();
     final trimmed = raw.trim();
     final lower = trimmed.toLowerCase();
 
-    // 1. Check dynamic locations from ERPNext
+    // 1. Check dynamic locations from ERPNext (preferring Province type)
     if (dynamicLocations != null && dynamicLocations.isNotEmpty) {
-      final match = dynamicLocations.firstWhere(
-        (loc) => loc.locationLabel.toLowerCase() == lower ||
-                 loc.name.toLowerCase() == lower ||
-                 (loc.psgcCode != null && loc.psgcCode == trimmed),
+      final provMatch = dynamicLocations.firstWhere(
+        (loc) =>
+            loc.locationType.toLowerCase() == 'province' &&
+            (loc.locationLabel.trim().toLowerCase() == lower ||
+                loc.name.toLowerCase() == lower ||
+                (loc.psgcCode != null && loc.psgcCode == trimmed)),
         orElse: () => PsgcLocation(name: '', locationLabel: '', locationType: ''),
       );
-      if (match.name.isNotEmpty) return match.name;
+      if (provMatch.name.isNotEmpty) return provMatch.name;
     }
 
-    // 2. Check in-memory registered PSGC locations
-    for (var entry in _dynamicPsgcLocations.entries) {
-      if (entry.value.toLowerCase() == lower || entry.key.toLowerCase() == lower) {
-        return entry.key;
-      }
+    // 2. Check strictly Province-typed PSGC index first (prevents City collision like Siquijor)
+    if (_psgcById.containsKey(trimmed) && _psgcById[trimmed]!.locationType.toLowerCase() == 'province') {
+      return _psgcById[trimmed]!.name;
     }
+    if (_psgcProvinceByLabelLower.containsKey(lower)) {
+      return _psgcProvinceByLabelLower[lower]!.name;
+    }
+    if (lower == 'no province') return '2000700000';
 
-    // 3. Known ERPNext Province aliases
+    // 3. Known ERPNext Province aliases (includes legacy standalone "Metro Manila" compatibility)
     if (lower == 'metro manila' || lower == 'ncr' || lower == 'national capital region' || lower == 'metro manila-manila' || lower == 'manila') {
       return '1380600000';
     }
@@ -3837,29 +3946,49 @@ class LocationResolver {
     return trimmed;
   }
 
-  /// Resolve a City/Municipality name (e.g. "Ermita", "Manila City") to its ERPNext Link ID / PSGC Code
-  static String resolveCityId(String? raw, [List<PsgcLocation>? dynamicLocations]) {
+  /// Resolve a City/Municipality name (e.g. "Ermita", "Calamba City", "NO CITY") to its ERPNext Link ID / PSGC Code
+  static String resolveCityId(String? raw, [List<PsgcLocation>? dynamicLocations, String? provinceFilter]) {
     if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
+    _ensurePsgcSynchronousFallback();
     final trimmed = raw.trim();
     final lower = trimmed.toLowerCase();
 
-    // 1. Check dynamic locations from ERPNext
-    if (dynamicLocations != null && dynamicLocations.isNotEmpty) {
-      final match = dynamicLocations.firstWhere(
-        (loc) => loc.locationLabel.toLowerCase() == lower ||
-                 loc.name.toLowerCase() == lower ||
-                 (loc.psgcCode != null && loc.psgcCode == trimmed),
-        orElse: () => PsgcLocation(name: '', locationLabel: '', locationType: ''),
-      );
-      if (match.name.isNotEmpty) return match.name;
-    }
-
-    // 2. Check in-memory registered PSGC locations
-    for (var entry in _dynamicPsgcLocations.entries) {
-      if (entry.value.toLowerCase() == lower || entry.key.toLowerCase() == lower) {
-        return entry.key;
+    // 0. If provinceFilter is given, check strictly within that province's cities first
+    if (provinceFilter != null && provinceFilter.trim().isNotEmpty) {
+      final provId = resolveProvinceId(provinceFilter, dynamicLocations);
+      final scoped = _psgcCitiesByProvince[provId];
+      if (scoped != null && scoped.isNotEmpty) {
+        for (final c in scoped) {
+          if (c.locationLabel.trim().toLowerCase() == lower ||
+              c.name.toLowerCase() == lower ||
+              (c.psgcCode != null && c.psgcCode == trimmed)) {
+            return c.name;
+          }
+        }
       }
     }
+
+    // 1. Check dynamic locations from ERPNext (preferring City type)
+    if (dynamicLocations != null && dynamicLocations.isNotEmpty) {
+      final cityMatch = dynamicLocations.firstWhere(
+        (loc) =>
+            loc.locationType.toLowerCase() == 'city' &&
+            (loc.locationLabel.trim().toLowerCase() == lower ||
+                loc.name.toLowerCase() == lower ||
+                (loc.psgcCode != null && loc.psgcCode == trimmed)),
+        orElse: () => PsgcLocation(name: '', locationLabel: '', locationType: ''),
+      );
+      if (cityMatch.name.isNotEmpty) return cityMatch.name;
+    }
+
+    // 2. Check strictly City-typed PSGC index first
+    if (_psgcById.containsKey(trimmed) && _psgcById[trimmed]!.locationType.toLowerCase() == 'city') {
+      return _psgcById[trimmed]!.name;
+    }
+    if (_psgcCityByLabelLower.containsKey(lower)) {
+      return _psgcCityByLabelLower[lower]!.name;
+    }
+    if (lower == 'no city') return '2090101000';
 
     // 3. Known ERPNext City / District aliases
     if (lower == 'ermita') {
@@ -3972,25 +4101,149 @@ class LocationResolver {
     return trimmed;
   }
 
-  /// Resolve a Region name to its ERPNext Link ID / PSGC Code
-  static String resolveRegionId(String? raw, [List<PsgcLocation>? dynamicLocations]) {
+  /// Resolve a Barangay name or PSGC ID to its ERPNext Link ID / PSGC Code
+  static String resolveBarangayId(
+    String? raw, {
+    String? cityFilter,
+    String? provinceFilter,
+    List<PsgcLocation>? dynamicLocations,
+  }) {
     if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
+    _ensurePsgcSynchronousFallback();
     final trimmed = raw.trim();
-    if (RegExp(r'^\d{10}$').hasMatch(trimmed)) return trimmed;
+    final lower = trimmed.toLowerCase();
 
+    if (RegExp(r'^\d{9,10}[A-Za-z]?$').hasMatch(trimmed)) return trimmed;
+    if (lower == 'no barangay') return '2090101002';
+
+    // 1. Scoped lookup inside selected City's barangays first
+    if (cityFilter != null && cityFilter.trim().isNotEmpty) {
+      final cityId = resolveCityId(cityFilter, dynamicLocations, provinceFilter);
+      final scoped = _psgcBarangaysByCity[cityId];
+      if (scoped != null && scoped.isNotEmpty) {
+        for (final b in scoped) {
+          if (b.locationLabel.trim().toLowerCase() == lower ||
+              b.name.toLowerCase() == lower ||
+              (b.psgcCode != null && b.psgcCode == trimmed)) {
+            return b.name;
+          }
+        }
+      }
+    }
+
+    // 2. Dynamic locations passed in
     if (dynamicLocations != null && dynamicLocations.isNotEmpty) {
       final match = dynamicLocations.firstWhere(
-        (loc) => loc.locationLabel.toLowerCase() == trimmed.toLowerCase() || loc.name.toLowerCase() == trimmed.toLowerCase(),
+        (loc) =>
+            loc.locationType.toLowerCase() == 'barangay' &&
+            (loc.locationLabel.trim().toLowerCase() == lower ||
+                loc.name.toLowerCase() == lower ||
+                (loc.psgcCode != null && loc.psgcCode == trimmed)),
         orElse: () => PsgcLocation(name: '', locationLabel: '', locationType: ''),
       );
       if (match.name.isNotEmpty) return match.name;
     }
 
+    // 3. Registered Barangay index
+    if (_psgcBarangayByLabelLower.containsKey(lower)) {
+      return _psgcBarangayByLabelLower[lower]!.name;
+    }
+    return trimmed;
+  }
+
+  /// Resolve a Barangay PSGC ID to its human-readable Barangay name
+  static String resolveBarangayName(String? raw, [List<PsgcLocation>? dynamicLocations]) {
+    if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
+    _ensurePsgcSynchronousFallback();
+    final trimmed = raw.trim();
+    if (trimmed == '2090101002') return 'NO BARANGAY';
+
+    if (dynamicLocations != null && dynamicLocations.isNotEmpty) {
+      final match = dynamicLocations.firstWhere(
+        (loc) => loc.name == trimmed || loc.psgcCode == trimmed || loc.name.toLowerCase() == trimmed.toLowerCase(),
+        orElse: () => PsgcLocation(name: '', locationLabel: '', locationType: ''),
+      );
+      if (match.locationLabel.isNotEmpty && !RegExp(r'^\d+$').hasMatch(match.locationLabel)) {
+        return match.locationLabel.trim();
+      }
+    }
+
+    if (_psgcById.containsKey(trimmed) && _psgcById[trimmed]!.locationLabel.isNotEmpty) {
+      return _psgcById[trimmed]!.locationLabel.trim();
+    }
+    if (_dynamicPsgcLocations.containsKey(trimmed) && !RegExp(r'^\d+$').hasMatch(_dynamicPsgcLocations[trimmed]!)) {
+      return _dynamicPsgcLocations[trimmed]!;
+    }
+    return trimmed;
+  }
+
+  /// Resolve a Region name to its ERPNext Link ID / PSGC Code
+  static String resolveRegionId(String? raw, [List<PsgcLocation>? dynamicLocations]) {
+    if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
+    _ensurePsgcSynchronousFallback();
+    final trimmed = raw.trim();
+    if (RegExp(r'^\d{10}$').hasMatch(trimmed)) return trimmed;
+    final lower = trimmed.toLowerCase();
+
+    // 1. Dynamic locations passed in (preferring Region type)
+    if (dynamicLocations != null && dynamicLocations.isNotEmpty) {
+      final match = dynamicLocations.firstWhere(
+        (loc) =>
+            loc.locationType.toLowerCase() == 'region' &&
+            (loc.locationLabel.trim().toLowerCase() == lower || loc.name.toLowerCase() == lower),
+        orElse: () => PsgcLocation(name: '', locationLabel: '', locationType: ''),
+      );
+      if (match.name.isNotEmpty) return match.name;
+    }
+
+    // 2. Registered live/bundled PSGC Regions (exact match first)
+    if (_psgcRegionByLabelLower.containsKey(lower)) {
+      return _psgcRegionByLabelLower[lower]!.name;
+    }
+    if (_psgcById.containsKey(trimmed) && _psgcById[trimmed]!.locationType.toLowerCase() == 'region') {
+      return _psgcById[trimmed]!.name;
+    }
+
+    // 3. Explicit normalized aliases for Region IV-A (CALABARZON), NIR, NCR, NO REGION, MIMAROPA, BARMM, CAR
+    if (lower.contains('calabarzon') || lower.contains('region iv-a') || lower.contains('region iv - calabarzon') || lower == 'region 4a') {
+      return '0400000000';
+    }
+    if (lower == 'nir' || lower.contains('negros island') || lower.contains('(nir)')) {
+      return '1800000000';
+    }
+    if (lower == 'no region' || lower == 'no-region') {
+      return '2000000000';
+    }
+    if (lower == 'ncr' || lower.contains('national capital')) {
+      return '1300000000';
+    }
+    if (lower.contains('mimaropa') || lower.contains('region iv-b') || lower == 'region 4b') {
+      return '1700000000';
+    }
+    if (lower == 'car' || lower.contains('cordillera')) {
+      return '1400000000';
+    }
+    if (lower == 'barmm' || lower.contains('bangsamoro')) {
+      return '1900000000';
+    }
+
+    // 4. Bidirectional substring match against registered PSGC Regions
+    if (lower.length > 2) {
+      for (final r in _psgcRegions) {
+        final rLower = r.locationLabel.trim().toLowerCase();
+        if (rLower == lower || rLower.contains(lower) || lower.contains(rLower)) {
+          return r.name;
+        }
+      }
+    }
+
+    // 5. Standard fallback Regions list (exact + bidirectional match)
     for (var r in standardRegions) {
-      if (r.name.toLowerCase() == trimmed.toLowerCase() || r.code == trimmed) {
+      final rLower = r.name.toLowerCase();
+      if (rLower == lower || r.code == trimmed) {
         return r.code;
       }
-      if (trimmed.length > 2 && r.name.toLowerCase().contains(trimmed.toLowerCase())) {
+      if (lower.length > 2 && (rLower.contains(lower) || lower.contains(rLower))) {
         return r.code;
       }
     }

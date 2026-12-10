@@ -1,0 +1,18 @@
+{
+  "version": "v.1.2.0-beta.19",
+  "versionName": "1.2.0",
+  "buildNumber": 44,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.19",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted fix/location_details via staging-dental (v.1.2.0-beta.18): aligned Propose New Institution Step 3 1:1 with the ERPNext PSGC Location tree (19 Regions, 100 Provinces, 1,656 Cities/Municipalities, plus NO BARANGAY)",
+    "Fixed Region IV-A (CALABARZON) province/city cascading and Negros Island Region (NIR) Negros Occidental, Negros Oriental, and Siquijor cascading",
+    "Removed standalone Metro Manila from NCR so strictly the 17 official ERPNext Metro Manila-* districts appear",
+    "Added cascading Barangay picker and automatic NO REGION -> NO PROVINCE -> NO CITY -> NO BARANGAY cascading wired to ERPNext barangay_name",
+    "Preserved Environment.production (hris.pmii-marketing.com), dynamic HCP Practice, 5 opt_* consent fields, Step 1 signature scroll lock, Review Tab Summary, Local Drafts, Step 3 Survey Questionnaire, and Employee.branch mapping"
+  ]
+}

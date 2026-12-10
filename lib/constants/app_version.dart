@@ -1,6 +1,6 @@
 class AppVersion {
-  static const String version = 'v.1.2.0-beta.17';
-  static const int buildNumber = 41;
+  static const String version = 'v.1.2.0-beta.19';
+  static const int buildNumber = 44;
   static const String releaseDate = 'December 10, 2026';
-  static const String fullVersion = 'v.1.2.0-beta.17';
+  static const String fullVersion = 'v.1.2.0-beta.19';
 }

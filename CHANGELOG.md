@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.19] - 2026-12-10 (prod-dental, Build 44)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 44`, `prod-dental`) — Align Propose New Institution Step 3 Location Details 1:1 with ERPNext PSGC Tree
+- **What's New (Summary)**: Fixed Propose New Institution Step 3 location pickers in Production so Region IV-A (CALABARZON), NCR, Negros Island Region (NIR), and NO REGION display exact ERPNext PSGC provinces, cities/municipalities, and barangays.
+- **Promoted `staging-dental` (`v.1.2.0-beta.18` / `dental-v1.2.0-beta.18` / `fix/location_details`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, and `Employee.branch` Account/Program mapping 100% intact.
+  - Synced bundled PSGC locations (`assets/data/psgc_locations.json`) 1:1 with the ERPNext `PSGC Location` tree (`19` Regions, `100` Provinces, `1,656` Cities/Municipalities, plus `NO BARANGAY`).
+  - Fixed `Region IV-A (CALABARZON)` (`0400000000`) cascading, removed standalone `'Metro Manila'` from `NCR` (`1300000000`) leaving strictly the 17 official ERPNext `Metro Manila-*` districts, fixed `Negros Island Region (NIR)` (`1800000000`) provinces & cities with type-separated PSGC maps, and added the cascading **Barangay** picker with automatic `NO REGION` -> `NO PROVINCE` -> `NO CITY` -> `NO BARANGAY` cascading wired into `barangay_name`.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.19` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.17] - 2026-12-10 (prod-dental, Build 41)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 41`, `prod-dental`) — Map Account/Program Directly from ERPNext `Employee.branch` (`iNova-Dental`) & Remove `COREnergy` Fallback
 - **What's New (Summary)**: Fixed first-time login after updating the app in Production so MedReps automatically see their real ERPNext `Employee.branch` (`iNova-Dental`) instead of falling back to `COREnergy`.
