@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.5-alpha] - 2026-12-10
+### Shared `dev` Bug Fix Release (`versionName: 1.6.5`, `versionCode: 48`) — Server-Wide Case-Insensitive Institution Duplicate Guard & Dental Step 1 Auto-Lock
+- **What's New (Summary)**: Fixed Propose New Institution so existing ERPNext facilities are always detected and blocked regardless of capitalization or institution type, and automatically locked Dental proposals to Institution Type `Clinic` and Service Capability `Dental Clinic` (with Ownership editable).
+- **Merged `fix/propose_institution_duplicate` (`96326c4`)**:
+  - Added canonical normalized comparison (`LocationResolver.normalizeInstitutionKey` & `findExactDuplicateInstitution`) catching lowercase, uppercase, mixed-case, punctuation, and spacing variants across all non-rejected states (`Approved`, `Pending Approval`, `Draft`).
+  - Added unfiltered live ERPNext duplicate search (`ApiService.searchAllInstitutionsForDuplicateCheck`) and pre-submission server duplicate verification (`ApiService.findServerDuplicateInstitution` + `DuplicateInstitutionException`) inside `createInstitutionRequest()` (while keeping offline queue replay safe via `reuseExistingOnDuplicate: true`).
+  - Upgraded `ProposeInstitutionDialog` Step 2 to query live unfiltered ERPNext institutions alongside local cache, surface existing matches directly for selection, and fixed pre-existing Smart Detector dropdown header, Scrollbar controller, and bottom bar overflows.
+  - Added Dental App (`AppConfig.isDentalApp`) Step 1 classification auto-lock setting `Institution Type = Clinic` and `Service Capability = Dental Clinic` (read-only) while keeping `Ownership` (`Private`/`Government`) editable and leaving General HCP 100% untouched.
+  - Added unit + widget test coverage in `test/propose_institution_duplicate_test.dart`.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.5-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.4-alpha] - 2026-12-10
 ### Shared `dev` Bug Fix Release (`versionName: 1.6.4`, `versionCode: 45`) — Display Actual HCP Submission Workplace in HCP Account Dashboard & Remove `Manila Doctors Hospital` Fallback
 - **What's New (Summary)**: Fixed the HCP Account dashboard Institution column so it always displays each doctor's real clinic/hospital from their HCP Account or HCP Profile Submission instead of falling back to `Manila Doctors Hospital`.

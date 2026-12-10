@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.5-alpha",
+  "versionName": "1.6.5",
+  "buildNumber": 48,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.5-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Added live server-wide case- and punctuation-insensitive Institution duplicate guard across all institution_types and non-rejected workflow states (Approved, Pending Approval, Draft)",
+    "Blocked duplicate proposals inside both ProposeInstitutionDialog and ApiService.createInstitutionRequest while guiding MedReps to select the existing ERPNext facility",
+    "Auto-locked Propose New Institution Step 1 in Dental App to Institution Type = Clinic and Service Capability = Dental Clinic while keeping Ownership editable",
+    "Fixed pre-existing dropdown header overflow, Scrollbar ScrollController assertion, and action bar overflow in ProposeInstitutionDialog"
+  ]
+}
