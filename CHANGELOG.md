@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.7-alpha] - 2026-12-10
+### Shared `dev` Bug Fix Release (`versionName: 1.6.7`, `versionCode: 54`) — Guarantee All Existing HCP Submissions Transition to `Processed` (Never Stuck in `Draft`)
+- **What's New (Summary)**: Fixed Existing HCP profile submissions occasionally remaining stuck in `Draft` status in ERPNext so every submitted Existing HCP update reliably transitions to `Processed`.
+- **Merged `fix/submission_processed_state` (`37a0587`)**:
+  - Added deterministic workflow plan resolution (`ApiService.resolveSubmissionWorkflowPlan`) ensuring every `Existing HCP` submission resolves to `Submit for Processing` -> `Processed` (`application_status = Applied`, `docstatus = 0`), while preserving `New HCP` -> `Submit for Approval` -> `Pending Approval` unchanged.
+  - Added schema-valid ERPNext field builder (`ApiService.buildSubmissionWorkflowStateFields`) strictly omitting the non-existent `status` column on `HCP Profile Submission` that previously caused silent `frappe.client.set_value` failures in Frappe v15.
+  - Added `ApiService.ensureSubmissionWorkflowState()` with authoritative fresh `GET` before each `frappe.model.workflow.apply_workflow` attempt (3 retries eliminating `409 TimestampMismatchError` after Survey saves, transient timeouts, and `5xx`), live `GET` confirmation, schema-clean fallback recovery, and zero false masking of unconfirmed `Draft` states.
+  - Hardened `createSubmission()`, `applyWorkflowAction()`, `updateSubmission()`, `submitProfileOfflineAware()`, and `syncOfflineQueue()` with in-place `Processed` recovery (zero duplicate inserts).
+  - Added automated unit test coverage in `test/submission_processed_state_test.dart` (6 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.7-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.6-alpha] - 2026-12-10
 ### Shared `dev` Bug Fix Release (`versionName: 1.6.6`, `versionCode: 51`) — Fix Step 1 Consent Photo Upload, Local Draft Preservation & Direct In-App Viewing
 - **What's New (Summary)**: Fixed Step 1 consent photos disappearing on `HCP Profile Submission` (including Save Locally as Draft -> Submit) so every captured or uploaded photo saves reliably to ERPNext and can be viewed full-screen directly inside the app.
