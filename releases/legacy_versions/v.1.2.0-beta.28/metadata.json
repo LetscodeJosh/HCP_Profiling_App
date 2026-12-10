@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.28",
+  "versionName": "1.2.0",
+  "buildNumber": 58,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.28",
+  "binariesDeferred": true,
+  "highlights": [
+    "Updated Dental Institution filtering to strictly match Institution Type == Clinic AND Service Capability == Dental Clinic",
+    "Guaranteed exact accurate institution counts using ERPNext get_count pagination guidance, complete fallback field lists (including service_capability), mid-pagination truncation recovery, and case-insensitive ID deduplication",
+    "Protected live ERPNext Institution Type and Service Capability fields from being overwritten by stale historical Comment metadata",
+    "Preserved all Dental Staging invariants (AppVariant.dental, Environment.staging, Dental Privacy Consent, Dental HCP/Specialization filters, PSGC alignment, Propose New Institution duplicate guard, Consent Photo uploads, and Processed state guarantee)"
+  ]
+}

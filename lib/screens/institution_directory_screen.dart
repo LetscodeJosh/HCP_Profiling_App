@@ -14,6 +14,7 @@ class _InstitutionSearchEntry {
   final String displayNameLower;
   final String statusLower;
   final String institutionTypeLower;
+  final String serviceCapabilityLower;
   final String regionLower;
   final String provinceLower;
   final String cityLower;
@@ -26,6 +27,7 @@ class _InstitutionSearchEntry {
     required this.displayNameLower,
     required this.statusLower,
     required this.institutionTypeLower,
+    required this.serviceCapabilityLower,
     required this.regionLower,
     required this.provinceLower,
     required this.cityLower,
@@ -56,12 +58,14 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
   final TextEditingController _cityCtrl = TextEditingController();
   String _statusFilter = 'All';
   late String _institutionTypeFilter;
+  late String _serviceCapabilityFilter;
 
   // Indexed search cache + pagination state
   int _currentPage = 1;
   int _pageSize = 20;
   final ScrollController _listScrollController = ScrollController();
   int _indexedSourceLen = -1;
+  int _indexedRevision = -1;
   String _indexedFirstId = '';
   String _indexedLastId = '';
   int _indexVersion = 0;
@@ -73,7 +77,9 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
   void initState() {
     super.initState();
     _institutionTypeFilter =
-        AppConfig.isDentalApp ? InstitutionFilter.dentalClinicType : 'All';
+        AppConfig.isDentalApp ? InstitutionFilter.dentalInstitutionType : 'All';
+    _serviceCapabilityFilter =
+        AppConfig.isDentalApp ? InstitutionFilter.dentalServiceCapability : 'All';
     _loadData();
   }
 
@@ -117,27 +123,32 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
       _cityCtrl.clear();
       _statusFilter = 'All';
       _institutionTypeFilter =
-          AppConfig.isDentalApp ? InstitutionFilter.dentalClinicType : 'All';
+          AppConfig.isDentalApp ? InstitutionFilter.dentalInstitutionType : 'All';
+      _serviceCapabilityFilter =
+          AppConfig.isDentalApp ? InstitutionFilter.dentalServiceCapability : 'All';
       _currentPage = 1;
     });
   }
 
   bool get _hasActiveFilters {
     final bool typeFilterActive = !AppConfig.isDentalApp && _institutionTypeFilter != 'All';
+    final bool capabilityFilterActive = !AppConfig.isDentalApp && _serviceCapabilityFilter != 'All';
     return _idCtrl.text.trim().isNotEmpty ||
         _nameCtrl.text.trim().isNotEmpty ||
         _statusFilter != 'All' ||
         typeFilterActive ||
+        capabilityFilterActive ||
         _regionCtrl.text.trim().isNotEmpty ||
         _provinceCtrl.text.trim().isNotEmpty ||
         _cityCtrl.text.trim().isNotEmpty;
   }
 
-  void _ensureIndex(List<Institution> source) {
+  void _ensureIndex(List<Institution> source, int revision) {
     final len = source.length;
     final firstId = len > 0 ? source.first.name : '';
     final lastId = len > 0 ? source.last.name : '';
     if (_indexedSourceLen == len &&
+        _indexedRevision == revision &&
         _indexedFirstId == firstId &&
         _indexedLastId == lastId) {
       return;
@@ -152,6 +163,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
         displayNameLower: displayName.toLowerCase(),
         statusLower: inst.status.toLowerCase(),
         institutionTypeLower: (inst.institutionType ?? '').trim().toLowerCase(),
+        serviceCapabilityLower: (inst.serviceCapability ?? '').trim().toLowerCase(),
         regionLower: (inst.regionName ?? inst.rawRegionName ?? '').toLowerCase(),
         provinceLower:
             (inst.provinceName ?? inst.rawProvinceName ?? '').toLowerCase(),
@@ -163,14 +175,15 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
     }).toList(growable: false);
 
     _indexedSourceLen = len;
+    _indexedRevision = revision;
     _indexedFirstId = firstId;
     _indexedLastId = lastId;
     _indexVersion++;
     _lastFilterSortKey = '';
   }
 
-  List<Institution> _getFilteredAndSorted(List<Institution> source) {
-    _ensureIndex(source);
+  List<Institution> _getFilteredAndSorted(List<Institution> source, int revision) {
+    _ensureIndex(source, revision);
 
     final idQ = _idCtrl.text.trim().toLowerCase();
     final nameQ = _nameCtrl.text.trim().toLowerCase();
@@ -179,11 +192,14 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
     final cityQ = _cityCtrl.text.trim().toLowerCase();
     final statusLower = _statusFilter.toLowerCase();
     final effectiveTypeFilter =
-        AppConfig.isDentalApp ? InstitutionFilter.dentalClinicType : _institutionTypeFilter;
+        AppConfig.isDentalApp ? InstitutionFilter.dentalInstitutionType : _institutionTypeFilter;
     final typeLower = effectiveTypeFilter.trim().toLowerCase();
+    final effectiveCapabilityFilter =
+        AppConfig.isDentalApp ? InstitutionFilter.dentalServiceCapability : _serviceCapabilityFilter;
+    final capabilityLower = effectiveCapabilityFilter.trim().toLowerCase();
 
     final filterSortKey =
-        '$idQ|$nameQ|$statusLower|$typeLower|$regionQ|$provQ|$cityQ|$_sortBy|$_isAscending|$_indexVersion';
+        '$idQ|$nameQ|$statusLower|$typeLower|$capabilityLower|$regionQ|$provQ|$cityQ|$_sortBy|$_isAscending|$_indexVersion';
     if (_lastFilterSortKey == filterSortKey) {
       return _cachedFilteredSorted;
     }
@@ -192,6 +208,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
     for (final entry in _indexedEntries) {
       if (_statusFilter != 'All' && entry.statusLower != statusLower) continue;
       if (typeLower.isNotEmpty && typeLower != 'all' && entry.institutionTypeLower != typeLower) continue;
+      if (capabilityLower.isNotEmpty && capabilityLower != 'all' && entry.serviceCapabilityLower != capabilityLower) continue;
       if (idQ.isNotEmpty && !entry.idLower.contains(idQ)) continue;
       if (nameQ.isNotEmpty && !entry.displayNameLower.contains(nameQ)) continue;
       if (regionQ.isNotEmpty && !entry.regionLower.contains(regionQ)) continue;
@@ -246,7 +263,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
         ? apiService.cachedInstitutions
         : apiService.actualInstitutions;
     final allInstitutions = InstitutionFilter.applyVariantScope(rawInstitutions);
-    final filteredList = _getFilteredAndSorted(allInstitutions);
+    final filteredList = _getFilteredAndSorted(allInstitutions, apiService.institutionsRevision);
     final totalCount = allInstitutions.length;
     final totalFiltered = filteredList.length;
     final totalPages =
@@ -518,18 +535,17 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
                     builder: (_) {
                       final bool isDental = AppConfig.isDentalApp;
                       final List<String> typeItems = isDental
-                          ? const [InstitutionFilter.dentalClinicType]
+                          ? const [InstitutionFilter.dentalInstitutionType]
                           : <String>[
                               'All',
                               'Hospital',
-                              'Clinic',
-                              InstitutionFilter.dentalClinicType,
+                              InstitutionFilter.dentalInstitutionType,
                               ...apiService.cachedInstitutions
                                   .map((i) => (i.institutionType ?? '').trim())
                                   .where((t) => t.isNotEmpty),
                             ].toSet().toList();
                       final String selectedType = isDental
-                          ? InstitutionFilter.dentalClinicType
+                          ? InstitutionFilter.dentalInstitutionType
                           : (typeItems.contains(_institutionTypeFilter)
                               ? _institutionTypeFilter
                               : 'All');
@@ -540,7 +556,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
                           color: const Color(0xFF1E293B),
                           borderRadius: BorderRadius.circular(8),
                           border: Border.all(
-                            color: selectedType == InstitutionFilter.dentalClinicType
+                            color: isDental || selectedType != 'All'
                                 ? const Color(0xFF38BDF8)
                                 : const Color(0xFF334155),
                           ),
@@ -563,6 +579,65 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
                                     if (val != null) {
                                       setState(() {
                                         _institutionTypeFilter = val;
+                                        _currentPage = 1;
+                                      });
+                                    }
+                                  },
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 8),
+                  Builder(
+                    builder: (_) {
+                      final bool isDental = AppConfig.isDentalApp;
+                      final List<String> capItems = isDental
+                          ? const [InstitutionFilter.dentalServiceCapability]
+                          : <String>[
+                              'All',
+                              InstitutionFilter.dentalServiceCapability,
+                              ...InstitutionClassification.clinicCapabilities,
+                              ...InstitutionClassification.hospitalCapabilities,
+                              ...apiService.cachedInstitutions
+                                  .map((i) => (i.serviceCapability ?? '').trim())
+                                  .where((c) => c.isNotEmpty),
+                            ].toSet().toList();
+                      final String selectedCap = isDental
+                          ? InstitutionFilter.dentalServiceCapability
+                          : (capItems.contains(_serviceCapabilityFilter)
+                              ? _serviceCapabilityFilter
+                              : 'All');
+                      return Container(
+                        height: 36,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF1E293B),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(
+                            color: isDental || selectedCap != 'All'
+                                ? const Color(0xFF38BDF8)
+                                : const Color(0xFF334155),
+                          ),
+                        ),
+                        child: DropdownButtonHideUnderline(
+                          child: DropdownButton<String>(
+                            key: const Key('institution_capability_filter_dropdown'),
+                            value: selectedCap,
+                            dropdownColor: const Color(0xFF0F172A),
+                            style: const TextStyle(color: Colors.white, fontSize: 12),
+                            items: capItems
+                                .map((c) => DropdownMenuItem<String>(
+                                      value: c,
+                                      child: Text(c == 'All' ? 'Capability: All' : 'Capability: $c'),
+                                    ))
+                                .toList(),
+                            onChanged: isDental
+                                ? null
+                                : (val) {
+                                    if (val != null) {
+                                      setState(() {
+                                        _serviceCapabilityFilter = val;
                                         _currentPage = 1;
                                       });
                                     }
@@ -714,6 +789,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
                   ),
                   child: Text(
                     visibleCount < totalCount ? '$visibleCount of $totalCount' : '$totalCount',
+                    key: const Key('institution_directory_count_badge'),
                     style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: Color(0xFF0F172A)),
                   ),
                 ),
@@ -1062,6 +1138,12 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
                 ),
                 const SizedBox(height: 14),
               ],
+
+              // Classification Details
+              if ((inst.institutionType ?? '').trim().isNotEmpty)
+                _buildDetailRow(Icons.category_rounded, 'Institution Type', inst.institutionType!.trim()),
+              if ((inst.serviceCapability ?? '').trim().isNotEmpty)
+                _buildDetailRow(Icons.medical_services_rounded, 'Service Capability', inst.serviceCapability!.trim()),
 
               // Address Breakdown
               _buildDetailRow(Icons.place_rounded, 'Full Address', fullAddress.isEmpty ? 'Address pending verification' : fullAddress),
