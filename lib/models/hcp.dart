@@ -179,7 +179,13 @@ class Hcp {
       provinceName: json['province_name'] != null ? DataSanitizer.cleanTrimProper(LocationResolver.resolveProvinceName(json['province_name'].toString())) : null,
       cityMunicipality: json['city_municipality'] != null ? DataSanitizer.cleanTrimProper(LocationResolver.resolveCityName(json['city_municipality'].toString())) : null,
       barangayName: json['barangay_name'] != null ? DataSanitizer.cleanTrimProper(json['barangay_name']) : null,
-      institution: json['institution'] != null ? DataSanitizer.cleanTrimProper(LocationResolver.resolveInstitutionName(json['institution'].toString())) : null,
+      institution: (() {
+        final rawInst = (json['institution_name'] ?? json['institution'])?.toString().trim();
+        if (rawInst == null || rawInst.isEmpty) return null;
+        final resolved = LocationResolver.resolveInstitutionName(rawInst);
+        final effective = resolved.isNotEmpty ? resolved : rawInst;
+        return DataSanitizer.cleanTrimProper(effective);
+      })(),
       profileLastUpdated: json['profile_last_updated'] != null ? DataSanitizer.trim(json['profile_last_updated']) : null,
       rejectedInstitutionTag: json['rejected_institution_tag'] != null ? DataSanitizer.trim(json['rejected_institution_tag']) : null,
       rejectionReason: json['rejection_reason'] != null ? DataSanitizer.trim(json['rejection_reason']) : null,

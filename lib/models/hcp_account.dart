@@ -518,9 +518,17 @@ class HcpAccount {
           ? DataSanitizer.cleanTrimProper(json['specialty'] ?? json['hcp_specialty'])
           : null,
       subSpecialty: json['sub_specialty'] != null ? DataSanitizer.cleanTrimProper(json['sub_specialty']) : null,
-      workplaceId: (json['workplace_id'] != null || json['hcp_workplace'] != null || json['workplace'] != null)
-          ? DataSanitizer.cleanTrimUpper(json['workplace_id'] ?? json['hcp_workplace'] ?? json['workplace'])
-          : null,
+      workplaceId: (() {
+        final rawWp = json['workplace_id'] ?? json['hcp_workplace'] ?? json['workplace'];
+        if (rawWp != null && rawWp.toString().trim().isNotEmpty) {
+          return DataSanitizer.cleanTrimUpper(rawWp);
+        }
+        final rawInstName = json['institution_name'];
+        if (rawInstName != null && rawInstName.toString().trim().isNotEmpty) {
+          return DataSanitizer.cleanTrimProper(rawInstName);
+        }
+        return null;
+      })(),
       workplaceApprovalNote: (json['workplace_approval_note'] != null || json['custom_workplace_approval_note'] != null || json['institution_approval_note'] != null)
           ? DataSanitizer.trim(json['workplace_approval_note'] ?? json['custom_workplace_approval_note'] ?? json['institution_approval_note'])
           : null,
@@ -586,7 +594,10 @@ class HcpAccount {
   }
 
   static List<HcpAccountWorkplace> _parseWorkplaces(Map<String, dynamic> json) {
-    final primaryWp = json['workplace_id'] ?? json['hcp_workplace'] ?? json['workplace'];
+    final rawTopWp = json['workplace_id'] ?? json['hcp_workplace'] ?? json['workplace'];
+    final primaryWp = (rawTopWp != null && rawTopWp.toString().trim().isNotEmpty)
+        ? rawTopWp
+        : json['institution_name'];
     final rawWps = (json['workplace_info'] as List? ?? json['workplaces'] as List?) ?? [];
     final List<HcpAccountWorkplace> result = [];
     for (int i = 0; i < rawWps.length; i++) {

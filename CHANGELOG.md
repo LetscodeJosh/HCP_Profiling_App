@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.21] - 2026-12-10 (prod-dental, Build 47)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 47`, `prod-dental`) — Display Actual HCP Submission Workplace in HCP Account Dashboard & Remove `Manila Doctors Hospital` Fallback
+- **What's New (Summary)**: Fixed the HCP Account dashboard Institution column in Production so it always displays each doctor's real submitted workplace instead of falling back to `Manila Doctors Hospital`.
+- **Promoted `staging-dental` (`v.1.2.0-beta.20` / `dental-v1.2.0-beta.20` / `fix/hcp_account`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, and PSGC Location alignment 100% intact.
+  - Removed all 4 hardcoded `'Manila Doctors Hospital'` fallbacks in `DoctorAccountScreen` and removed `'INST-00001'` injection in `ApiService.syncHcpAccount()`.
+  - Added batched `HCP Account Workplace` (`workplace_info`) and `HCP Profile Submission Workplaces` (`table_workplaces`) hydration in `fetchHcpAccounts()`, fixed `institution_name` parsing in `Hcp.fromJson` / `HcpAccount.fromJson`, and additively resolved non-Dental `INST-*` IDs cleanly.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.21` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.19] - 2026-12-10 (prod-dental, Build 44)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 44`, `prod-dental`) — Align Propose New Institution Step 3 Location Details 1:1 with ERPNext PSGC Tree
 - **What's New (Summary)**: Fixed Propose New Institution Step 3 location pickers in Production so Region IV-A (CALABARZON), NCR, Negros Island Region (NIR), and NO REGION display exact ERPNext PSGC provinces, cities/municipalities, and barangays.

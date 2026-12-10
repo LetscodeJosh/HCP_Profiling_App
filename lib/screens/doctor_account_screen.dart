@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 import '../models/hcp_account.dart';
 import '../models/hcp.dart';
 import '../models/lookup_models.dart';
+import '../models/submission.dart';
 import '../services/api_service.dart';
 import '../services/hcp_practice_resolver.dart';
 import 'components/app_drawer.dart';
@@ -46,6 +47,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
   List<String> _hcpPracticeOptions =
       List<String>.from(HcpPracticeResolver.defaultFallbackOptions);
   List<Institution> _institutions = [];
+  List<HcpProfileSubmission> _submissions = [];
   bool _isLoading = true;
 
   // ERPNext Matching Filters (Unified with Doctor Listing)
@@ -92,11 +94,13 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
     _accountSearchIndex.clear();
     for (final acc in _allAccounts) {
       final fullName = _getDoctorFullName(acc);
+      final doc = _getMatchedDoctor(acc);
+      final resolvedWp = _getEffectiveInstitutionDisplay(acc, doc);
       _accountSearchIndex[acc] = _AccountSearchEntry(
         idLower: '${acc.name ?? ''} ${acc.hcp ?? ''}'.toLowerCase(),
         nameLower: fullName.toLowerCase(),
         specialtyLower: (acc.specialty ?? '').toLowerCase(),
-        workplaceLower: (acc.workplaceId ?? '').toLowerCase(),
+        workplaceLower: '${acc.workplaceId ?? ''} $resolvedWp'.toLowerCase(),
         territoryLower: (acc.territory ?? '').toLowerCase(),
         displayName: fullName,
       );
@@ -124,12 +128,14 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
         apiService.fetchHcpPracticeOptions().catchError((_) => apiService.cachedHcpPracticeOptions),
+        apiService.fetchSubmissions().catchError((_) => apiService.cachedSubmissions),
       ]);
       final items = results[0] as List<HcpAccount>;
       final doctorsList = results[1] as List<Hcp>;
       final types = results[2] as List<HcpType>;
       final insts = results[3] as List<Institution>;
       final practiceOpts = results[6] as List<String>;
+      final subs = results[7] as List<HcpProfileSubmission>;
 
       final docMap = <String, Hcp>{};
       for (final d in doctorsList) {
@@ -147,6 +153,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
             ? practiceOpts
             : apiService.cachedHcpPracticeOptions;
         _institutions = insts;
+        _submissions = subs.isNotEmpty ? subs : apiService.cachedSubmissions;
         _rebuildAccountSearchIndex();
         _applyFilters();
         _isLoading = false;
@@ -181,7 +188,6 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
       hcpType: 'Resident',
       hcpPractice: 'Dispensing',
       isActive: true,
-      institution: 'Manila Doctors Hospital',
     );
   }
 
@@ -325,12 +331,31 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         ),
       ];
     }
-    // Search previous month accounts for the same doctor
-    final prevAccs = _allAccounts.where((a) =>
+    // 3. Authoritative fallback: actual workplace from the doctor's HCP Profile Submission
+    final effectiveSubs = _submissions.isNotEmpty ? _submissions : apiService.cachedSubmissions;
+    final fromSub = ApiService.resolveWorkplacesFromSubmissions(
+      account: account,
+      submissions: effectiveSubs,
+      institutions: instList,
+    );
+    if (fromSub.isNotEmpty) {
+      return fromSub;
+    }
+
+    // 4. Search previous month accounts for the same doctor (preferring same program)
+    final sameProgPrevAccs = _allAccounts.where((a) =>
         a != account &&
+        LocationResolver.isSameProgram(a.accountOrProgram, account.accountOrProgram) &&
         ((a.hcp != null && a.hcp == account.hcp) ||
             (a.hcpName != null && a.hcpName == account.hcpName)) &&
         (a.workplaces.isNotEmpty || (a.workplaceId != null && a.workplaceId!.trim().isNotEmpty))).toList();
+    final prevAccs = sameProgPrevAccs.isNotEmpty
+        ? sameProgPrevAccs
+        : _allAccounts.where((a) =>
+            a != account &&
+            ((a.hcp != null && a.hcp == account.hcp) ||
+                (a.hcpName != null && a.hcpName == account.hcpName)) &&
+            (a.workplaces.isNotEmpty || (a.workplaceId != null && a.workplaceId!.trim().isNotEmpty))).toList();
     if (prevAccs.isNotEmpty) {
       final prev = prevAccs.first;
       if (prev.workplaces.isNotEmpty) {
@@ -398,25 +423,27 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
           })
           .toList();
     }
-    final inst = (doc.institution != null && doc.institution!.isNotEmpty)
-        ? doc.institution!
-        : 'Manila Doctors Hospital';
-    final resolvedInst = LocationResolver.resolveInstitutionName(inst, instList);
-    final finalInst = resolvedInst.isNotEmpty ? resolvedInst : inst;
-    final loc = LocationResolver.resolveCompleteWorkplaceLocation(
-      workplaceNameOrId: finalInst,
-      institutions: instList,
-    );
-    return [
-      HcpAccountWorkplace(
-        hcpWorkplace: loc.workplaceName,
-        address: finalInst,
-        cityMunicipality: loc.cityName,
-        provinceName: loc.provinceName,
-        isPrimary: true,
-        preferred: true,
-      ),
-    ];
+    final inst = (doc.institution ?? '').trim();
+    if (inst.isNotEmpty) {
+      final resolvedInst = LocationResolver.resolveInstitutionName(inst, instList);
+      final finalInst = resolvedInst.isNotEmpty ? resolvedInst : inst;
+      final loc = LocationResolver.resolveCompleteWorkplaceLocation(
+        workplaceNameOrId: finalInst,
+        institutions: instList,
+      );
+      return [
+        HcpAccountWorkplace(
+          hcpWorkplace: loc.workplaceName,
+          address: finalInst,
+          cityMunicipality: loc.cityName,
+          provinceName: loc.provinceName,
+          isPrimary: true,
+          preferred: true,
+        ),
+      ];
+    }
+    // Never fabricate a hardcoded hospital when no workplace exists on account, submission, or master HCP
+    return const [];
   }
 
   /// Retain and copy previous month contacts if current account is missing it
@@ -497,6 +524,19 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
           return resAddr;
         }
       }
+      // If still a raw INST- ID (e.g., offline non-Dental clinic in Dental mode), resolve human name from submission
+      final effectiveSubs = _submissions.isNotEmpty ? _submissions : apiService.cachedSubmissions;
+      final subWps = ApiService.resolveWorkplacesFromSubmissions(
+        account: account,
+        submissions: effectiveSubs,
+        institutions: instList,
+      );
+      if (subWps.isNotEmpty) {
+        final subName = subWps.first.hcpWorkplace.trim();
+        if (subName.isNotEmpty && !subName.toUpperCase().startsWith('INST-')) {
+          return subName;
+        }
+      }
       if (resolvedWp.isNotEmpty) return resolvedWp;
       if (pref.hcpWorkplace.isNotEmpty) return pref.hcpWorkplace;
     }
@@ -510,7 +550,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         return docInst;
       }
     }
-    return 'Manila Doctors Hospital';
+    return 'Not specified';
   }
 
   int _getProgramTotalCount(ApiService apiService) {
@@ -1109,8 +1149,8 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
                                       padding: EdgeInsets.all(12.0),
                                       child: Row(
                                         children: [
-                                          Expanded(child: Text('Manila Doctors Hospital', style: TextStyle(color: Colors.white, fontSize: 13), overflow: TextOverflow.ellipsis)),
-                                          Expanded(child: Text('Ermita, Metro Manila', style: TextStyle(color: Colors.white70, fontSize: 13), overflow: TextOverflow.ellipsis)),
+                                          Expanded(child: Text('No workplace recorded', style: TextStyle(color: Colors.white54, fontSize: 13, fontStyle: FontStyle.italic), overflow: TextOverflow.ellipsis)),
+                                          Expanded(child: Text('—', style: TextStyle(color: Colors.white54, fontSize: 13), overflow: TextOverflow.ellipsis)),
                                         ],
                                       ),
                                     )

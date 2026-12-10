@@ -1731,6 +1731,18 @@ class LocationResolver {
     }
   }
 
+  /// Additively registers institution ID -> human name mappings without clearing
+  /// existing entries (safe for resolving non-filtered IDs in Dental mode).
+  static void registerInstitutionNamesAdditive(Iterable<Institution> list) {
+    for (final i in list) {
+      if (i.name.isNotEmpty && i.institutionName.isNotEmpty) {
+        _dynamicInstitutions[i.name] = i.institutionName;
+        _dynamicInstitutions[i.name.toLowerCase()] = i.institutionName;
+        _dynamicInstitutions[i.name.toUpperCase()] = i.institutionName;
+      }
+    }
+  }
+
   static void registerPsgcLocations(Iterable<PsgcLocation> list) {
     final incoming = list.toList();
     if (incoming.isEmpty) return;
