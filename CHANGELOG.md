@@ -5,6 +5,21 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.3-alpha] - 2026-12-10
+### Shared `dev` Bug Fix Release (`versionName: 1.6.3`, `versionCode: 42`) — Align Propose New Institution Step 3 Location Details 1:1 with ERPNext PSGC Tree
+- **What's New (Summary)**: Fixed Propose New Institution Step 3 location pickers so Region IV-A (CALABARZON), NCR, Negros Island Region (NIR), and NO REGION display exact ERPNext PSGC provinces, cities/municipalities, and barangays.
+- **Merged `fix/location_details` (`95d9399`)**:
+  - Synced `assets/data/psgc_locations.json` 1:1 with the live ERPNext `PSGC Location` tree (`19` Regions, `100` Provinces, `1,656` Cities/Municipalities, plus `NO REGION` -> `NO PROVINCE` -> `NO CITY` -> `NO BARANGAY` and `Carmona` in Cavite).
+  - Fixed `Region IV-A (CALABARZON)` (`0400000000`) resolution in `LocationResolver` so all 5 provinces (`Batangas`, `Cavite`, `Laguna`, `Quezon`, `Rizal`) and their 142 cities/municipalities display cleanly.
+  - Removed the synthetic standalone `'Metro Manila'` entry from `NCR` (`1300000000`) so only the 17 official ERPNext `Metro Manila-*` districts appear.
+  - Added full `Negros Island Region (NIR)` (`1800000000`) support with strictly type-separated PSGC maps (preventing `Siquijor` Province vs City collisions) so `Negros Occidental`, `Negros Oriental`, `Siquijor`, and all 63 cities/municipalities load properly.
+  - Added full `NO REGION` (`2000000000`) -> `NO PROVINCE` (`2000700000`) -> `NO CITY` (`2090101000`) -> `NO BARANGAY` (`2090101002`) auto-cascading plus a cascading **Barangay** picker (`fetchPsgcBarangaysForCity`, wired into `barangay_name` on submission) in `ProposeInstitutionDialog` Step 3.
+  - Fixed two pre-existing horizontal header overflows in `ProposeInstitutionDialog` Step 1 and Step 2, and added comprehensive unit + widget coverage in `test/location_details_psgc_test.dart`.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.3-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.2-alpha] - 2026-12-10
 ### Shared `dev` Bug Fix Release (`versionName: 1.6.2`, `versionCode: 39`) — Map Account/Program Directly from ERPNext `Employee.branch` & Remove `COREnergy` Fallback
 - **What's New (Summary)**: Fixed first-time login after app updates so the app automatically shows the user's real ERPNext `Employee` Branch (such as `iNova-Dental`) instead of falling back to `COREnergy`.
