@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.29] - 2026-12-10 (prod-dental, Build 59)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 59`, `prod-dental`) — Strict Dental Institution Filter (`Clinic` + `Dental Clinic`) & Exact Count Accuracy
+- **What's New (Summary)**: Updated Production Dental's Institution Directory & fetch pipeline to strictly display only `Institution Type == Clinic` AND `Service Capability == Dental Clinic` with guaranteed accurate institution counts.
+- **Promoted `staging-dental` (`v.1.2.0-beta.28` / `dental-v1.2.0-beta.28` / `feature/dental-institution-filter`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, and Existing HCP `Processed` state guarantee 100% intact.
+  - Updated `InstitutionFilter`, `ApiService.fetchInstitutions()`, and `InstitutionDirectoryScreen` to enforce strict dual filtering (`Institution Type == Clinic` AND `Service Capability == Dental Clinic`), `frappe.client.get_count`-guided pagination, mid-page truncation recovery, complete `service_capability` field selection across all fallback tiers (`reportview.get`, `search_link`), live classification protection against stale `PIMS_META` comments, v2 Dental cache isolation, and exact UI counts.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.29` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.27] - 2026-12-10 (prod-dental, Build 56)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 56`, `prod-dental`) — Guarantee All Existing HCP Submissions Transition to `Processed` (Never Stuck in `Draft`)
 - **What's New (Summary)**: Fixed Existing HCP profile submissions in Production occasionally remaining stuck in `Draft` status so every submitted Existing HCP update reliably transitions to `Processed`.

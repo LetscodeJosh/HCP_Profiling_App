@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.29",
+  "versionName": "1.2.0",
+  "buildNumber": 59,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.29",
+  "binariesDeferred": true,
+  "highlights": [
+    "Updated Dental Institution filtering to strictly match Institution Type == Clinic AND Service Capability == Dental Clinic",
+    "Guaranteed exact accurate institution counts using ERPNext get_count pagination guidance, complete fallback field lists (including service_capability), mid-pagination truncation recovery, and case-insensitive ID deduplication",
+    "Protected live ERPNext Institution Type and Service Capability fields from being overwritten by stale historical Comment metadata",
+    "Preserved all Production Dental invariants (AppVariant.dental, Environment.production, 5 opt_* consent fields, HcpPracticeResolver, Dental HCP/Specialization filters, PSGC alignment, Institution duplicate guard, Consent Photo uploads, and Processed state guarantee) with zero Production ERPNext writes"
+  ]
+}

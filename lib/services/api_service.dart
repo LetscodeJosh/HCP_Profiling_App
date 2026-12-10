@@ -1189,6 +1189,8 @@ class ApiService extends ChangeNotifier {
   Future<void> _purgeAllEnvironmentCaches() async {
     const envScopedCaches = [
       'institutions_cache.json',
+      'dental_institutions_cache.json',
+      'dental_clinic_institutions_cache_v2.json',
       'doctors_cache.json',
       'hcp_accounts_cache.json',
       'submissions_cache.json',
@@ -1214,6 +1216,7 @@ class ApiService extends ChangeNotifier {
     }
     _institutionsLoadedFromServer = false;
     _cachedInstitutions = [];
+    _institutionsRevision++;
     _cachedDoctors = [];
     _cachedHcpAccounts = [];
     _cachedSubmissions = [];
@@ -2538,11 +2541,70 @@ class ApiService extends ChangeNotifier {
   bool _institutionsLoadedFromServer = false;
   bool get institutionsLoadedFromServer => _institutionsLoadedFromServer;
 
+  int _institutionsRevision = 0;
+  int get institutionsRevision => _institutionsRevision;
+
+  String get _institutionCacheFile => AppConfig.isDentalApp
+      ? 'dental_clinic_institutions_cache_v2.json'
+      : 'institutions_cache.json';
+
+  /// Optional HTTP transport override strictly for deterministic unit tests of
+  /// [fetchInstitutions]. When null, live `package:http` is used.
+  @visibleForTesting
+  Future<http.Response> Function(
+    String method,
+    Uri uri,
+    Map<String, String> headers,
+    Object? body,
+  )? institutionsHttpOverrideForTesting;
+
+  Future<http.Response> _sendInstitutionsHttp(
+    String method,
+    Uri uri, {
+    Object? body,
+    Duration timeout = const Duration(seconds: 15),
+  }) async {
+    final override = institutionsHttpOverrideForTesting;
+    if (override != null) {
+      return override(method, uri, Map<String, String>.from(_headers), body).timeout(timeout);
+    }
+    if (method.toUpperCase() == 'POST') {
+      return http.post(uri, headers: _headers, body: body).timeout(timeout);
+    }
+    return http.get(uri, headers: _headers).timeout(timeout);
+  }
+
+  /// Queries ERPNext's authoritative `frappe.client.get_count` for `Institution`
+  /// using the active variant's exact server filters so multi-page pagination
+  /// never truncates under custom server page caps. Returns `null` gracefully if
+  /// the role/server does not permit `get_count`.
+  Future<int?> _fetchExpectedInstitutionCount({required bool isDental}) async {
+    try {
+      final filtersJson = jsonEncode(
+        isDental ? InstitutionFilter.dentalServerFilters : const [],
+      );
+      final uri = Uri.parse(
+        '$baseUrl/api/method/frappe.client.get_count?doctype=Institution&filters=${Uri.encodeQueryComponent(filtersJson)}',
+      );
+      final res = await _sendInstitutionsHttp('GET', uri, timeout: const Duration(seconds: 10));
+      if (res.statusCode == 200) {
+        final decoded = jsonDecode(res.body);
+        final raw = decoded is Map ? decoded['message'] : null;
+        if (raw is int && raw >= 0) return raw;
+        if (raw is num && raw >= 0) return raw.toInt();
+        final parsed = int.tryParse(raw?.toString() ?? '');
+        if (parsed != null && parsed >= 0) return parsed;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<List<Institution>> fetchInstitutions() async {
     final bool isDental = AppConfig.isDentalApp;
-    final String instCacheFile = isDental ? 'dental_institutions_cache.json' : 'institutions_cache.json';
+    final String instCacheFile = _institutionCacheFile;
     if (_isOffline) {
       final cache = await _readFromCache(instCacheFile) ??
+          (isDental ? await _readFromCache('dental_institutions_cache.json') : null) ??
           (isDental ? await _readFromCache('institutions_cache.json') : null);
       if (cache != null) {
         try {
@@ -2551,6 +2613,7 @@ class ApiService extends ChangeNotifier {
           LocationResolver.registerInstitutions(rawList);
           final list = InstitutionFilter.applyVariantScope(rawList);
           _cachedInstitutions = list;
+          _institutionsRevision++;
           return list;
         } catch (_) {}
       }
@@ -2563,6 +2626,7 @@ class ApiService extends ChangeNotifier {
         LocationResolver.registerInstitutions(rawList);
         final list = InstitutionFilter.applyVariantScope(rawList);
         _cachedInstitutions = list;
+        _institutionsRevision++;
         return list;
       } catch (err) {
         AppLogger.d('ApiService', 'Failed to load local fallback institutions: $err');
@@ -2570,25 +2634,41 @@ class ApiService extends ChangeNotifier {
       }
     }
     const int pageSize = 500;
-    final String dentalTypeFilterEncoded = Uri.encodeQueryComponent(
-      jsonEncode([
-        ['institution_type', '=', InstitutionFilter.dentalClinicType],
-      ]),
+    const int maxPaginationSafetyLimit = 100000;
+    final String dentalFilterEncoded = Uri.encodeQueryComponent(
+      jsonEncode(InstitutionFilter.dentalServerFilters),
     );
+    const String fullTypedFields =
+        '["name","institution_name","institution_type","service_capability","ownership","region_name","province_name","city_municipality","barangay_name","street_address","workflow_state","owner","creation","modified","docstatus","rejection_reason","is_resubmission","requires_dsm_approval","linked_doctor_name"]';
+    const String compactTypedFields =
+        '["name","institution_name","institution_type","service_capability","ownership","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]';
+
     final List<Uri Function(int offset)> queryTiers = [
       if (isDental) ...[
         (offset) => Uri.parse(
-              '$baseUrl/api/resource/Institution?fields=["*"]&filters=$dentalTypeFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+              '$baseUrl/api/resource/Institution?fields=["*"]&filters=$dentalFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
             ),
         (offset) => Uri.parse(
-              '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&filters=$dentalTypeFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+              '$baseUrl/api/resource/Institution?fields=$fullTypedFields&filters=$dentalFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+        (offset) => Uri.parse(
+              '$baseUrl/api/resource/Institution?fields=$compactTypedFields&filters=$dentalFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+        (offset) => Uri.parse(
+              '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&filters=$dentalFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+        (offset) => Uri.parse(
+              '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=$fullTypedFields&filters=$dentalFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            ),
+        (offset) => Uri.parse(
+              '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=$compactTypedFields&filters=$dentalFilterEncoded&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
             ),
       ],
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
-            '$baseUrl/api/resource/Institution?fields=["name","institution_name","institution_type","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            '$baseUrl/api/resource/Institution?fields=$compactTypedFields&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/resource/Institution?fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","owner","creation","modified","docstatus"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -2603,7 +2683,7 @@ class ApiService extends ChangeNotifier {
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["*"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
-            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","institution_type","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=$compactTypedFields&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
           ),
       (offset) => Uri.parse(
             '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=["name","institution_name","region_name","province_name","city_municipality","workflow_state","docstatus","owner","creation","modified"]&order_by=name%20desc&limit_start=$offset&limit_page_length=$pageSize',
@@ -2617,32 +2697,55 @@ class ApiService extends ChangeNotifier {
     ];
 
     try {
+      final int? expectedServerCount = await _fetchExpectedInstitutionCount(isDental: isDental);
       final Map<String, Map<String, dynamic>> uniqueByName = {};
       bool fetchedAny = false;
       bool dentalServerConfirmedEmpty = false;
       int? lastStatusCode;
+      final int dentalServerTierCount = isDental ? 6 : 0;
 
       for (int tierIdx = 0; tierIdx < queryTiers.length; tierIdx++) {
         final buildUrl = queryTiers[tierIdx];
-        final bool isDentalServerFilterTier = isDental && tierIdx < 2;
+        final bool isDentalServerFilterTier = isDental && tierIdx < dentalServerTierCount;
+        final Map<String, Map<String, dynamic>> tierUniqueByName = {};
         int offset = 0;
         bool tierSucceeded = false;
         bool tierGot200 = false;
+        bool tierIncomplete = false;
 
         while (true) {
-          final response = await http
-              .get(buildUrl(offset), headers: _headers)
-              .timeout(const Duration(seconds: 15));
+          http.Response? response;
+          for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+              response = await _sendInstitutionsHttp('GET', buildUrl(offset));
+              if (response.statusCode == 200) break;
+              if (attempt == 0 &&
+                  (response.statusCode == 401 || (response.statusCode == 403 && offset > 0)) &&
+                  institutionsHttpOverrideForTesting == null) {
+                await _attemptVolatileSessionUpgrade();
+                await ensureCsrfToken();
+              } else if (response.statusCode < 500) {
+                break;
+              }
+            } catch (_) {
+              if (attempt == 1) response = null;
+            }
+          }
+          if (response == null) {
+            if (offset > 0) tierIncomplete = true;
+            break;
+          }
           lastStatusCode = response.statusCode;
           if (response.statusCode != 200) {
+            if (offset > 0) tierIncomplete = true;
             break;
           }
           tierGot200 = true;
 
           final body = jsonDecode(response.body);
-          final List<dynamic> rawList = (body['data'] is List)
+          final List<dynamic> rawList = (body is Map && body['data'] is List)
               ? body['data'] as List<dynamic>
-              : (body['message'] is List
+              : (body is Map && body['message'] is List
                   ? body['message'] as List<dynamic>
                   : const []);
 
@@ -2650,9 +2753,12 @@ class ApiService extends ChangeNotifier {
           for (final item in rawList) {
             if (item is Map) {
               final map = Map<String, dynamic>.from(item);
-              final key = (map['name'] ?? '').toString();
-              if (key.isEmpty || !uniqueByName.containsKey(key)) {
-                uniqueByName[key.isNotEmpty ? key : '__row_${uniqueByName.length}'] = map;
+              final rawName = (map['name'] ?? '').toString().trim();
+              final dedupKey = rawName.isNotEmpty
+                  ? rawName.toLowerCase()
+                  : '__row_${tierUniqueByName.length}';
+              if (!tierUniqueByName.containsKey(dedupKey)) {
+                tierUniqueByName[dedupKey] = map;
                 addedInPage++;
               }
             }
@@ -2666,8 +2772,15 @@ class ApiService extends ChangeNotifier {
             break;
           }
           offset += rawList.length;
-          if (offset >= 25000) {
+          if (offset >= maxPaginationSafetyLimit) {
             break;
+          }
+          final bool expectMoreFromCount =
+              expectedServerCount != null &&
+              (isDentalServerFilterTier || !isDental) &&
+              tierUniqueByName.length < expectedServerCount;
+          if (expectMoreFromCount) {
+            continue;
           }
           // Stop cleanly when server returned fewer rows than requested,
           // unless the server applies a common small page cap (20/50/100/200/250).
@@ -2681,7 +2794,12 @@ class ApiService extends ChangeNotifier {
           }
         }
 
-        if (tierSucceeded && uniqueByName.isNotEmpty) {
+        if (tierIncomplete) {
+          // Never accept a partially paginated tier (truncated count); try next tier.
+          continue;
+        }
+        if (tierSucceeded && tierUniqueByName.isNotEmpty) {
+          uniqueByName.addAll(tierUniqueByName);
           fetchedAny = true;
           break;
         }
@@ -2694,8 +2812,13 @@ class ApiService extends ChangeNotifier {
 
       // Desk ReportView fallback (for Sales User / MedRep roles blocked from direct resource list endpoints)
       if (!fetchedAny) {
-        await ensureCsrfToken();
+        if (institutionsHttpOverrideForTesting == null) {
+          await ensureCsrfToken();
+        }
+        final Map<String, Map<String, dynamic>> rvUniqueByName = {};
         int offset = 0;
+        bool rvGot200 = false;
+        bool rvIncomplete = false;
         while (true) {
           try {
             final rvPayload = jsonEncode({
@@ -2704,6 +2827,8 @@ class ApiService extends ChangeNotifier {
                 '`tabInstitution`.`name`',
                 '`tabInstitution`.`institution_name`',
                 '`tabInstitution`.`institution_type`',
+                '`tabInstitution`.`service_capability`',
+                '`tabInstitution`.`ownership`',
                 '`tabInstitution`.`region_name`',
                 '`tabInstitution`.`province_name`',
                 '`tabInstitution`.`city_municipality`',
@@ -2714,33 +2839,31 @@ class ApiService extends ChangeNotifier {
                 '`tabInstitution`.`modified`',
               ],
               if (isDental)
-                'filters': [
-                  ['Institution', 'institution_type', '=', InstitutionFilter.dentalClinicType],
-                ],
+                'filters': InstitutionFilter.dentalReportViewFilters,
               'order_by': '`tabInstitution`.`name` desc',
               'start': offset,
               'page_length': pageSize,
             });
-            var rvRes = await http
-                .post(
-                  Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'),
-                  headers: _headers,
-                  body: rvPayload,
-                )
-                .timeout(const Duration(seconds: 15));
-            if (rvRes.statusCode == 400 && rvRes.body.contains('CSRFTokenError')) {
+            var rvRes = await _sendInstitutionsHttp(
+              'POST',
+              Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'),
+              body: rvPayload,
+            );
+            if (rvRes.statusCode == 400 && rvRes.body.contains('CSRFTokenError') && institutionsHttpOverrideForTesting == null) {
               _csrfToken = null;
               await ensureCsrfToken();
-              rvRes = await http
-                  .post(
-                    Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'),
-                    headers: _headers,
-                    body: rvPayload,
-                  )
-                  .timeout(const Duration(seconds: 15));
+              rvRes = await _sendInstitutionsHttp(
+                'POST',
+                Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'),
+                body: rvPayload,
+              );
             }
             lastStatusCode = rvRes.statusCode;
-            if (rvRes.statusCode != 200) break;
+            if (rvRes.statusCode != 200) {
+              if (offset > 0) rvIncomplete = true;
+              break;
+            }
+            rvGot200 = true;
             final rvBody = jsonDecode(rvRes.body);
             final msg = rvBody is Map ? rvBody['message'] : null;
             if (msg is Map && msg['keys'] is List && msg['values'] is List) {
@@ -2756,70 +2879,85 @@ class ApiService extends ChangeNotifier {
                   for (var idx = 0; idx < keys.length && idx < row.length; idx++) {
                     map[keys[idx]] = row[idx];
                   }
-                  final key = (map['name'] ?? '').toString();
-                  if (key.isEmpty || !uniqueByName.containsKey(key)) {
-                    uniqueByName[key.isNotEmpty ? key : '__row_${uniqueByName.length}'] = map;
+                  final rawName = (map['name'] ?? '').toString().trim();
+                  final dedupKey = rawName.isNotEmpty
+                      ? rawName.toLowerCase()
+                      : '__row_${rvUniqueByName.length}';
+                  if (!rvUniqueByName.containsKey(dedupKey)) {
+                    rvUniqueByName[dedupKey] = map;
                     addedInPage++;
                   }
                 }
               }
-              if (addedInPage > 0) {
-                fetchedAny = true;
-              }
-              if (addedInPage == 0 ||
-                  (values.length < pageSize &&
-                      values.length != 20 &&
-                      values.length != 50 &&
-                      values.length != 100 &&
-                      values.length != 200 &&
-                      values.length != 250)) {
+              if (addedInPage == 0) {
                 break;
               }
               offset += values.length;
-              if (offset >= 25000) break;
+              if (offset >= maxPaginationSafetyLimit) break;
+              final bool expectMoreFromCount =
+                  expectedServerCount != null && rvUniqueByName.length < expectedServerCount;
+              if (expectMoreFromCount) {
+                continue;
+              }
+              if (values.length < pageSize &&
+                  values.length != 20 &&
+                  values.length != 50 &&
+                  values.length != 100 &&
+                  values.length != 200 &&
+                  values.length != 250) {
+                break;
+              }
             } else {
               break;
             }
           } catch (_) {
+            if (offset > 0) rvIncomplete = true;
             break;
           }
+        }
+        if (!rvIncomplete && rvUniqueByName.isNotEmpty) {
+          uniqueByName.addAll(rvUniqueByName);
+          fetchedAny = true;
+        } else if (!rvIncomplete && isDental && rvGot200) {
+          fetchedAny = true;
+          dentalServerConfirmedEmpty = true;
         }
       }
 
       // Desk Link Search fallback (uses Frappe Link Select permission if list endpoints return 403)
       if (!fetchedAny) {
         try {
-          await ensureCsrfToken();
+          if (institutionsHttpOverrideForTesting == null) {
+            await ensureCsrfToken();
+          }
           final slPayload = jsonEncode({
             'doctype': 'Institution',
             'txt': '',
             'page_length': 5000,
+            if (isDental) 'filters': InstitutionFilter.dentalLinkFilters,
           });
-          var slRes = await http
-              .post(
-                Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link'),
-                headers: _headers,
-                body: slPayload,
-              )
-              .timeout(const Duration(seconds: 15));
-          if (slRes.statusCode == 400 && slRes.body.contains('CSRFTokenError')) {
+          var slRes = await _sendInstitutionsHttp(
+            'POST',
+            Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link'),
+            body: slPayload,
+          );
+          if (slRes.statusCode == 400 && slRes.body.contains('CSRFTokenError') && institutionsHttpOverrideForTesting == null) {
             _csrfToken = null;
             await ensureCsrfToken();
-            slRes = await http
-                .post(
-                  Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link'),
-                  headers: _headers,
-                  body: slPayload,
-                )
-                .timeout(const Duration(seconds: 15));
+            slRes = await _sendInstitutionsHttp(
+              'POST',
+              Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link'),
+              body: slPayload,
+            );
           }
           if (slRes.statusCode != 200) {
-            slRes = await http
-                .get(
-                  Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link?doctype=Institution&txt=&page_length=5000'),
-                  headers: _headers,
-                )
-                .timeout(const Duration(seconds: 15));
+            final slFilterQuery = isDental
+                ? '&filters=${Uri.encodeQueryComponent(jsonEncode(InstitutionFilter.dentalLinkFilters))}'
+                : '';
+            slRes = await _sendInstitutionsHttp(
+              'GET',
+              Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link?doctype=Institution&txt=&page_length=5000$slFilterQuery'),
+            );
           }
           lastStatusCode = slRes.statusCode;
           if (slRes.statusCode == 200) {
@@ -2827,36 +2965,50 @@ class ApiService extends ChangeNotifier {
             final rawResults = (slBody is Map)
                 ? (slBody['results'] ?? slBody['message'])
                 : null;
-            if (rawResults is List && rawResults.isNotEmpty) {
-              fetchedAny = true;
-              for (final item in rawResults) {
-                if (item is Map) {
-                  final id = (item['value'] ?? '').toString().trim();
-                  if (id.isEmpty) continue;
-                  final desc = (item['description'] ?? item['label'] ?? '').toString().trim();
-                  final parsedName = desc.isNotEmpty
-                      ? desc.split(',').first.trim()
-                      : id;
-                  final existingCached = _cachedInstitutions
-                      .where((c) => c.name.toLowerCase() == id.toLowerCase())
-                      .firstOrNull;
-                  uniqueByName[id] = {
-                    'name': id,
-                    'institution_name': parsedName.isNotEmpty ? parsedName : id,
-                    if (existingCached?.workflowState != null) 'workflow_state': existingCached!.workflowState,
-                    if (existingCached?.docstatus != null) 'docstatus': existingCached!.docstatus,
-                    if (existingCached?.rejectionReason != null) 'rejection_reason': existingCached!.rejectionReason,
-                    if (existingCached?.owner != null) 'owner': existingCached!.owner,
-                    if (existingCached?.wasUserSubmitted == true) 'was_user_submitted': 1,
-                    if (existingCached?.isCustom == true) 'is_custom': 1,
-                    if (existingCached?.submittedBy != null) 'submitted_by': existingCached!.submittedBy,
-                    if (existingCached?.submittedByEmail != null) 'submitted_by_email': existingCached!.submittedByEmail,
-                    if (existingCached?.program != null) 'program': existingCached!.program,
-                    if (existingCached?.territory != null) 'territory': existingCached!.territory,
-                    if (existingCached?.isCertified == true) 'is_certified': 1,
-                    if (existingCached?.requiresDsmApproval == true) 'requires_dsm_approval': 1,
-                    if (existingCached?.linkedDoctorName != null) 'linked_doctor_name': existingCached!.linkedDoctorName,
-                  };
+            if (rawResults is List) {
+              if (rawResults.isEmpty && isDental) {
+                fetchedAny = true;
+                dentalServerConfirmedEmpty = true;
+              } else if (rawResults.isNotEmpty) {
+                fetchedAny = true;
+                for (final item in rawResults) {
+                  if (item is Map) {
+                    final id = (item['value'] ?? '').toString().trim();
+                    if (id.isEmpty) continue;
+                    final desc = (item['description'] ?? item['label'] ?? '').toString().trim();
+                    final parsedName = desc.isNotEmpty
+                        ? desc.split(',').first.trim()
+                        : id;
+                    final existingCached = _cachedInstitutions
+                        .where((c) => c.name.toLowerCase() == id.toLowerCase())
+                        .firstOrNull;
+                    uniqueByName[id.toLowerCase()] = {
+                      'name': id,
+                      'institution_name': parsedName.isNotEmpty ? parsedName : id,
+                      if (isDental)
+                        'institution_type': InstitutionFilter.dentalInstitutionType
+                      else if (existingCached?.institutionType != null)
+                        'institution_type': existingCached!.institutionType,
+                      if (isDental)
+                        'service_capability': InstitutionFilter.dentalServiceCapability
+                      else if (existingCached?.serviceCapability != null)
+                        'service_capability': existingCached!.serviceCapability,
+                      if (existingCached?.ownership != null) 'ownership': existingCached!.ownership,
+                      if (existingCached?.workflowState != null) 'workflow_state': existingCached!.workflowState,
+                      if (existingCached?.docstatus != null) 'docstatus': existingCached!.docstatus,
+                      if (existingCached?.rejectionReason != null) 'rejection_reason': existingCached!.rejectionReason,
+                      if (existingCached?.owner != null) 'owner': existingCached!.owner,
+                      if (existingCached?.wasUserSubmitted == true) 'was_user_submitted': 1,
+                      if (existingCached?.isCustom == true) 'is_custom': 1,
+                      if (existingCached?.submittedBy != null) 'submitted_by': existingCached!.submittedBy,
+                      if (existingCached?.submittedByEmail != null) 'submitted_by_email': existingCached!.submittedByEmail,
+                      if (existingCached?.program != null) 'program': existingCached!.program,
+                      if (existingCached?.territory != null) 'territory': existingCached!.territory,
+                      if (existingCached?.isCertified == true) 'is_certified': 1,
+                      if (existingCached?.requiresDsmApproval == true) 'requires_dsm_approval': 1,
+                      if (existingCached?.linkedDoctorName != null) 'linked_doctor_name': existingCached!.linkedDoctorName,
+                    };
+                  }
                 }
               }
             }
@@ -2874,7 +3026,7 @@ class ApiService extends ChangeNotifier {
           final commentUrl = Uri.parse(
             '$baseUrl/api/resource/Comment?fields=["name","reference_name","content","comment_by","owner","creation"]&filters=[["reference_doctype","=","Institution"]]&order_by=creation%20desc&limit_page_length=2500',
           );
-          final commentRes = await http.get(commentUrl, headers: _headers).timeout(const Duration(seconds: 10));
+          final commentRes = await _sendInstitutionsHttp('GET', commentUrl, timeout: const Duration(seconds: 10));
           if (commentRes.statusCode == 200) {
             final cBody = jsonDecode(commentRes.body);
             if (cBody is Map && cBody['data'] is List) {
@@ -2884,7 +3036,7 @@ class ApiService extends ChangeNotifier {
             final rpcCommentUrl = Uri.parse(
               '$baseUrl/api/method/frappe.client.get_list?doctype=Comment&fields=["name","reference_name","content","comment_by","owner","creation"]&filters=[["reference_doctype","=","Institution"]]&order_by=creation%20desc&limit_page_length=2500',
             );
-            final rpcCommentRes = await http.get(rpcCommentUrl, headers: _headers).timeout(const Duration(seconds: 10));
+            final rpcCommentRes = await _sendInstitutionsHttp('GET', rpcCommentUrl, timeout: const Duration(seconds: 10));
             if (rpcCommentRes.statusCode == 200) {
               final rpcBody = jsonDecode(rpcCommentRes.body);
               if (rpcBody is Map) {
@@ -2904,6 +3056,12 @@ class ApiService extends ChangeNotifier {
                 }
               }
             }
+            const liveAuthoritativeFields = {
+              'institution_name',
+              'institution_type',
+              'service_capability',
+              'ownership',
+            };
             final metaReg = RegExp(r'<!--PIMS_META:(\{.*?\})-->', dotAll: true);
             for (final instMap in dataList) {
               final instId = (instMap['name'] ?? '').toString();
@@ -2923,6 +3081,11 @@ class ApiService extends ChangeNotifier {
                             (mv.toString().isNotEmpty ||
                                 {'is_proposal', 'is_medrep_submission', 'docstatus', 'is_certified'}.contains(mk)) &&
                             !{'action', 'user', 'role', 'timestamp', 'details'}.contains(mk)) {
+                          // Never overwrite authoritative live ERPNext classification fields with historical comment snapshots
+                          if (liveAuthoritativeFields.contains(mk) &&
+                              (instMap[mk] ?? '').toString().trim().isNotEmpty) {
+                            return;
+                          }
                           instMap[mk] = mv;
                         }
                       });
@@ -3004,6 +3167,7 @@ class ApiService extends ChangeNotifier {
           }
         }
         _cachedInstitutions = list;
+        _institutionsRevision++;
         _reconcileInstitutionStateAcrossCaches(list);
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
         notifyListeners();
@@ -3018,6 +3182,7 @@ class ApiService extends ChangeNotifier {
       }
       _institutionsLoadedFromServer = false;
       final cache = await _readFromCache(instCacheFile) ??
+          (isDental ? await _readFromCache('dental_institutions_cache.json') : null) ??
           (isDental ? await _readFromCache('institutions_cache.json') : null);
       if (cache != null) {
         try {
@@ -3027,6 +3192,7 @@ class ApiService extends ChangeNotifier {
           final list = InstitutionFilter.applyVariantScope(rawList);
           if (list.isNotEmpty || isDental) {
             _cachedInstitutions = list;
+            _institutionsRevision++;
             NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
             return list;
           }
@@ -3042,6 +3208,7 @@ class ApiService extends ChangeNotifier {
         LocationResolver.registerInstitutions(rawList);
         final list = InstitutionFilter.applyVariantScope(rawList);
         _cachedInstitutions = list;
+        _institutionsRevision++;
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
         return list;
       } catch (err) {
@@ -3647,6 +3814,7 @@ class ApiService extends ChangeNotifier {
       await _offlineStore.enqueue(queueItem);
       _cachedInstitutions.removeWhere((i) => i.name == localInst.name);
       _cachedInstitutions.insert(0, localInst);
+      _institutionsRevision++;
       LocationResolver.registerInstitutions(_cachedInstitutions);
       _recordSyncEvent(
         title: 'Institution Queued Offline',
@@ -3859,6 +4027,7 @@ class ApiService extends ChangeNotifier {
       );
       _cachedInstitutions.removeWhere((i) => i.name == newInst.name);
       _cachedInstitutions.insert(0, newInst);
+      _institutionsRevision++;
       notifyListeners();
 
       // Trigger background refresh so server-assigned metadata is fully in sync
@@ -4585,8 +4754,9 @@ class ApiService extends ChangeNotifier {
             wasUserSubmitted: true,
           );
           _reconcileInstitutionStateAcrossCaches(_cachedInstitutions);
+          _institutionsRevision++;
           await _writeToCache(
-            'institutions_cache.json',
+            _institutionCacheFile,
             jsonEncode(_cachedInstitutions.map((e) => e.toJson()).toList()),
           );
         } else {
@@ -4725,8 +4895,9 @@ class ApiService extends ChangeNotifier {
             wasUserSubmitted: true,
           );
           _reconcileInstitutionStateAcrossCaches(_cachedInstitutions);
+          _institutionsRevision++;
           await _writeToCache(
-            'institutions_cache.json',
+            _institutionCacheFile,
             jsonEncode(_cachedInstitutions.map((e) => e.toJson()).toList()),
           );
         } else {
@@ -5518,7 +5689,8 @@ class ApiService extends ChangeNotifier {
       }
 
       // 6. Persist local cache files
-      await _writeToCache('institutions_cache.json', jsonEncode(_cachedInstitutions.map((e) => e.toJson()).toList()));
+      _institutionsRevision++;
+      await _writeToCache(_institutionCacheFile, jsonEncode(_cachedInstitutions.map((e) => e.toJson()).toList()));
       if (_cachedDoctors.isNotEmpty) {
         await _writeToCache('hcp_cache.json', jsonEncode(_cachedDoctors.map((e) => e.toJson()).toList()));
       }
