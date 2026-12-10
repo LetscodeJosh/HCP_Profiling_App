@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.7-alpha",
+  "versionName": "1.6.7",
+  "buildNumber": 54,
+  "releaseDate": "2026-12-10",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.7-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Guaranteed every Existing HCP profile submission reliably transitions to Processed instead of remaining stuck in Draft",
+    "Added fresh-document GET + automatic retry handling before ERPNext apply_workflow to prevent 409 timestamp conflicts after survey saves",
+    "Removed non-existent status column from HCP Profile Submission fallback updates so Frappe v15 never rejects recovery writes",
+    "Added in-place Processed state recovery in online and offline sync queues with zero duplicate submission inserts"
+  ]
+}

@@ -841,6 +841,10 @@ class ApiService extends ChangeNotifier {
   Future<HcpSurveyResponse?> Function(HcpSurveyResponse response)? createOrUpdateSurveyResponseOverrideForTesting;
   @visibleForTesting
   Future<HcpSurveyResponse?> Function(String responseName)? fetchSurveyResponseOverrideForTesting;
+  @visibleForTesting
+  Future<http.Response> Function(String method, Uri uri, Map<String, dynamic>? body)? workflowHttpOverrideForTesting;
+  @visibleForTesting
+  Duration workflowRetryDelayForTesting = const Duration(milliseconds: 350);
 
   List<HcpSurveyTemplate> _cachedSurveyTemplates = [];
   List<HcpSurveyTemplate> get cachedSurveyTemplates => List.unmodifiable(_cachedSurveyTemplates);
@@ -8114,6 +8118,408 @@ class ApiService extends ChangeNotifier {
     return null;
   }
 
+  /// Deterministically resolves the exact ERPNext `HCP Profile Submission WF` transition plan.
+  ///
+  /// Strictly enforces:
+  /// - ALL `Existing HCP` submissions -> action `Submit for Processing`, state `Processed`, `application_status = Applied`, `docstatus = 0` (NEVER `Draft`).
+  /// - `New HCP` submissions -> action `Submit for Approval`, state `Pending Approval`, `application_status = Not Applied`, `docstatus = 0` (unless explicitly `Approved`).
+  @visibleForTesting
+  static ({
+    String effectiveProfileAction,
+    String actionToApply,
+    String targetWorkflowState,
+    String targetApplicationStatus,
+    int targetDocstatus,
+  }) resolveSubmissionWorkflowPlan({
+    required String? profileAction,
+    required String? hcpName,
+    required String? requestedWorkflowState,
+  }) {
+    final cleanAction = (profileAction ?? '').trim();
+    final cleanHcp = (hcpName ?? '').trim();
+    final cleanWf = (requestedWorkflowState ?? '').trim();
+
+    final bool isExistingHcp = cleanAction.toLowerCase() == 'existing hcp' ||
+        cleanWf.toLowerCase() == 'processed' ||
+        (cleanAction.isEmpty && cleanHcp.isNotEmpty);
+
+    if (isExistingHcp) {
+      return (
+        effectiveProfileAction: 'Existing HCP',
+        actionToApply: 'Submit for Processing',
+        targetWorkflowState: 'Processed',
+        targetApplicationStatus: 'Applied',
+        targetDocstatus: 0,
+      );
+    }
+
+    if (cleanWf.toLowerCase() == 'approved') {
+      return (
+        effectiveProfileAction: 'New HCP',
+        actionToApply: 'Approve',
+        targetWorkflowState: 'Approved',
+        targetApplicationStatus: 'Applied',
+        targetDocstatus: 1,
+      );
+    }
+
+    return (
+      effectiveProfileAction: 'New HCP',
+      actionToApply: 'Submit for Approval',
+      targetWorkflowState: 'Pending Approval',
+      targetApplicationStatus: 'Not Applied',
+      targetDocstatus: 0,
+    );
+  }
+
+  /// Builds strictly schema-valid ERPNext fields for `HCP Profile Submission` state updates.
+  /// Intentionally omits the non-existent `status` column (ERPNext uses `workflow_state` + `application_status`).
+  @visibleForTesting
+  static Map<String, dynamic> buildSubmissionWorkflowStateFields({
+    required String targetWorkflowState,
+    required String targetApplicationStatus,
+    required String effectiveProfileAction,
+    int targetDocstatus = 0,
+    String? consentSignature,
+    String? consentPhoto,
+    String? hcpPhoto,
+  }) {
+    final fields = <String, dynamic>{
+      'workflow_state': targetWorkflowState,
+      'application_status': targetApplicationStatus,
+      'profile_action': effectiveProfileAction,
+    };
+    if (targetDocstatus != 0) {
+      fields['docstatus'] = targetDocstatus;
+    }
+    if (consentSignature != null && consentSignature.trim().isNotEmpty) {
+      fields['consent_signature'] = consentSignature.trim();
+    }
+    if (consentPhoto != null && consentPhoto.trim().isNotEmpty) {
+      fields['consent_photo'] = consentPhoto.trim();
+    }
+    if (hcpPhoto != null && hcpPhoto.trim().isNotEmpty) {
+      fields['hcp_photo'] = hcpPhoto.trim();
+    }
+    return fields;
+  }
+
+  /// Authoritatively transitions an `HCP Profile Submission` on ERPNext to [targetWfState]
+  /// (e.g. `Processed` for every `Existing HCP`) with fresh-doc `apply_workflow` retries,
+  /// schema-valid `set_value` / `PUT` fallbacks, and live `GET` verification so no submitted
+  /// Existing HCP record is silently left stranded in `Draft`.
+  @visibleForTesting
+  Future<({bool confirmed, Map<String, dynamic>? serverDoc, String liveWorkflowState})>
+      ensureSubmissionWorkflowState({
+    required String submissionName,
+    required String effectiveProfileAction,
+    required String actionToApply,
+    required String targetWfState,
+    required String targetAppStatus,
+    int targetDocstatus = 0,
+    Map<String, dynamic>? seedDoc,
+    String? linkedSurveyResponseName,
+    Map<String, String> missingMediaFallback = const {},
+    int maxAttempts = 3,
+  }) async {
+    final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
+    final docUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(submissionName)}');
+    final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
+
+    Future<http.Response> sendHttp(String method, Uri targetUri, [Map<String, dynamic>? bodyMap]) async {
+      if (workflowHttpOverrideForTesting != null) {
+        return workflowHttpOverrideForTesting!(method, targetUri, bodyMap);
+      }
+      if (method == 'GET') {
+        return http.get(targetUri, headers: _headers).timeout(const Duration(seconds: 25));
+      }
+      await ensureCsrfToken();
+      Future<http.Response> dispatch() {
+        final encoded = jsonEncode(bodyMap ?? const <String, dynamic>{});
+        if (method == 'PUT') {
+          return http.put(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+        }
+        return http.post(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+      }
+
+      var resp = await dispatch();
+      if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+        _csrfToken = null;
+        await ensureCsrfToken();
+        resp = await dispatch();
+      }
+      return resp;
+    }
+
+    Future<Map<String, dynamic>?> fetchFreshDoc() async {
+      for (int attempt = 0; attempt < 2; attempt++) {
+        try {
+          final resp = await sendHttp('GET', docUrl);
+          if (resp.statusCode == 200) {
+            final decoded = jsonDecode(resp.body);
+            if (decoded is Map && decoded['data'] is Map) {
+              return Map<String, dynamic>.from(decoded['data'] as Map);
+            }
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', '[WORKFLOW] Fresh GET notice ($submissionName, try ${attempt + 1}): $e');
+        }
+        if (attempt == 0 && workflowRetryDelayForTesting > Duration.zero) {
+          await Future.delayed(workflowRetryDelayForTesting);
+        }
+      }
+      return null;
+    }
+
+    String extractState(Map<String, dynamic>? doc) {
+      if (doc == null) return '';
+      return (doc['workflow_state'] ?? '').toString().trim();
+    }
+
+    bool matchesTarget(Map<String, dynamic>? doc) {
+      final st = extractState(doc);
+      return st.isNotEmpty && st.toLowerCase() == targetWfState.toLowerCase();
+    }
+
+    Map<String, dynamic> buildStateFieldsFor(Map<String, dynamic>? currentDoc) {
+      String? missingField(String key) {
+        final fallbackVal = (missingMediaFallback[key] ?? '').trim();
+        if (fallbackVal.isEmpty) return null;
+        final liveVal = (currentDoc?[key] ?? '').toString().trim();
+        return liveVal.isEmpty ? fallbackVal : null;
+      }
+
+      return buildSubmissionWorkflowStateFields(
+        targetWorkflowState: targetWfState,
+        targetApplicationStatus: targetAppStatus,
+        effectiveProfileAction: effectiveProfileAction,
+        targetDocstatus: targetDocstatus,
+        consentSignature: missingField('consent_signature'),
+        consentPhoto: missingField('consent_photo'),
+        hcpPhoto: missingField('hcp_photo'),
+      );
+    }
+
+    Map<String, dynamic>? latestDoc = await fetchFreshDoc();
+    if (matchesTarget(latestDoc)) {
+      // Align application_status or missing media only if needed, without disturbing confirmed workflow_state
+      final needsAppStatusAlign = (latestDoc?['application_status'] ?? '').toString().trim() != targetAppStatus;
+      final missingMediaToPatch = <String, dynamic>{};
+      for (final entry in missingMediaFallback.entries) {
+        if (entry.value.trim().isNotEmpty && (latestDoc?[entry.key] ?? '').toString().trim().isEmpty) {
+          missingMediaToPatch[entry.key] = entry.value.trim();
+        }
+      }
+      if (needsAppStatusAlign || missingMediaToPatch.isNotEmpty) {
+        try {
+          await sendHttp('POST', setValUrl, {
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'fieldname': {
+              if (needsAppStatusAlign) 'application_status': targetAppStatus,
+              ...missingMediaToPatch,
+            },
+          });
+          latestDoc = await fetchFreshDoc() ?? latestDoc;
+        } catch (_) {}
+      }
+      return (
+        confirmed: true,
+        serverDoc: latestDoc,
+        liveWorkflowState: extractState(latestDoc),
+      );
+    }
+
+    bool confirmed = false;
+
+    // Stage 1: Authoritative Frappe apply_workflow with fresh-doc refresh on each retry
+    for (int attempt = 0; attempt < maxAttempts; attempt++) {
+      if (attempt > 0) {
+        if (workflowRetryDelayForTesting > Duration.zero) {
+          await Future.delayed(workflowRetryDelayForTesting * attempt);
+        }
+        latestDoc = await fetchFreshDoc() ?? latestDoc;
+        if (matchesTarget(latestDoc)) {
+          confirmed = true;
+          break;
+        }
+      }
+
+      final docParam = <String, dynamic>{
+        if (seedDoc != null) ...seedDoc,
+        if (latestDoc != null) ...latestDoc,
+        'doctype': 'HCP Profile Submission',
+        'name': submissionName,
+        'profile_action': effectiveProfileAction,
+        if (linkedSurveyResponseName != null && linkedSurveyResponseName.isNotEmpty)
+          'survey_response': linkedSurveyResponseName,
+      };
+      docParam.remove('status');
+
+      try {
+        final wfResp = await sendHttp('POST', wfUrl, {
+          'doc': docParam,
+          'action': actionToApply,
+        });
+        if (wfResp.statusCode == 200) {
+          try {
+            final wfBody = jsonDecode(wfResp.body);
+            final wfMsg = wfBody is Map ? (wfBody['message'] ?? wfBody['data']) : null;
+            if (wfMsg is Map) {
+              final wfMap = Map<String, dynamic>.from(wfMsg);
+              if (matchesTarget(wfMap)) {
+                latestDoc = wfMap;
+                confirmed = true;
+                break;
+              }
+            }
+          } catch (_) {}
+          // Re-verify live state via GET after HTTP 200
+          final verified = await fetchFreshDoc();
+          if (verified != null) {
+            latestDoc = verified;
+            if (matchesTarget(verified)) {
+              confirmed = true;
+              break;
+            }
+          }
+        } else {
+          final snippet = wfResp.body.length > 260 ? wfResp.body.substring(0, 260) : wfResp.body;
+          AppLogger.w(
+            'ApiService',
+            'apply_workflow ($actionToApply on $submissionName, attempt ${attempt + 1}/$maxAttempts) non-200: ${wfResp.statusCode} - $snippet',
+          );
+        }
+      } catch (e) {
+        AppLogger.w(
+          'ApiService',
+          'apply_workflow ($actionToApply on $submissionName, attempt ${attempt + 1}/$maxAttempts) error: $e',
+        );
+      }
+    }
+
+    // Stage 2: Schema-clean direct alignment fallbacks ONLY if server did not confirm targetWfState
+    if (!confirmed) {
+      AppLogger.w(
+        'ApiService',
+        '[SUBMISSION] $submissionName still "${extractState(latestDoc)}" after apply_workflow (expected $targetWfState); running schema-clean set_value + PUT recovery.',
+      );
+      final cleanFields = buildStateFieldsFor(latestDoc);
+
+      // 2a. Multi-field frappe.client.set_value (strictly without invalid `status` column)
+      try {
+        final svResp = await sendHttp('POST', setValUrl, {
+          'doctype': 'HCP Profile Submission',
+          'name': submissionName,
+          'fieldname': cleanFields,
+        });
+        if (svResp.statusCode == 200) {
+          final verified = await fetchFreshDoc();
+          if (verified != null) latestDoc = verified;
+          if (matchesTarget(latestDoc)) {
+            confirmed = true;
+          }
+        } else {
+          AppLogger.w('ApiService', 'State alignment set_value ($submissionName) non-200: ${svResp.statusCode}');
+        }
+      } catch (e) {
+        AppLogger.w('ApiService', 'State alignment set_value ($submissionName) error: $e');
+      }
+
+      // 2b. REST PUT fallback
+      if (!confirmed) {
+        try {
+          final putResp = await sendHttp('PUT', docUrl, cleanFields);
+          if (putResp.statusCode == 200) {
+            final verified = await fetchFreshDoc();
+            if (verified != null) latestDoc = verified;
+            if (matchesTarget(latestDoc)) {
+              confirmed = true;
+            }
+          } else {
+            AppLogger.w('ApiService', 'State alignment PUT ($submissionName) non-200: ${putResp.statusCode}');
+          }
+        } catch (e) {
+          AppLogger.w('ApiService', 'State alignment PUT ($submissionName) error: $e');
+        }
+      }
+
+      // 2c. Scalar frappe.client.set_value fallback for workflow_state, application_status, profile_action
+      if (!confirmed) {
+        for (final entry in {
+          'profile_action': effectiveProfileAction,
+          'application_status': targetAppStatus,
+          'workflow_state': targetWfState,
+        }.entries) {
+          try {
+            await sendHttp('POST', setValUrl, {
+              'doctype': 'HCP Profile Submission',
+              'name': submissionName,
+              'fieldname': entry.key,
+              'value': entry.value,
+            });
+          } catch (_) {}
+        }
+        final verified = await fetchFreshDoc();
+        if (verified != null) latestDoc = verified;
+        if (matchesTarget(latestDoc)) {
+          confirmed = true;
+        }
+      }
+
+      // 2d. One final apply_workflow attempt using the freshest server doc after profile_action/application_status alignment
+      if (!confirmed && latestDoc != null) {
+        try {
+          final finalDocParam = <String, dynamic>{
+            ...latestDoc,
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'profile_action': effectiveProfileAction,
+          };
+          finalDocParam.remove('status');
+          final finalResp = await sendHttp('POST', wfUrl, {
+            'doc': finalDocParam,
+            'action': actionToApply,
+          });
+          if (finalResp.statusCode == 200) {
+            final verified = await fetchFreshDoc();
+            if (verified != null) latestDoc = verified;
+            if (matchesTarget(latestDoc)) {
+              confirmed = true;
+            }
+          }
+        } catch (_) {}
+      }
+    } else {
+      // Confirmed via apply_workflow: still restore any missing media or application_status without touching workflow_state
+      final needsAppStatus = (latestDoc?['application_status'] ?? '').toString().trim() != targetAppStatus;
+      final patchFields = <String, dynamic>{
+        if (needsAppStatus) 'application_status': targetAppStatus,
+      };
+      for (final entry in missingMediaFallback.entries) {
+        if (entry.value.trim().isNotEmpty && (latestDoc?[entry.key] ?? '').toString().trim().isEmpty) {
+          patchFields[entry.key] = entry.value.trim();
+        }
+      }
+      if (patchFields.isNotEmpty) {
+        try {
+          await sendHttp('POST', setValUrl, {
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'fieldname': patchFields,
+          });
+          latestDoc = await fetchFreshDoc() ?? latestDoc;
+        } catch (_) {}
+      }
+    }
+
+    return (
+      confirmed: confirmed || matchesTarget(latestDoc),
+      serverDoc: latestDoc,
+      liveWorkflowState: extractState(latestDoc),
+    );
+  }
+
   /// Create a new HCP Profile Submission record
   Future<HcpProfileSubmission> createSubmission(HcpProfileSubmission submission) async {
     final url = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission');
@@ -8584,9 +8990,6 @@ class ApiService extends ChangeNotifier {
 
       // After creation, link HCP Survey Response (while still Draft/docstatus=0) and apply exact Workflow State
       if (createdName != null && createdName.isNotEmpty) {
-        final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
-        final updateUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(createdName)}');
-
         // Best-effort attach uploaded consent_photo & hcp_photo File records to the newly created submission
         await _linkUploadedFileToDocument(
           fileUrl: payload['consent_photo']?.toString(),
@@ -8614,222 +9017,69 @@ class ApiService extends ChangeNotifier {
           }
         }
 
-        // Fetch fresh live doc from ERPNext so workflow engine has full doc context
-        Map<String, dynamic> liveDoc = {};
-        try {
-          final getDocUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(createdName)}');
-          final getResp = await http.get(getDocUrl, headers: _headers).timeout(const Duration(seconds: 15));
-          if (getResp.statusCode == 200) {
-            final gb = jsonDecode(getResp.body);
-            if (gb['data'] is Map) {
-              liveDoc = Map<String, dynamic>.from(gb['data']);
-            }
-          }
-        } catch (_) {}
+        // Resolve exact ERPNext workflow target: ALL Existing HCP -> Submit for Processing -> Processed (never Draft)
+        final wfPlan = resolveSubmissionWorkflowPlan(
+          profileAction: effectiveProfileAction,
+          hcpName: submission.hcpName,
+          requestedWorkflowState: targetWorkflow,
+        );
+        final actionToApply = wfPlan.actionToApply;
+        final targetWfState = wfPlan.targetWorkflowState;
+        final targetAppStatus = wfPlan.targetApplicationStatus;
+        final targetDocstatus = wfPlan.targetDocstatus;
 
-        final fullDocParam = {
-          if (createdData != null) ...createdData else ...payload,
-          if (liveDoc.isNotEmpty) ...liveDoc,
-          'doctype': 'HCP Profile Submission',
-          'name': createdName,
-          'profile_action': effectiveProfileAction,
-          if (linkedSurveyResponseName != null && linkedSurveyResponseName.isNotEmpty)
-            'survey_response': linkedSurveyResponseName,
-        };
-
-        // Apply exact Workflow State & Status as defined by ERPNext HCP Profile Submission WF
-        final actionToApply = (targetWorkflow == 'Approved')
-            ? 'Approve'
-            : (effectiveProfileAction == 'Existing HCP' || targetWorkflow == 'Processed'
-                ? 'Submit for Processing'
-                : 'Submit for Approval');
-
-        final String targetWfState = (actionToApply == 'Approve')
-            ? 'Approved'
-            : (actionToApply == 'Submit for Processing' ? 'Processed' : 'Pending Approval');
-        final String targetAppStatus = (targetWfState == 'Processed' || targetWfState == 'Approved')
-            ? 'Applied'
-            : 'Not Applied';
-        final int targetDocstatus = (targetWfState == 'Approved') ? 1 : 0;
-
-        bool workflowApplied = false;
-        Future<http.Response> postWithCsrfRetry(Uri targetUri, Map<String, dynamic> bodyMap) async {
-          var resp = await http
-              .post(targetUri, headers: _headers, body: jsonEncode(bodyMap))
-              .timeout(const Duration(seconds: 15));
-          if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
-            _csrfToken = null;
-            await ensureCsrfToken();
-            resp = await http
-                .post(targetUri, headers: _headers, body: jsonEncode(bodyMap))
-                .timeout(const Duration(seconds: 15));
-          }
-          return resp;
-        }
-
-        Future<http.Response> putWithCsrfRetry(Uri targetUri, Map<String, dynamic> bodyMap) async {
-          var resp = await http
-              .put(targetUri, headers: _headers, body: jsonEncode(bodyMap))
-              .timeout(const Duration(seconds: 15));
-          if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
-            _csrfToken = null;
-            await ensureCsrfToken();
-            resp = await http
-                .put(targetUri, headers: _headers, body: jsonEncode(bodyMap))
-                .timeout(const Duration(seconds: 15));
-          }
-          return resp;
-        }
-
-        try {
-          await ensureCsrfToken();
-          var wfResp = await postWithCsrfRetry(wfUrl, {
-            'doc': fullDocParam,
-            'action': actionToApply,
-          });
-          // Retry once on HTTP 409 TimestampMismatchError with fresh server doc
-          if (wfResp.statusCode == 409 || wfResp.body.contains('TimestampMismatchError')) {
-            final retryGet = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 15));
-            if (retryGet.statusCode == 200) {
-              final gb = jsonDecode(retryGet.body);
-              if (gb['data'] is Map) {
-                final freshDocParam = {
-                  ...Map<String, dynamic>.from(gb['data'] as Map),
-                  'doctype': 'HCP Profile Submission',
-                  'name': createdName,
-                  'profile_action': effectiveProfileAction,
-                };
-                wfResp = await postWithCsrfRetry(wfUrl, {
-                  'doc': freshDocParam,
-                  'action': actionToApply,
-                });
-              }
-            }
-          }
-          if (wfResp.statusCode == 200) {
-            try {
-              final wfBody = jsonDecode(wfResp.body);
-              final wfMsg = wfBody is Map ? (wfBody['message'] ?? wfBody['data']) : null;
-              final appliedState = wfMsg is Map ? (wfMsg['workflow_state'] ?? '').toString().trim() : '';
-              if (appliedState.isEmpty || appliedState.toLowerCase() == targetWfState.toLowerCase()) {
-                workflowApplied = true;
-              }
-            } catch (_) {
-              workflowApplied = true;
-            }
-          } else {
-            AppLogger.w('ApiService', 'apply_workflow ($actionToApply) non-200: ${wfResp.statusCode} - ${wfResp.body}');
-          }
-        } catch (e) {
-          AppLogger.w('ApiService', 'apply_workflow ($actionToApply) error: $e');
-        }
-
-        // Direct state alignment via frappe.client.set_value (omit docstatus when 0 to avoid Frappe role/hook rejections)
         final submittedSig = (payload['consent_signature'] ?? '').toString().trim();
-        final serverSigMissing = liveDoc['consent_signature'] == null ||
-            liveDoc['consent_signature'].toString().trim().isEmpty;
         final submittedConsentPhoto = (payload['consent_photo'] ?? '').toString().trim();
-        final serverConsentPhotoMissing = liveDoc['consent_photo'] == null ||
-            liveDoc['consent_photo'].toString().trim().isEmpty;
         final submittedHcpPhoto = (payload['hcp_photo'] ?? '').toString().trim();
-        final serverHcpPhotoMissing = liveDoc['hcp_photo'] == null ||
-            liveDoc['hcp_photo'].toString().trim().isEmpty;
-        final Map<String, dynamic> stateFields = {
-          'workflow_state': targetWfState,
-          'status': targetWfState,
-          'application_status': targetAppStatus,
-          'profile_action': effectiveProfileAction,
-          if (targetDocstatus != 0) 'docstatus': targetDocstatus,
-          if (submittedSig.isNotEmpty && serverSigMissing) 'consent_signature': submittedSig,
-          if (submittedConsentPhoto.isNotEmpty && serverConsentPhotoMissing) 'consent_photo': submittedConsentPhoto,
-          if (submittedHcpPhoto.isNotEmpty && serverHcpPhotoMissing) 'hcp_photo': submittedHcpPhoto,
+        final mediaFallback = <String, String>{
+          if (submittedSig.isNotEmpty) 'consent_signature': submittedSig,
+          if (submittedConsentPhoto.isNotEmpty) 'consent_photo': submittedConsentPhoto,
+          if (submittedHcpPhoto.isNotEmpty) 'hcp_photo': submittedHcpPhoto,
         };
 
-        final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
-        try {
-          final svResp = await postWithCsrfRetry(setValUrl, {
-            'doctype': 'HCP Profile Submission',
-            'name': createdName,
-            'fieldname': stateFields,
-          });
-          if (svResp.statusCode == 200) {
-            workflowApplied = true;
-          } else {
-            AppLogger.w('ApiService', 'State alignment set_value non-200: ${svResp.statusCode}');
-          }
-        } catch (e) {
-          AppLogger.d('ApiService', 'State alignment set_value error: $e');
-        }
+        var wfOutcome = await ensureSubmissionWorkflowState(
+          submissionName: createdName,
+          effectiveProfileAction: wfPlan.effectiveProfileAction,
+          actionToApply: actionToApply,
+          targetWfState: targetWfState,
+          targetAppStatus: targetAppStatus,
+          targetDocstatus: targetDocstatus,
+          seedDoc: createdData ?? payload,
+          linkedSurveyResponseName: linkedSurveyResponseName,
+          missingMediaFallback: mediaFallback,
+          maxAttempts: 3,
+        );
 
-        // Fallback REST PUT if apply_workflow and set_value did not confirm alignment
-        if (!workflowApplied) {
-          try {
-            final putResp = await putWithCsrfRetry(updateUrl, stateFields);
-            if (putResp.statusCode == 200) {
-              workflowApplied = true;
-            } else {
-              AppLogger.w('ApiService', 'State alignment PUT non-200: ${putResp.statusCode}');
-            }
-          } catch (e) {
-            AppLogger.d('ApiService', 'State alignment PUT error: $e');
-          }
-        }
-
-        // Re-fetch authoritative state from ERPNext and recover immediately if server remained in Draft
-        Map<String, dynamic>? confirmedServerData;
-        Future<Map<String, dynamic>?> fetchAuthoritativeDoc() async {
-          try {
-            final freshResp = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 15));
-            if (freshResp.statusCode == 200) {
-              final freshBody = jsonDecode(freshResp.body);
-              if (freshBody is Map && freshBody['data'] is Map) {
-                return Map<String, dynamic>.from(freshBody['data'] as Map);
-              }
-            }
-          } catch (_) {}
-          return null;
-        }
-
-        confirmedServerData = await fetchAuthoritativeDoc();
-        if (confirmedServerData != null && targetWfState != 'Draft') {
-          final liveState = (confirmedServerData['workflow_state'] ?? confirmedServerData['status'] ?? '')
-              .toString()
-              .trim()
-              .toLowerCase();
-          if (liveState.isEmpty || liveState == 'draft') {
-            AppLogger.w(
-              'ApiService',
-              '[SUBMISSION] $createdName remained Draft after initial transition (expected $targetWfState); running recovery PUT + scalar set_value.',
-            );
-            try {
-              await putWithCsrfRetry(updateUrl, stateFields);
-            } catch (_) {}
-            for (final entry in {
-              'workflow_state': targetWfState,
-              'status': targetWfState,
-              'application_status': targetAppStatus,
-              'profile_action': effectiveProfileAction,
-            }.entries) {
-              try {
-                await postWithCsrfRetry(setValUrl, {
-                  'doctype': 'HCP Profile Submission',
-                  'name': createdName,
-                  'fieldname': entry.key,
-                  'value': entry.value,
-                });
-              } catch (_) {}
-            }
-            confirmedServerData = await fetchAuthoritativeDoc() ?? confirmedServerData;
-          }
-        }
+        Map<String, dynamic>? confirmedServerData = wfOutcome.serverDoc;
 
         // Automatic non-destructive masterlist merge & HCP Account sync for Existing HCP (using post-transition snapshot)
         if (actionToApply == 'Submit for Processing' || targetWfState == 'Processed') {
           try {
-            final mergeSnapshot = confirmedServerData ?? (liveDoc.isNotEmpty ? liveDoc : fullDocParam);
+            final mergeSnapshot = confirmedServerData ?? (createdData ?? payload);
             await processExistingSubmission(HcpProfileSubmission.fromJson(mergeSnapshot));
           } catch (e) {
             AppLogger.d('ApiService', '[SUBMISSION] Existing HCP auto-merge notice: $e');
+          }
+
+          // Post-merge guarantee: if ERPNext still reported Draft on an Existing HCP, run a final in-place Processed sweep
+          if (!wfOutcome.confirmed) {
+            AppLogger.w(
+              'ApiService',
+              '[SUBMISSION] Existing HCP $createdName still "${wfOutcome.liveWorkflowState}" after merge; executing final Processed recovery sweep.',
+            );
+            wfOutcome = await ensureSubmissionWorkflowState(
+              submissionName: createdName,
+              effectiveProfileAction: 'Existing HCP',
+              actionToApply: 'Submit for Processing',
+              targetWfState: 'Processed',
+              targetAppStatus: 'Applied',
+              targetDocstatus: 0,
+              seedDoc: confirmedServerData ?? createdData ?? payload,
+              linkedSurveyResponseName: linkedSurveyResponseName,
+              missingMediaFallback: mediaFallback,
+              maxAttempts: 2,
+            );
+            confirmedServerData = wfOutcome.serverDoc ?? confirmedServerData;
           }
         }
 
@@ -8845,15 +9095,12 @@ class ApiService extends ChangeNotifier {
         if (confirmedServerData != null) {
           final rawData = Map<String, dynamic>.from(confirmedServerData);
           final currentWf = (rawData['workflow_state'] ?? '').toString().trim();
-          final currentSt = (rawData['status'] ?? '').toString().trim();
-          if (currentWf.isEmpty || (currentWf.toLowerCase() == 'draft' && targetWfState != 'Draft' && workflowApplied)) {
+          // Strictly preserve true server state: only fill targetWfState when confirmed or missing
+          if (currentWf.isEmpty && wfOutcome.confirmed) {
             rawData['workflow_state'] = targetWfState;
           }
-          if (currentSt.isEmpty || (currentSt.toLowerCase() == 'draft' && targetWfState != 'Draft' && workflowApplied)) {
-            rawData['status'] = targetWfState;
-          }
-          rawData['application_status'] = rawData['application_status'] ?? targetAppStatus;
-          rawData['profile_action'] = rawData['profile_action'] ?? effectiveProfileAction;
+          rawData['application_status'] = rawData['application_status'] ?? (wfOutcome.confirmed ? targetAppStatus : 'Not Applied');
+          rawData['profile_action'] = rawData['profile_action'] ?? wfPlan.effectiveProfileAction;
           if ((rawData['consent_signature'] == null || rawData['consent_signature'].toString().trim().isEmpty) &&
               submittedSig.isNotEmpty) {
             rawData['consent_signature'] = submittedSig;
@@ -8878,12 +9125,26 @@ class ApiService extends ChangeNotifier {
           await _updateSubmissionInLocalCache(freshSub);
           return freshSub;
         }
+
+        // If server GET was unreachable after create, never mask an unconfirmed Draft as Processed
+        final fallbackData = Map<String, dynamic>.from(createdData ?? payload);
+        fallbackData['name'] = createdName;
+        fallbackData['workflow_state'] = wfOutcome.confirmed
+            ? targetWfState
+            : (wfOutcome.liveWorkflowState.isNotEmpty ? wfOutcome.liveWorkflowState : 'Draft');
+        fallbackData['application_status'] = wfOutcome.confirmed ? targetAppStatus : 'Not Applied';
+        fallbackData['profile_action'] = wfPlan.effectiveProfileAction;
+        var unconfirmedResult = HcpProfileSubmission.fromJson(fallbackData);
+        if (unconfirmedResult.geotag == null && submission.geotag != null) {
+          unconfirmedResult = unconfirmedResult.copyWith(geotag: submission.geotag);
+        }
+        await _updateSubmissionInLocalCache(unconfirmedResult);
+        return unconfirmedResult;
       }
 
       final fallbackData = Map<String, dynamic>.from(createdData ?? payload);
       fallbackData['name'] = createdName ?? fallbackData['name'];
       fallbackData['workflow_state'] = (effectiveProfileAction == 'Existing HCP' || targetWorkflow == 'Processed') ? 'Processed' : 'Pending Approval';
-      fallbackData['status'] = fallbackData['workflow_state'];
       fallbackData['application_status'] = (fallbackData['workflow_state'] == 'Processed') ? 'Applied' : 'Not Applied';
       fallbackData['profile_action'] = effectiveProfileAction;
       var result = HcpProfileSubmission.fromJson(fallbackData);
@@ -9158,12 +9419,35 @@ class ApiService extends ChangeNotifier {
 
       // 3. Submit or resubmit against ERPNext
       if (isResubmission && existingSubmissionName != null && existingSubmissionName.isNotEmpty) {
+        final effectiveAction = (resubAction != null && resubAction.trim().isNotEmpty)
+            ? resubAction.trim()
+            : (isExistingDoctor ? 'Submit for Processing' : 'Submit for Approval');
         final updatedDoc = await updateSubmission(existingSubmissionName, enrichedSubmission);
-        await applyWorkflowAction(updatedDoc, resubAction ?? 'Submit for Approval');
-        return (submission: updatedDoc, queuedOffline: false);
+        final transitioned = await applyWorkflowAction(
+          isExistingDoctor ? updatedDoc.copyWith(profileAction: 'Existing HCP') : updatedDoc,
+          effectiveAction,
+        );
+        return (submission: transitioned, queuedOffline: false);
       }
 
-      final created = await createSubmission(enrichedSubmission);
+      var created = await createSubmission(enrichedSubmission);
+      // In-place Processed guarantee for Existing HCP (never creates a duplicate submission)
+      final bool isExistingSubmission = isExistingDoctor ||
+          (enrichedSubmission.profileAction ?? '').trim().toLowerCase() == 'existing hcp';
+      if (isExistingSubmission &&
+          created.name != null &&
+          created.name!.isNotEmpty &&
+          !created.name!.startsWith('OFFLINE-') &&
+          (created.workflowState ?? '').trim().toLowerCase() != 'processed') {
+        AppLogger.w(
+          'ApiService',
+          '[SUBMISSION] Existing HCP ${created.name} returned "${created.workflowState}"; enforcing Submit for Processing in place.',
+        );
+        created = await applyWorkflowAction(
+          created.copyWith(profileAction: 'Existing HCP'),
+          'Submit for Processing',
+        );
+      }
       return (submission: created, queuedOffline: false);
     } catch (e) {
       if (isConnectivityError(e)) {
@@ -9704,6 +9988,22 @@ class ApiService extends ChangeNotifier {
                   syncedDoc.copyWith(profileAction: 'Existing HCP'),
                   'Submit for Processing',
                 );
+                // If still Draft (e.g., transient server failure right after insert), convert offline item
+                // to an in-place resubmission so next sync retries transition on THIS doc with zero duplicates.
+                if ((syncedDoc.workflowState ?? '').trim().toLowerCase() != 'processed') {
+                  final updatedOfflinePayload = Map<String, dynamic>.from(item.payload);
+                  updatedOfflinePayload['is_resubmission'] = true;
+                  updatedOfflinePayload['existing_submission_name'] = syncedDoc.name;
+                  updatedOfflinePayload['resub_action'] = 'Submit for Processing';
+                  await _offlineStore.updateItemStatus(
+                    item.localId,
+                    status: 'pending',
+                    retryCount: item.retryCount + 1,
+                    lastError: 'Waiting to finalize Processed status for ${syncedDoc.name}',
+                    updatedPayload: updatedOfflinePayload,
+                  );
+                  throw Exception('Existing HCP ${syncedDoc.name} remained Draft; queued for in-place Processed retry.');
+                }
               }
             }
 
@@ -9797,13 +10097,13 @@ class ApiService extends ChangeNotifier {
     try {
       final payload = submission.toJson();
 
-      // Ensure docstatus and workflow state are properly configured
+      // Ensure docstatus and workflow state are properly configured (omit non-existent `status` field)
       final targetWorkflow = submission.workflowState ?? 'Approved';
       final targetAppStatus = submission.applicationStatus ?? 'Applied';
       final targetDocstatus = submission.docstatus;
       payload['workflow_state'] = targetWorkflow;
       payload['application_status'] = targetAppStatus;
-      payload['status'] = targetWorkflow;
+      payload.remove('status');
       payload['docstatus'] = targetDocstatus;
       if (targetWorkflow == 'Pending Approval') {
         payload['rejection_reason'] = '';
@@ -10295,7 +10595,6 @@ class ApiService extends ChangeNotifier {
         return liveSubmission;
       }
 
-      final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
       String targetState = '';
       int targetDocStatus = 0;
 
@@ -10353,18 +10652,17 @@ class ApiService extends ChangeNotifier {
       }
 
       // For "Submit for Processing" and "Submit for Approval":
-      final effectiveActionProfile = liveSubmission.profileAction ?? (liveSubmission.hcpName.isNotEmpty ? 'Existing HCP' : 'New HCP');
-      final docWorkflowPayload = {
-        'doctype': 'HCP Profile Submission',
-        'name': subName,
-        'profile_action': effectiveActionProfile,
-        ...liveSubmission.toJson(),
-      };
+      final effectiveActionProfile = (effectiveAction == 'Submit for Processing')
+          ? 'Existing HCP'
+          : (liveSubmission.profileAction ?? (liveSubmission.hcpName.isNotEmpty ? 'Existing HCP' : 'New HCP'));
+      final targetAppStatus = (targetState == 'Processed' || targetState == 'Approved')
+          ? 'Applied'
+          : 'Not Applied';
 
       // Ensure New HCP submissions bypass ERPNext sync_submission hook crash
       if (effectiveActionProfile == 'New HCP') {
-        docWorkflowPayload['application_status'] = 'Applied';
         try {
+          await ensureCsrfToken();
           final preArmUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
           await http.post(
             preArmUrl,
@@ -10375,128 +10673,54 @@ class ApiService extends ChangeNotifier {
               'fieldname': 'application_status',
               'value': 'Applied',
             }),
-          );
+          ).timeout(const Duration(seconds: 15));
         } catch (_) {}
       }
 
-    await ensureCsrfToken();
-    bool wfTransitionConfirmed = false;
-    try {
-      var wfResp = await http
-          .post(
-            wfUrl,
-            headers: _headers,
-            body: jsonEncode({
-              'doc': docWorkflowPayload,
-              'action': effectiveAction,
-            }),
-          )
-          .timeout(const Duration(seconds: 15));
-      if (wfResp.statusCode == 400 && wfResp.body.contains('CSRFTokenError')) {
-        _csrfToken = null;
-        await ensureCsrfToken();
-        wfResp = await http
-            .post(
-              wfUrl,
-              headers: _headers,
-              body: jsonEncode({
-                'doc': docWorkflowPayload,
-                'action': effectiveAction,
-              }),
-            )
-            .timeout(const Duration(seconds: 15));
-      }
-      if (wfResp.statusCode == 200) {
-        wfTransitionConfirmed = true;
-      }
-    } catch (_) {}
-
-    // Seal state fields directly via frappe.client.set_value & REST PUT fallback to ensure ERPNext Desk is 100% aligned
-    final targetAppStatus = (targetState == 'Processed' || targetState == 'Approved')
-        ? 'Applied'
-        : 'Not Applied';
-    if (targetState.isNotEmpty) {
-      final Map<String, dynamic> sealFields = {
-        'profile_action': effectiveActionProfile,
-        'workflow_state': targetState,
-        'status': targetState,
-        'application_status': targetAppStatus,
-        if (targetDocStatus != 0) 'docstatus': targetDocStatus,
-      };
-      final setValUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
-      try {
-        var svResp = await http
-            .post(
-              setValUrl,
-              headers: _headers,
-              body: jsonEncode({
-                'doctype': 'HCP Profile Submission',
-                'name': subName,
-                'fieldname': sealFields,
-              }),
-            )
-            .timeout(const Duration(seconds: 15));
-        if (svResp.statusCode == 400 && svResp.body.contains('CSRFTokenError')) {
-          _csrfToken = null;
-          await ensureCsrfToken();
-          svResp = await http
-              .post(
-                setValUrl,
-                headers: _headers,
-                body: jsonEncode({
-                  'doctype': 'HCP Profile Submission',
-                  'name': subName,
-                  'fieldname': sealFields,
-                }),
-              )
-              .timeout(const Duration(seconds: 15));
-        }
-        if (svResp.statusCode == 200) {
-          wfTransitionConfirmed = true;
-        }
-      } catch (_) {}
-
-      if (!wfTransitionConfirmed) {
-        try {
-          final putUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(subName)}');
-          await http
-              .put(putUrl, headers: _headers, body: jsonEncode(sealFields))
-              .timeout(const Duration(seconds: 15));
-        } catch (_) {}
-        for (final entry in {
-          'workflow_state': targetState,
-          'status': targetState,
-          'application_status': targetAppStatus,
+      final wfOutcome = await ensureSubmissionWorkflowState(
+        submissionName: subName,
+        effectiveProfileAction: effectiveActionProfile,
+        actionToApply: effectiveAction,
+        targetWfState: targetState,
+        targetAppStatus: targetAppStatus,
+        targetDocstatus: targetDocStatus,
+        seedDoc: {
+          'doctype': 'HCP Profile Submission',
+          'name': subName,
           'profile_action': effectiveActionProfile,
-        }.entries) {
-          try {
-            await http
-                .post(
-                  setValUrl,
-                  headers: _headers,
-                  body: jsonEncode({
-                    'doctype': 'HCP Profile Submission',
-                    'name': subName,
-                    'fieldname': entry.key,
-                    'value': entry.value,
-                  }),
-                )
-                .timeout(const Duration(seconds: 15));
-          } catch (_) {}
-        }
-      }
-    }
+          ...liveSubmission.toJson(),
+        },
+        maxAttempts: 3,
+      );
 
-    // Update local cache & in-memory cache
-    final transitioned = liveSubmission.copyWith(
-      profileAction: effectiveActionProfile,
-      workflowState: targetState,
-      status: targetState,
-      applicationStatus: targetAppStatus,
-      docstatus: targetDocStatus,
-    );
-    await _updateSubmissionInLocalCache(transitioned);
-    return transitioned;
+      final String resolvedState = wfOutcome.confirmed
+          ? targetState
+          : (wfOutcome.liveWorkflowState.isNotEmpty
+              ? wfOutcome.liveWorkflowState
+              : (liveSubmission.workflowState ?? 'Draft'));
+      final String resolvedAppStatus = wfOutcome.confirmed
+          ? targetAppStatus
+          : (wfOutcome.serverDoc?['application_status']?.toString().trim().isNotEmpty == true
+              ? wfOutcome.serverDoc!['application_status'].toString().trim()
+              : (liveSubmission.applicationStatus ?? 'Not Applied'));
+
+      // Update local cache & in-memory cache with authoritative server state
+      final transitioned = wfOutcome.serverDoc != null
+          ? HcpProfileSubmission.fromJson({
+              ...wfOutcome.serverDoc!,
+              'workflow_state': resolvedState,
+              'application_status': resolvedAppStatus,
+              'profile_action': effectiveActionProfile,
+            })
+          : liveSubmission.copyWith(
+              profileAction: effectiveActionProfile,
+              workflowState: resolvedState,
+              status: resolvedState,
+              applicationStatus: resolvedAppStatus,
+              docstatus: wfOutcome.confirmed ? targetDocStatus : liveSubmission.docstatus,
+            );
+      await _updateSubmissionInLocalCache(transitioned);
+      return transitioned;
     } finally {
       _inFlightSubmissions.remove(subName);
     }
