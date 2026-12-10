@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.24] - 2026-12-10 (staging-dental, Build 52)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 52`, `staging-dental`) — Fix Step 1 Consent Photo Upload, Local Draft Preservation & Direct In-App Viewing
+- **What's New (Summary)**: Fixed Step 1 consent photos disappearing on Dental Staging `HCP Profile Submission` (both direct submit and Save Locally as Draft -> Submit) so photos reliably save to ERPNext and can be viewed full-screen directly inside the app.
+- **Promoted `dev` (`v.1.6.6-alpha` / `v1.6.6-alpha.1` / `fix/consent_photo`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, and Propose New Institution duplicate guard + Dental Step 1 auto-lock 100% intact.
+  - Fixed Frappe v15 `/api/method/upload_file` HTTP 417 (`ValidationError: Attached To Name must be a string or an integer`) via `ApiService.buildUploadFileFields()`, post-insert `File` document linking, `stateFields` safeguard, and non-silent upload failure handling.
+  - Eliminated Local Draft -> Submit media hydration race in `HcpWizardScreen`, preserved remote consent photo preview on reopen, added tappable Consent Photo preview in Review tab, and upgraded `SubmissionHistoryScreen` with `mediaAuthHeaders`, `formatFileUrl()`, local/base64/remote rendering, and full-screen zoomable preview.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.24` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.22] - 2026-12-10 (staging-dental, Build 49)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 49`, `staging-dental`) — Server-Wide Case-Insensitive Institution Duplicate Guard & Dental Step 1 Auto-Lock
 - **What's New (Summary)**: Fixed Propose New Institution on Dental Staging so existing ERPNext facilities are always detected and prevented from duplicate submission regardless of capitalization or type, and auto-locked Step 1 to `Clinic` / `Dental Clinic` (keeping Ownership editable).

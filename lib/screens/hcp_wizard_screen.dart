@@ -71,6 +71,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool _isDisposed = false;
   XFile? _consentPhotoFile;
   Uint8List? _consentPhotoBytes;
+  String? _existingConsentPhotoUrl;
+  Future<void>? _draftMediaLoadFuture;
+
+  bool get _hasConsentPhoto =>
+      (_consentPhotoBytes != null && _consentPhotoBytes!.isNotEmpty) ||
+      (!_consentPhotoExplicitlyRemoved &&
+          _existingConsentPhotoUrl != null &&
+          _existingConsentPhotoUrl!.trim().isNotEmpty);
   // Silent background geotagging captured automatically when Step 1 confirmation checkbox is ticked
   SubmissionGeotag? _capturedGeotag;
   Future<SubmissionGeotag?>? _pendingGeotagFuture;
@@ -158,6 +166,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _birthDateController = TextEditingController(text: sub.birthDate ?? '');
       _prcNumberController = TextEditingController(text: sub.prcNumber ?? '');
       _initialPrcNumber = (sub.prcNumber ?? '').trim();
+      _existingConsentPhotoUrl = sub.consentPhoto;
       _doctorPhotoUrl = sub.hcpPhoto;
 
       _selectedSpecialties.addAll(sub.specialties);
@@ -193,10 +202,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
       _currentStep = draft.lastStep.clamp(0, 3);
 
+      // Hydrate locally saved consent/doctor photos asynchronously from local storage,
+      // exposing a Completer so _submitForm / _saveDraftLocally never race ahead of media reads.
+      final mediaCompleter = Completer<void>();
+      _draftMediaLoadFuture = mediaCompleter.future;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        if (!mounted) return;
-        final api = Provider.of<ApiService>(context, listen: false);
         try {
+          if (!mounted) return;
+          final api = Provider.of<ApiService>(context, listen: false);
           final media = await api.readLocalDraftMedia(draft);
           if (!mounted) return;
           if (media.consentPhotoBytes != null || media.doctorPhotoBytes != null) {
@@ -211,6 +224,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           }
         } catch (e) {
           AppLogger.d('HcpWizard', 'Local draft media hydrate notice: $e');
+        } finally {
+          if (!mediaCompleter.isCompleted) {
+            mediaCompleter.complete();
+          }
         }
       });
     } else if (widget.isResubmission && widget.existingSubmission != null) {
@@ -262,6 +279,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       _birthDateController = TextEditingController(text: sub.birthDate ?? '');
       _prcNumberController = TextEditingController(text: sub.prcNumber ?? '');
       _initialPrcNumber = (sub.prcNumber ?? '').trim();
+      _existingConsentPhotoUrl = sub.consentPhoto;
       _doctorPhotoUrl = sub.hcpPhoto;
 
       _selectedSpecialties.addAll(sub.specialties);
@@ -1075,9 +1093,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         final file = await picker.pickImage(source: source, imageQuality: 70);
         if (file != null) {
           final bytes = await file.readAsBytes();
+          if (!mounted) return;
           setState(() {
             _consentPhotoFile = file;
             _consentPhotoBytes = bytes;
+            _consentPhotoExplicitlyRemoved = false;
           });
         }
       } catch (e) {
@@ -1086,8 +1106,44 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     }
   }
 
+  Widget _buildConsentPhotoImage(ApiService apiService, {required BoxFit fit}) {
+    if (_consentPhotoBytes != null && _consentPhotoBytes!.isNotEmpty) {
+      return Image.memory(
+        _consentPhotoBytes!,
+        fit: fit,
+        width: double.infinity,
+      );
+    }
+    final existingUrl = (_existingConsentPhotoUrl ?? '').trim();
+    if (!_consentPhotoExplicitlyRemoved && existingUrl.isNotEmpty) {
+      final resolved = apiService.formatFileUrl(existingUrl);
+      return Image.network(
+        resolved,
+        headers: apiService.mediaAuthHeaders,
+        fit: fit,
+        width: double.infinity,
+        loadingBuilder: (context, child, loadingProgress) {
+          if (loadingProgress == null) return child;
+          return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+        },
+        errorBuilder: (_, __, ___) => const Center(
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(Icons.broken_image_outlined, color: Color(0xFF94A3B8), size: 28),
+              SizedBox(height: 6),
+              Text('Unable to preview consent photo', style: TextStyle(color: Color(0xFF94A3B8), fontSize: 11)),
+            ],
+          ),
+        ),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
   void _showPhotoPreviewDialog() {
-    if (_consentPhotoBytes == null) return;
+    if (!_hasConsentPhoto) return;
+    final apiService = Provider.of<ApiService>(context, listen: false);
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
@@ -1138,11 +1194,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   child: InteractiveViewer(
                     minScale: 0.5,
                     maxScale: 3.0,
-                    child: Image.memory(
-                      _consentPhotoBytes!,
-                      fit: BoxFit.contain,
-                      width: double.infinity,
-                    ),
+                    child: _buildConsentPhotoImage(apiService, fit: BoxFit.contain),
                   ),
                 ),
               ),
@@ -1162,6 +1214,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                         setState(() {
                           _consentPhotoFile = null;
                           _consentPhotoBytes = null;
+                          _existingConsentPhotoUrl = null;
+                          _consentPhotoExplicitlyRemoved = true;
                         });
                         Navigator.pop(ctx);
                       },
@@ -1527,6 +1581,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     setState(() => _isLoading = true);
     final apiService = Provider.of<ApiService>(context, listen: false);
 
+    // Ensure any pending local draft media hydration finishes before reading bytes for upload
+    if (_draftMediaLoadFuture != null) {
+      await _draftMediaLoadFuture;
+    }
+
     final sigUri = await _pointsToPngDataUri(_signaturePoints.value);
     Uint8List? pendingConsentBytes;
     if (_consentPhotoBytes != null && _consentPhotoBytes!.isNotEmpty) {
@@ -1538,9 +1597,30 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         AppLogger.d('HcpWizard', 'Read consent photo bytes error: $e');
       }
     }
-    final Uint8List? pendingDoctorBytes =
+    Uint8List? pendingDoctorBytes =
         (_doctorPhotoBytes != null && _doctorPhotoBytes!.isNotEmpty) ? _doctorPhotoBytes : null;
-    final String? uploadedConsentPhotoUrl = null;
+
+    // Fallback directly to local draft storage on disk if bytes were not yet hydrated in state
+    if (!_consentPhotoExplicitlyRemoved &&
+        (pendingConsentBytes == null || pendingConsentBytes.isEmpty) &&
+        widget.localDraft != null) {
+      try {
+        final draftMedia = await apiService.readLocalDraftMedia(widget.localDraft!);
+        if (draftMedia.consentPhotoBytes != null && draftMedia.consentPhotoBytes!.isNotEmpty) {
+          pendingConsentBytes = draftMedia.consentPhotoBytes;
+        }
+        if ((pendingDoctorBytes == null || pendingDoctorBytes.isEmpty) &&
+            draftMedia.doctorPhotoBytes != null &&
+            draftMedia.doctorPhotoBytes!.isNotEmpty) {
+          pendingDoctorBytes = draftMedia.doctorPhotoBytes;
+        }
+      } catch (e) {
+        AppLogger.d('HcpWizard', 'Fallback local draft media read error: $e');
+      }
+    }
+    final String? uploadedConsentPhotoUrl = _consentPhotoExplicitlyRemoved
+        ? null
+        : (_existingConsentPhotoUrl ?? widget.existingSubmission?.consentPhoto ?? widget.localDraft?.submission.consentPhoto);
     final String? uploadedDoctorPhotoUrl = _doctorPhotoUrl;
 
     final List<SubmissionAnswer> answersList = _buildSubmissionAnswers();
@@ -2078,7 +2158,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         consentSignature: sigUri.isNotEmpty
             ? sigUri
             : (_savedLocalConsentSignature ?? widget.existingSubmission?.consentSignature),
-        consentPhoto: uploadedConsentPhotoUrl ?? widget.existingSubmission?.consentPhoto,
+        consentPhoto: uploadedConsentPhotoUrl,
         hcpPhoto: uploadedDoctorPhotoUrl ?? widget.existingSubmission?.hcpPhoto,
         specialties: _selectedSpecialties,
         workplaces: verifiedWorkplaces,
@@ -2215,6 +2295,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     try {
       final apiService = Provider.of<ApiService>(context, listen: false);
 
+      if (_draftMediaLoadFuture != null) {
+        await _draftMediaLoadFuture;
+      }
+
       final sigUri = _signaturePoints.value.isNotEmpty
           ? await _pointsToPngDataUri(_signaturePoints.value)
           : (_savedLocalConsentSignature ?? '');
@@ -2225,6 +2309,16 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
       } else if (_consentPhotoFile != null) {
         try {
           pendingConsentBytes = await _consentPhotoFile!.readAsBytes();
+        } catch (_) {}
+      }
+      if (!_consentPhotoExplicitlyRemoved &&
+          (pendingConsentBytes == null || pendingConsentBytes.isEmpty) &&
+          widget.localDraft != null) {
+        try {
+          final draftMedia = await apiService.readLocalDraftMedia(widget.localDraft!);
+          if (draftMedia.consentPhotoBytes != null && draftMedia.consentPhotoBytes!.isNotEmpty) {
+            pendingConsentBytes = draftMedia.consentPhotoBytes;
+          }
         } catch (_) {}
       }
       final Uint8List? pendingDoctorBytes =
@@ -2304,6 +2398,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         hcpPractice: _selectedPractice,
         consentPrivacyUnderstood: _consentGiven,
         consentSignature: sigUri.isNotEmpty ? sigUri : null,
+        consentPhoto: _consentPhotoExplicitlyRemoved ? null : _existingConsentPhotoUrl,
         hcpPhoto: _doctorPhotoUrl,
         specialties: List<SubmissionSpecialty>.from(_selectedSpecialties),
         workplaces: List<SubmissionWorkplace>.from(_selectedWorkplaces),
@@ -3873,11 +3968,12 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     return _consentGiven &&
         (_signaturePoints.value.isNotEmpty ||
             (_savedLocalConsentSignature?.isNotEmpty ?? false) ||
-            _consentPhotoBytes != null ||
+            _hasConsentPhoto ||
             _consentPhotoFile != null ||
+            (!_consentPhotoExplicitlyRemoved && (widget.localDraft?.consentPhotoPath?.isNotEmpty ?? false)) ||
             widget.isResubmission ||
             (widget.existingSubmission?.consentSignature?.isNotEmpty ?? false) ||
-            (widget.existingSubmission?.consentPhoto?.isNotEmpty ?? false));
+            (!_consentPhotoExplicitlyRemoved && (widget.existingSubmission?.consentPhoto?.isNotEmpty ?? false)));
   }
 
   bool _isStep2Accomplished() {
@@ -4801,6 +4897,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
               ],
             );
 
+            final apiServiceForPhoto = Provider.of<ApiService>(context, listen: false);
             final photoBox = Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -4808,7 +4905,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text('Photo', style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600)),
-                    if (_consentPhotoBytes != null)
+                    if (_hasConsentPhoto)
                       InkWell(
                         onTap: _showPhotoPreviewDialog,
                         child: const Padding(
@@ -4831,14 +4928,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   ),
                   child: ClipRRect(
                     borderRadius: BorderRadius.circular(10),
-                    child: _consentPhotoBytes != null
+                    child: _hasConsentPhoto
                         ? Stack(
                             fit: StackFit.expand,
                             children: [
-                              Image.memory(
-                                _consentPhotoBytes!,
-                                fit: BoxFit.cover,
-                              ),
+                              _buildConsentPhotoImage(apiServiceForPhoto, fit: BoxFit.cover),
                               Positioned.fill(
                                 child: Material(
                                   color: Colors.transparent,
@@ -4890,14 +4984,14 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      _consentPhotoBytes != null ? 'Photo captured' : 'No photo captured',
+                      _hasConsentPhoto ? 'Photo captured' : 'No photo captured',
                       style: TextStyle(
-                        color: _consentPhotoBytes != null ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
+                        color: _hasConsentPhoto ? const Color(0xFF16A34A) : const Color(0xFF94A3B8),
                         fontSize: 11,
-                        fontWeight: _consentPhotoBytes != null ? FontWeight.w600 : FontWeight.normal,
+                        fontWeight: _hasConsentPhoto ? FontWeight.w600 : FontWeight.normal,
                       ),
                     ),
-                    if (_consentPhotoBytes != null)
+                    if (_hasConsentPhoto)
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -4918,6 +5012,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                               setState(() {
                                 _consentPhotoFile = null;
                                 _consentPhotoBytes = null;
+                                _existingConsentPhotoUrl = null;
                                 _consentPhotoExplicitlyRemoved = true;
                               });
                             },
@@ -8160,6 +8255,55 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                 _buildSummaryDetailRow('Workplaces', '${_selectedWorkplaces.length} institution affiliation(s) encoded'),
                 _buildSummaryDetailRow('Contacts', '${_contacts.length} communication channel(s) registered'),
                 _buildSummaryDetailRow('Consent Status', _consentGiven ? 'Verified & Acknowledged' : 'Pending Confirmation'),
+                _buildSummaryDetailRow(
+                  'Consent Photo',
+                  _hasConsentPhoto ? 'Attached (Tap preview below to inspect)' : 'Not Attached',
+                ),
+                if (_hasConsentPhoto) ...[
+                  const SizedBox(height: 6),
+                  InkWell(
+                    onTap: _showPhotoPreviewDialog,
+                    borderRadius: BorderRadius.circular(8),
+                    child: Container(
+                      height: 110,
+                      width: double.infinity,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                      ),
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            _buildConsentPhotoImage(apiService, fit: BoxFit.cover),
+                            Positioned(
+                              bottom: 6,
+                              right: 6,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.65),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Icons.zoom_in_rounded, size: 13, color: Colors.white),
+                                    SizedBox(width: 4),
+                                    Text('Tap to view full photo', style: TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                ],
                 if (_answeredSurveyCount > 0)
                   _buildSummaryDetailRow(
                     'Survey Responses',
