@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import '../../app_config.dart';
 import '../../models/lookup_models.dart';
 import '../../services/api_service.dart';
 
@@ -79,6 +80,7 @@ class ProposeInstitutionDialog extends StatefulWidget {
 class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
   final TextEditingController _workplaceCtrl = TextEditingController();
   final TextEditingController _addressCtrl = TextEditingController();
+  final ScrollController _matchesScrollController = ScrollController();
   Timer? _debounceTimer;
 
   // Tier 1 & 2: Classification State
@@ -95,6 +97,8 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
 
   // Smart suggestions & auto-fill detection (Non-blocking)
   List<InstitutionSearchResult> _detectedMatches = [];
+  List<Institution> _liveServerPool = [];
+  int _searchGeneration = 0;
   bool _showDropdown = false;
   Institution? _selectedExistingInstitution;
   bool _isSearching = false;
@@ -102,10 +106,18 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
   bool _isSaving = false;
   String? _validationErr;
 
+  bool get _isDentalLocked => AppConfig.isDentalApp;
+
   @override
   void initState() {
     super.initState();
-    _selectedCapability = InstitutionClassification.hospitalCapabilities.first;
+    if (_isDentalLocked) {
+      _selectedType = 'Clinic';
+      _selectedCapability = 'Dental Clinic';
+    } else {
+      _selectedType = 'Hospital';
+      _selectedCapability = InstitutionClassification.hospitalCapabilities.first;
+    }
     _primePsgcHierarchy();
   }
 
@@ -141,6 +153,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
     _debounceTimer?.cancel();
     _workplaceCtrl.dispose();
     _addressCtrl.dispose();
+    _matchesScrollController.dispose();
     super.dispose();
   }
 
@@ -190,6 +203,13 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
   }
 
   void _onTypeChanged(String? newType) {
+    if (_isDentalLocked) {
+      setState(() {
+        _selectedType = 'Clinic';
+        _selectedCapability = 'Dental Clinic';
+      });
+      return;
+    }
     if (newType == null) return;
     setState(() {
       _selectedType = newType;
@@ -198,8 +218,62 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
     });
   }
 
+  List<Institution> _mergeInstitutionPools(List<Institution> localDirectory, List<Institution> serverMatches) {
+    final Map<String, Institution> merged = {};
+    for (final inst in serverMatches) {
+      final key = inst.name.isNotEmpty ? inst.name : inst.institutionName;
+      if (key.isNotEmpty) merged[key] = inst;
+    }
+    for (final inst in localDirectory) {
+      final key = inst.name.isNotEmpty ? inst.name : inst.institutionName;
+      if (key.isNotEmpty) merged.putIfAbsent(key, () => inst);
+    }
+    return merged.values.toList();
+  }
+
+  List<InstitutionSearchResult> _buildSmartMatches(String query, List<Institution> pool) {
+    final matches = LocationResolver.searchDirectoryWithDuplicateDetection(
+      query,
+      pool,
+      limit: 50,
+    );
+    // Guarantee an exact normalized-name match (case/punctuation-insensitive) is NEVER pruned
+    final exactDup = LocationResolver.findExactDuplicateInstitution(
+      query,
+      pool,
+      includePending: true,
+    );
+    if (exactDup != null) {
+      final alreadyIncluded = matches.any(
+        (m) =>
+            (exactDup.name.isNotEmpty && m.institution.name == exactDup.name) ||
+            LocationResolver.normalizeInstitutionKey(m.institution.institutionName) ==
+                LocationResolver.normalizeInstitutionKey(exactDup.institutionName),
+      );
+      if (!alreadyIncluded) {
+        final locStr = LocationResolver.formatLocation(
+          streetAddress: exactDup.streetAddress,
+          cityMunicipality: exactDup.cityMunicipality,
+          provinceName: exactDup.provinceName,
+          regionName: exactDup.regionName,
+        );
+        matches.insert(
+          0,
+          InstitutionSearchResult(
+            institution: exactDup,
+            isExactOrHighConfidenceDuplicate: true,
+            matchScore: 100.0,
+            formattedLocation: locStr,
+          ),
+        );
+      }
+    }
+    return matches;
+  }
+
   void _onWorkplaceChanged(String val, List<Institution> directory) {
     _debounceTimer?.cancel();
+    final int gen = ++_searchGeneration;
 
     final text = val.trim();
     if (_selectedExistingInstitution != null) {
@@ -225,14 +299,30 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       _isCertifiedNotInDirectory = false;
     });
 
-    // Debounce to eliminate keystroke lag while typing
-    _debounceTimer = Timer(const Duration(milliseconds: 200), () {
-      if (!mounted) return;
-      final matches = LocationResolver.searchDirectoryWithDuplicateDetection(
-        text,
-        directory,
-        limit: 50,
-      );
+    // Debounce to eliminate keystroke lag while querying both local cache and unfiltered live ERPNext directory
+    _debounceTimer = Timer(const Duration(milliseconds: 200), () async {
+      if (!mounted || gen != _searchGeneration) return;
+      final api = Provider.of<ApiService>(context, listen: false);
+      final localPool = _mergeInstitutionPools(directory, _liveServerPool);
+      final instantMatches = _buildSmartMatches(text, localPool);
+      if (instantMatches.isNotEmpty && mounted && gen == _searchGeneration) {
+        setState(() {
+          _detectedMatches = instantMatches;
+          _showDropdown = true;
+        });
+      }
+
+      List<Institution> serverMatches = const [];
+      try {
+        serverMatches = await api.searchAllInstitutionsForDuplicateCheck(text);
+      } catch (_) {}
+
+      if (!mounted || gen != _searchGeneration) return;
+      if (serverMatches.isNotEmpty) {
+        _liveServerPool = _mergeInstitutionPools(_liveServerPool, serverMatches);
+      }
+      final combinedPool = _mergeInstitutionPools(directory, _liveServerPool);
+      final matches = _buildSmartMatches(text, combinedPool);
       setState(() {
         _isSearching = false;
         _detectedMatches = matches;
@@ -258,7 +348,10 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       }
       if (inst.streetAddress != null && inst.streetAddress!.isNotEmpty) _addressCtrl.text = inst.streetAddress!;
       if (inst.ownership != null && inst.ownership!.isNotEmpty) _selectedOwnership = inst.ownership;
-      if (inst.institutionType != null && inst.institutionType!.isNotEmpty) {
+      if (_isDentalLocked) {
+        _selectedType = 'Clinic';
+        _selectedCapability = 'Dental Clinic';
+      } else if (inst.institutionType != null && inst.institutionType!.isNotEmpty) {
         _selectedType = inst.institutionType;
         final caps = InstitutionClassification.getCapabilitiesForType(inst.institutionType!);
         if (inst.serviceCapability != null && caps.contains(inst.serviceCapability)) {
@@ -320,28 +413,59 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
     }
 
     final api = Provider.of<ApiService>(context, listen: false);
-    final allDirectory = api.cachedInstitutions;
+    final combinedDirectory = _mergeInstitutionPools(api.cachedInstitutions, _liveServerPool);
 
-    // Check if an exact identical approved institution already exists in the same city
-    final exactApprovedMatch = allDirectory.firstWhere(
-      (i) => (i.institutionName.trim().toLowerCase() == wp.toLowerCase() ||
-              i.name.trim().toLowerCase() == wp.toLowerCase()) &&
-             i.isApproved &&
-             (i.cityMunicipality ?? '').trim().toLowerCase() == city.toLowerCase(),
-      orElse: () => Institution(name: '', institutionName: ''),
+    // 1. Check local + live cached pool for ANY non-rejected duplicate (Approved, Pending Approval, Draft)
+    Institution? duplicateMatch = LocationResolver.findExactDuplicateInstitution(
+      wp,
+      combinedDirectory,
+      includePending: true,
     );
-    if (exactApprovedMatch.name.isNotEmpty && _selectedExistingInstitution == null) {
-      setState(() => _validationErr = 'An approved facility named "$wp" in $city already exists in the masterlist. Tap it from the suggestions above to select it, or distinguish the name (e.g. branch or building).');
-      return;
-    }
 
     setState(() {
       _isSaving = true;
       _validationErr = null;
     });
 
+    // 2. Authoritative live server-wide duplicate verification across ALL institution_types & workflow states
+    if (duplicateMatch == null) {
+      try {
+        duplicateMatch = await api.findServerDuplicateInstitution(wp);
+      } catch (_) {}
+    }
+
+    if (duplicateMatch != null && _selectedExistingInstitution == null) {
+      final matched = duplicateMatch;
+      final locStr = LocationResolver.formatLocation(
+        streetAddress: matched.streetAddress,
+        cityMunicipality: matched.cityMunicipality,
+        provinceName: matched.provinceName,
+        regionName: matched.regionName,
+      );
+      if (mounted) {
+        setState(() {
+          _isSaving = false;
+          _isCertifiedNotInDirectory = false;
+          _liveServerPool = _mergeInstitutionPools(_liveServerPool, [matched]);
+          _detectedMatches = [
+            InstitutionSearchResult(
+              institution: matched,
+              isExactOrHighConfidenceDuplicate: true,
+              matchScore: 100.0,
+              formattedLocation: locStr,
+            ),
+          ];
+          _showDropdown = true;
+          _validationErr =
+              'Institution "${matched.institutionName}" (${matched.name}, ${matched.status}) already exists in the Institution masterlist. Tap it from the suggestions above to select it instead of submitting a duplicate.';
+        });
+      }
+      return;
+    }
+
     try {
-      final api = Provider.of<ApiService>(context, listen: false);
+      final effectiveType = _isDentalLocked ? 'Clinic' : _selectedType;
+      final effectiveCapability = _isDentalLocked ? 'Dental Clinic' : _selectedCapability;
       final res = await api.createInstitutionRequest(
         workplaceName: wp,
         region: reg.isNotEmpty ? reg : null,
@@ -349,8 +473,8 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
         province: prov,
         barangay: brgy.isNotEmpty ? brgy : null,
         ownership: _selectedOwnership,
-        institutionType: _selectedType,
-        serviceCapability: _selectedCapability,
+        institutionType: effectiveType,
+        serviceCapability: effectiveCapability,
         requiresDsmApproval: widget.requiresDsmApproval,
         linkedDoctorName: widget.linkedDoctorName,
         streetAddress: street.isNotEmpty ? street : null,
@@ -370,6 +494,31 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
           );
         }
         Navigator.pop(context, res);
+      }
+    } on DuplicateInstitutionException catch (dup) {
+      if (mounted) {
+        final existing = dup.existingInstitution;
+        final locStr = LocationResolver.formatLocation(
+          streetAddress: existing.streetAddress,
+          cityMunicipality: existing.cityMunicipality,
+          provinceName: existing.provinceName,
+          regionName: existing.regionName,
+        );
+        setState(() {
+          _isSaving = false;
+          _isCertifiedNotInDirectory = false;
+          _liveServerPool = _mergeInstitutionPools(_liveServerPool, [existing]);
+          _detectedMatches = [
+            InstitutionSearchResult(
+              institution: existing,
+              isExactOrHighConfidenceDuplicate: true,
+              matchScore: 100.0,
+              formattedLocation: locStr,
+            ),
+          ];
+          _showDropdown = true;
+          _validationErr = dup.message;
+        });
       }
     } catch (err) {
       if (mounted) {
@@ -531,6 +680,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                                     const Text('Ownership *', style: TextStyle(color: Color(0xFF475569), fontSize: 11.5, fontWeight: FontWeight.w600)),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<String>(
+                                      key: const Key('propose_inst_ownership_dropdown'),
                                       value: _selectedOwnership,
                                       isDense: true,
                                       decoration: InputDecoration(
@@ -549,26 +699,41 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                               ),
                               const SizedBox(width: 10),
 
-                              // Institution Type Dropdown (Hospital, Clinic)
+                              // Institution Type Dropdown (Hospital, Clinic — auto-locked to Clinic in Dental App)
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    const Text('Institution Type *', style: TextStyle(color: Color(0xFF475569), fontSize: 11.5, fontWeight: FontWeight.w600)),
+                                    Row(
+                                      children: [
+                                        const Flexible(
+                                          child: Text(
+                                            'Institution Type *',
+                                            style: TextStyle(color: Color(0xFF475569), fontSize: 11.5, fontWeight: FontWeight.w600),
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                        if (_isDentalLocked) ...[
+                                          const SizedBox(width: 4),
+                                          const Icon(Icons.lock_outline_rounded, size: 12, color: Color(0xFF64748B)),
+                                        ],
+                                      ],
+                                    ),
                                     const SizedBox(height: 4),
                                     DropdownButtonFormField<String>(
-                                      value: _selectedType,
+                                      key: const Key('propose_inst_type_dropdown'),
+                                      value: _isDentalLocked ? 'Clinic' : _selectedType,
                                       isDense: true,
                                       decoration: InputDecoration(
                                         contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                                         filled: true,
-                                        fillColor: Colors.white,
+                                        fillColor: _isDentalLocked ? const Color(0xFFF1F5F9) : Colors.white,
                                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFFCBD5E1))),
                                       ),
                                       items: InstitutionClassification.institutionTypeOptions.map((opt) {
                                         return DropdownMenuItem(value: opt, child: Text(opt, style: const TextStyle(fontSize: 12.5)));
                                       }).toList(),
-                                      onChanged: _onTypeChanged,
+                                      onChanged: _isDentalLocked ? null : _onTypeChanged,
                                     ),
                                   ],
                                 ),
@@ -577,30 +742,46 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                           ),
                           const SizedBox(height: 10),
 
-                          // Service Capability Dropdown (Hospital: 3, Clinic: 5)
+                          // Service Capability Dropdown (Hospital: 3, Clinic: 5 — auto-locked to Dental Clinic in Dental App)
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(
-                                _selectedType == 'Hospital'
-                                    ? 'Service Capability (Hospital - 3 Levels) *'
-                                    : 'Service Capability (Clinic - 5 Types) *',
-                                style: const TextStyle(color: Color(0xFF475569), fontSize: 11.5, fontWeight: FontWeight.w600),
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      _isDentalLocked
+                                          ? 'Service Capability (Auto-set for Dental) *'
+                                          : (_selectedType == 'Hospital'
+                                              ? 'Service Capability (Hospital - 3 Levels) *'
+                                              : 'Service Capability (Clinic - 5 Types) *'),
+                                      style: const TextStyle(color: Color(0xFF475569), fontSize: 11.5, fontWeight: FontWeight.w600),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (_isDentalLocked) ...[
+                                    const SizedBox(width: 4),
+                                    const Icon(Icons.lock_outline_rounded, size: 12, color: Color(0xFF64748B)),
+                                  ],
+                                ],
                               ),
                               const SizedBox(height: 4),
                               DropdownButtonFormField<String>(
-                                value: capabilities.contains(_selectedCapability) ? _selectedCapability : (capabilities.isNotEmpty ? capabilities.first : null),
+                                key: const Key('propose_inst_capability_dropdown'),
+                                value: _isDentalLocked
+                                    ? 'Dental Clinic'
+                                    : (capabilities.contains(_selectedCapability) ? _selectedCapability : (capabilities.isNotEmpty ? capabilities.first : null)),
                                 isDense: true,
                                 decoration: InputDecoration(
                                   contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
                                   filled: true,
-                                  fillColor: Colors.white,
+                                  fillColor: _isDentalLocked ? const Color(0xFFF1F5F9) : Colors.white,
                                   border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: const BorderSide(color: Color(0xFFCBD5E1))),
                                 ),
                                 items: capabilities.map((opt) {
                                   return DropdownMenuItem(value: opt, child: Text(opt, style: const TextStyle(fontSize: 12.5)));
                                 }).toList(),
-                                onChanged: (val) => setState(() => _selectedCapability = val),
+                                onChanged: _isDentalLocked ? null : (val) => setState(() => _selectedCapability = val),
                               ),
                             ],
                           ),
@@ -799,11 +980,14 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                                 children: [
                                   const Icon(Icons.travel_explore_rounded, color: Color(0xFF2563EB), size: 14),
                                   const SizedBox(width: 6),
-                                  Text(
-                                    'Directory Facilities (${_detectedMatches.length} Found - Tap to Select):',
-                                    style: const TextStyle(color: Color(0xFF1E40AF), fontSize: 11, fontWeight: FontWeight.bold),
+                                  Expanded(
+                                    child: Text(
+                                      'Directory Facilities (${_detectedMatches.length} Found - Tap to Select):',
+                                      style: const TextStyle(color: Color(0xFF1E40AF), fontSize: 11, fontWeight: FontWeight.bold),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
                                   ),
-                                  const Spacer(),
+                                  const SizedBox(width: 6),
                                   InkWell(
                                     onTap: () => setState(() => _showDropdown = false),
                                     child: const Icon(Icons.close_rounded, size: 14, color: Color(0xFF64748B)),
@@ -814,8 +998,10 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                             ConstrainedBox(
                               constraints: const BoxConstraints(maxHeight: 240),
                               child: Scrollbar(
+                                controller: _matchesScrollController,
                                 thumbVisibility: true,
                                 child: ListView.separated(
+                                controller: _matchesScrollController,
                                 shrinkWrap: true,
                                 padding: EdgeInsets.zero,
                                 itemCount: _detectedMatches.length,
@@ -1364,25 +1550,30 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                       child: const Text('Cancel', style: TextStyle(color: Color(0xFF64748B))),
                     ),
                     const SizedBox(width: 8),
-                    ElevatedButton(
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: _canSubmit
-                            ? (_selectedExistingInstitution != null ? const Color(0xFF1E3E62) : const Color(0xFF0B192C))
-                            : const Color(0xFF94A3B8),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                    Flexible(
+                      child: ElevatedButton(
+                        key: const Key('propose_inst_submit_btn'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: _canSubmit
+                              ? (_selectedExistingInstitution != null ? const Color(0xFF1E3E62) : const Color(0xFF0B192C))
+                              : const Color(0xFF94A3B8),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+                        ),
+                        onPressed: _canSubmit ? _submit : null,
+                        child: _isSaving
+                            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                            : Text(
+                                _selectedExistingInstitution != null
+                                    ? 'Use Selected Institution'
+                                    : (_detectedMatches.isNotEmpty && _selectedExistingInstitution == null
+                                        ? 'Select from Suggestions Above'
+                                        : 'Submit for Approval'),
+                                style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5),
+                                overflow: TextOverflow.ellipsis,
+                                maxLines: 1,
+                              ),
                       ),
-                      onPressed: _canSubmit ? _submit : null,
-                      child: _isSaving
-                          ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-                          : Text(
-                              _selectedExistingInstitution != null
-                                  ? 'Use Selected Institution'
-                                  : (_detectedMatches.isNotEmpty && _selectedExistingInstitution == null
-                                      ? 'Select from Suggestions Above'
-                                      : 'Submit for Approval'),
-                              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12.5),
-                            ),
                     ),
                   ],
                 ),

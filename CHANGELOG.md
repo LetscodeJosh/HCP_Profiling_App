@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.22] - 2026-12-10 (staging-dental, Build 49)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 49`, `staging-dental`) — Server-Wide Case-Insensitive Institution Duplicate Guard & Dental Step 1 Auto-Lock
+- **What's New (Summary)**: Fixed Propose New Institution on Dental Staging so existing ERPNext facilities are always detected and prevented from duplicate submission regardless of capitalization or type, and auto-locked Step 1 to `Clinic` / `Dental Clinic` (keeping Ownership editable).
+- **Promoted `dev` (`v.1.6.5-alpha` / `v1.6.5-alpha.1` / `fix/propose_institution_duplicate`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, and HCP Account workplace hydration 100% intact.
+  - Added live server-wide unfiltered case-insensitive duplicate search (`searchAllInstitutionsForDuplicateCheck`) and pre-submission duplicate verification (`findServerDuplicateInstitution` + `DuplicateInstitutionException`) across all `institution_type` values and non-rejected workflow states (`Approved`, `Pending Approval`, `Draft`).
+  - Auto-locked `ProposeInstitutionDialog` Step 1 in Dental App to `Institution Type = Clinic` and `Service Capability = Dental Clinic` while keeping `Ownership` editable, and resolved pre-existing dropdown/scrollbar/action-bar layout overflows.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.22` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.20] - 2026-12-10 (staging-dental, Build 46)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 46`, `staging-dental`) — Display Actual HCP Submission Workplace in HCP Account Dashboard & Remove `Manila Doctors Hospital` Fallback
 - **What's New (Summary)**: Fixed the HCP Account dashboard Institution column on Dental Staging so it always displays each doctor's real submitted workplace instead of falling back to `Manila Doctors Hospital`.

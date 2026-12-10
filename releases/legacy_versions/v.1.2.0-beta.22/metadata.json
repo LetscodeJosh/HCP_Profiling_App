@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.22",
+  "versionName": "1.2.0",
+  "buildNumber": 49,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.22",
+  "binariesDeferred": true,
+  "highlights": [
+    "Promoted fix/propose_institution_duplicate from dev (v.1.6.5-alpha): added live server-wide case-insensitive Institution duplicate guard across all institution_types and non-rejected workflow states",
+    "Auto-locked Propose New Institution Step 1 in Dental App to Institution Type = Clinic and Service Capability = Dental Clinic while keeping Ownership editable",
+    "Fixed dropdown header overflow, Scrollbar controller assertion, and action bar overflow in ProposeInstitutionDialog",
+    "Preserved AppVariant.dental, Environment.staging (staging.pmii-marketing.com), Dental Privacy Consent, Dental filters, Local Drafts, Step 3 Survey, signature scroll lock, Review Tab Summary, Employee.branch mapping, PSGC Location alignment, and HCP Account workplace hydration"
+  ]
+}

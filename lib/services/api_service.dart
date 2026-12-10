@@ -30,6 +30,23 @@ enum UserPosition {
   sfe,
 }
 
+/// Domain exception thrown when a MedRep attempts to propose an Institution that
+/// already exists in ERPNext (regardless of capitalization, punctuation, institution_type,
+/// or Pending Approval / Draft / Approved workflow state).
+class DuplicateInstitutionException implements Exception {
+  final Institution existingInstitution;
+  final String message;
+
+  DuplicateInstitutionException(this.existingInstitution)
+      : message =
+            'Institution "${existingInstitution.institutionName.isNotEmpty ? existingInstitution.institutionName : existingInstitution.name}" '
+            '(${existingInstitution.name}${existingInstitution.status.isNotEmpty ? ', ${existingInstitution.status}' : ''}) '
+            'already exists in the Institution masterlist. Please select it from the suggestions instead of submitting a duplicate.';
+
+  @override
+  String toString() => message;
+}
+
 class ApiService extends ChangeNotifier {
   ApiService() {
     initServerConfig();
@@ -178,6 +195,9 @@ class ApiService extends ChangeNotifier {
   /// Converts raw exceptions / Frappe HTTP tracebacks into a single, accurate plain-English
   /// message matching the exact underlying error, appended with a clean `(Exception Error: <code>)` tag.
   static String formatUserFriendlyError(Object error, {String? actionLabel}) {
+    if (error is DuplicateInstitutionException) {
+      return error.message;
+    }
     final raw = error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '').trim();
     final lower = raw.toLowerCase();
 
@@ -3236,6 +3256,219 @@ class ApiService extends ChangeNotifier {
   int get myApprovedInstitutionCount => mySubmittedInstitutions.where((i) => i.isApproved).length;
   int get pendingInstitutionApprovalsCount => actualInstitutions.where((i) => i.isPendingApproval).length;
 
+  /// Searches ALL Institution records across ERPNext (unfiltered by `institution_type` or
+  /// Dental variant scope) so `ProposeInstitutionDialog` detects existing Hospitals, Clinics,
+  /// Dental Clinics, Approved, Pending Approval, and Draft records regardless of capitalization.
+  /// Never mutates Dental-filtered `_cachedInstitutions`.
+  Future<List<Institution>> searchAllInstitutionsForDuplicateCheck(String query) async {
+    final cleanQ = query.trim();
+    if (cleanQ.length < 2) return const [];
+    if (_isOffline) return _cachedInstitutions;
+
+    final normQ = LocationResolver.normalizeInstitutionKey(cleanQ);
+    final tokens = normQ
+        .split(' ')
+        .where((t) => t.length >= 3)
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    final searchTerms = <String>{
+      cleanQ,
+      if (tokens.isNotEmpty) tokens.first,
+    };
+
+    final Map<String, Institution> resultsById = {};
+    void collectMaps(Iterable<dynamic> rows) {
+      for (final item in rows) {
+        if (item is Map) {
+          final inst = Institution.fromJson(Map<String, dynamic>.from(item));
+          if (inst.name.isNotEmpty || inst.institutionName.isNotEmpty) {
+            final key = inst.name.isNotEmpty ? inst.name : inst.institutionName;
+            resultsById.putIfAbsent(key, () => inst);
+          }
+        }
+      }
+    }
+
+    const fieldsJson =
+        '["name","institution_name","institution_type","service_capability","ownership","region_name","province_name","city_municipality","barangay_name","street_address","workflow_state","docstatus"]';
+
+    for (final term in searchTerms) {
+      final likePattern = '%$term%';
+      final encodedFilters = Uri.encodeQueryComponent(
+        jsonEncode([
+          ['institution_name', 'like', likePattern],
+        ]),
+      );
+      bool gotServerResponse = false;
+
+      // Tier 1: Direct REST resource list (unfiltered across all institution_types & workflow states)
+      try {
+        final url = Uri.parse(
+          '$baseUrl/api/resource/Institution?fields=${Uri.encodeQueryComponent(fieldsJson)}&filters=$encodedFilters&limit_page_length=100',
+        );
+        final resp = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+        if (resp.statusCode == 200) {
+          final body = jsonDecode(resp.body);
+          if (body is Map && body['data'] is List) {
+            collectMaps(body['data'] as List);
+            gotServerResponse = true;
+          }
+        }
+      } catch (e) {
+        AppLogger.d('ApiService', 'Duplicate check REST tier notice: $e');
+      }
+
+      // Tier 2: Whitelisted frappe.client.get_list
+      if (!gotServerResponse) {
+        try {
+          final rpcUrl = Uri.parse(
+            '$baseUrl/api/method/frappe.client.get_list?doctype=Institution&fields=${Uri.encodeQueryComponent(fieldsJson)}&filters=$encodedFilters&limit_page_length=100',
+          );
+          final resp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+          if (resp.statusCode == 200) {
+            final body = jsonDecode(resp.body);
+            final list = body is Map
+                ? (body['message'] is List ? body['message'] as List : (body['data'] is List ? body['data'] as List : null))
+                : null;
+            if (list != null) {
+              collectMaps(list);
+              gotServerResponse = true;
+            }
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Duplicate check client.get_list tier notice: $e');
+        }
+      }
+
+      // Tier 3: frappe.desk.reportview.get (MedRep / Sales User safe)
+      if (!gotServerResponse) {
+        try {
+          final rvResp = await http
+              .post(
+                Uri.parse('$baseUrl/api/method/frappe.desk.reportview.get'),
+                headers: _headers,
+                body: jsonEncode({
+                  'doctype': 'Institution',
+                  'fields': [
+                    '`tabInstitution`.`name`',
+                    '`tabInstitution`.`institution_name`',
+                    '`tabInstitution`.`institution_type`',
+                    '`tabInstitution`.`service_capability`',
+                    '`tabInstitution`.`ownership`',
+                    '`tabInstitution`.`region_name`',
+                    '`tabInstitution`.`province_name`',
+                    '`tabInstitution`.`city_municipality`',
+                    '`tabInstitution`.`barangay_name`',
+                    '`tabInstitution`.`street_address`',
+                    '`tabInstitution`.`workflow_state`',
+                    '`tabInstitution`.`docstatus`',
+                  ],
+                  'filters': [
+                    ['Institution', 'institution_name', 'like', likePattern],
+                  ],
+                  'page_length': 100,
+                }),
+              )
+              .timeout(const Duration(seconds: 15));
+          if (rvResp.statusCode == 200) {
+            final body = jsonDecode(rvResp.body);
+            final msg = body is Map ? body['message'] : null;
+            if (msg is Map && msg['keys'] is List && msg['values'] is List) {
+              final keys = (msg['keys'] as List).map((k) => k.toString()).toList();
+              final values = msg['values'] as List;
+              final rows = <Map<String, dynamic>>[];
+              for (final row in values) {
+                if (row is List) {
+                  final map = <String, dynamic>{};
+                  for (var idx = 0; idx < keys.length && idx < row.length; idx++) {
+                    map[keys[idx]] = row[idx];
+                  }
+                  rows.add(map);
+                }
+              }
+              collectMaps(rows);
+              gotServerResponse = true;
+            }
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Duplicate check reportview tier notice: $e');
+        }
+      }
+
+      // Tier 4: frappe.desk.search.search_link fallback
+      if (!gotServerResponse) {
+        try {
+          final slResp = await http
+              .post(
+                Uri.parse('$baseUrl/api/method/frappe.desk.search.search_link'),
+                headers: _headers,
+                body: jsonEncode({
+                  'doctype': 'Institution',
+                  'txt': term,
+                  'page_length': 50,
+                }),
+              )
+              .timeout(const Duration(seconds: 15));
+          if (slResp.statusCode == 200) {
+            final body = jsonDecode(slResp.body);
+            final list = body is Map
+                ? (body['message'] is List ? body['message'] as List : (body['results'] is List ? body['results'] as List : null))
+                : null;
+            if (list != null) {
+              for (final item in list) {
+                if (item is Map) {
+                  final id = (item['value'] ?? '').toString().trim();
+                  final desc = (item['description'] ?? '').toString().trim();
+                  final label = desc.isNotEmpty ? desc.split(',').first.trim() : id;
+                  if (id.isNotEmpty) {
+                    resultsById.putIfAbsent(
+                      id,
+                      () => Institution(
+                        name: id,
+                        institutionName: label.isNotEmpty ? label : id,
+                        workflowState: 'Approved',
+                      ),
+                    );
+                  }
+                }
+              }
+            }
+          }
+        } catch (e) {
+          AppLogger.d('ApiService', 'Duplicate check search_link tier notice: $e');
+        }
+      }
+    }
+
+    if (resultsById.isNotEmpty) {
+      LocationResolver.registerInstitutionNamesAdditive(resultsById.values);
+    }
+    return resultsById.values.toList();
+  }
+
+  /// Authoritative pre-submission duplicate check across local cache AND live ERPNext
+  /// (all `institution_type` values, all non-rejected workflow states, case/punctuation-insensitive).
+  Future<Institution?> findServerDuplicateInstitution(String workplaceName) async {
+    final cleanWp = workplaceName.trim();
+    if (cleanWp.isEmpty) return null;
+
+    final localDup = LocationResolver.findExactDuplicateInstitution(
+      cleanWp,
+      _cachedInstitutions,
+      includePending: true,
+    );
+    if (localDup != null) return localDup;
+
+    if (_isOffline) return null;
+
+    final serverCandidates = await searchAllInstitutionsForDuplicateCheck(cleanWp);
+    return LocationResolver.findExactDuplicateInstitution(
+      cleanWp,
+      serverCandidates,
+      includePending: true,
+    );
+  }
+
   /// Submit a newly added Institution request with Workplace, Region, Province, City
   Future<Institution> createInstitutionRequest({
     required String workplaceName,
@@ -3251,8 +3484,25 @@ class ApiService extends ChangeNotifier {
     String? streetAddress,
     bool isCertified = false,
     String? certificationNote,
+    bool reuseExistingOnDuplicate = false,
   }) async {
     final cleanWp = workplaceName.trim();
+    // Enforce Dental App classification lock (Clinic + Dental Clinic; Ownership editable)
+    final effectiveInstitutionType = AppConfig.isDentalApp ? 'Clinic' : institutionType;
+    final effectiveServiceCapability = AppConfig.isDentalApp ? 'Dental Clinic' : serviceCapability;
+
+    // Server-wide case-insensitive duplicate guard before creating any new Institution record
+    final existingDuplicate = await findServerDuplicateInstitution(cleanWp);
+    if (existingDuplicate != null) {
+      if (reuseExistingOnDuplicate) {
+        AppLogger.i(
+          'ApiService',
+          'Reusing existing ERPNext Institution "${existingDuplicate.institutionName}" (${existingDuplicate.name}) during offline sync replay.',
+        );
+        return existingDuplicate;
+      }
+      throw DuplicateInstitutionException(existingDuplicate);
+    }
     final resolvedCity = LocationResolver.resolveCityName(city);
     final resolvedProv = LocationResolver.resolveProvinceName(province);
     final cityId = LocationResolver.resolveCityId(city, null, province);
@@ -3303,8 +3553,8 @@ class ApiService extends ChangeNotifier {
         owner: loggedInEmail,
         docstatus: 0,
         ownership: ownership,
-        institutionType: institutionType,
-        serviceCapability: serviceCapability,
+        institutionType: effectiveInstitutionType,
+        serviceCapability: effectiveServiceCapability,
         resubmissionCount: 0,
         lastSubmittedAt: now,
         requiresDsmApproval: requiresDsmApproval,
@@ -3330,8 +3580,8 @@ class ApiService extends ChangeNotifier {
           if (barangay != null && barangay.trim().isNotEmpty) 'barangay': barangay.trim(),
           'streetAddress': streetAddress,
           'ownership': ownership,
-          'institutionType': institutionType,
-          'serviceCapability': serviceCapability,
+          'institutionType': effectiveInstitutionType,
+          'serviceCapability': effectiveServiceCapability,
           'requiresDsmApproval': requiresDsmApproval,
           'linkedDoctorName': linkedDoctorName,
           'isCertified': isCertified,
@@ -3377,8 +3627,8 @@ class ApiService extends ChangeNotifier {
       if (validBrgyId) 'barangay_name': brgyId,
       if (streetAddress != null && streetAddress.trim().isNotEmpty) 'street_address': streetAddress.trim(),
       if (ownership != null) 'ownership': ownership,
-      if (institutionType != null) 'institution_type': institutionType,
-      if (serviceCapability != null) 'service_capability': serviceCapability,
+      if (effectiveInstitutionType != null) 'institution_type': effectiveInstitutionType,
+      if (effectiveServiceCapability != null) 'service_capability': effectiveServiceCapability,
       'requires_dsm_approval': requiresDsmApproval ? 1 : 0,
       if (linkedDoctorName != null) 'linked_doctor_name': linkedDoctorName,
       'last_submitted_at': now.toIso8601String(),
@@ -3409,8 +3659,8 @@ class ApiService extends ChangeNotifier {
               body: jsonEncode({
                 'institution_name': cleanWp,
                 if (ownership != null) 'ownership': ownership,
-                if (institutionType != null) 'institution_type': institutionType,
-                if (serviceCapability != null) 'service_capability': serviceCapability,
+                if (effectiveInstitutionType != null) 'institution_type': effectiveInstitutionType,
+                if (effectiveServiceCapability != null) 'service_capability': effectiveServiceCapability,
               }),
             )
             .timeout(const Duration(seconds: 15));
@@ -3462,8 +3712,8 @@ class ApiService extends ChangeNotifier {
             'city_municipality': resolvedCity.isNotEmpty ? resolvedCity : (cityId.isNotEmpty ? cityId : city),
             if (streetAddress != null && streetAddress.trim().isNotEmpty) 'street_address': streetAddress.trim(),
             if (ownership != null) 'ownership': ownership,
-            if (institutionType != null) 'institution_type': institutionType,
-            if (serviceCapability != null) 'service_capability': serviceCapability,
+            if (effectiveInstitutionType != null) 'institution_type': effectiveInstitutionType,
+            if (effectiveServiceCapability != null) 'service_capability': effectiveServiceCapability,
             'workflow_state': 'Pending Approval',
             'docstatus': 0,
             'is_proposal': 1,
@@ -3484,7 +3734,7 @@ class ApiService extends ChangeNotifier {
             'user': submittedBy,
             'role': isManager ? 'DSM' : 'MedRep',
             'timestamp': now.toIso8601String(),
-            'details': 'Proposed new ${institutionType ?? "Facility"} (${ownership ?? "Private"}) at $resolvedCity, $resolvedProv${note != null ? ". $note" : ""}',
+            'details': 'Proposed new ${effectiveInstitutionType ?? "Facility"} (${ownership ?? "Private"}) at $resolvedCity, $resolvedProv${note != null ? ". $note" : ""}',
           },
         );
       }
@@ -3515,12 +3765,12 @@ class ApiService extends ChangeNotifier {
           user: loggedInFullName ?? loggedInEmail ?? 'MedRep',
           role: isManager ? 'DSM' : (isSfe ? 'SFE Specialist' : 'MedRep'),
           action: isCertified ? 'Initial Proposal (Certified)' : 'Initial Proposal',
-          details: 'Proposed new $institutionType ($ownership) with capability: $serviceCapability at $resolvedCity, $resolvedProv${isCertified ? '. $note' : ''}',
+          details: 'Proposed new $effectiveInstitutionType ($ownership) with capability: $effectiveServiceCapability at $resolvedCity, $resolvedProv${isCertified ? '. $note' : ''}',
           snapshot: {
             'institution_name': cleanWp,
             'ownership': ownership,
-            'institution_type': institutionType,
-            'service_capability': serviceCapability,
+            'institution_type': effectiveInstitutionType,
+            'service_capability': effectiveServiceCapability,
             'location': '$resolvedCity, $resolvedProv',
             if (isCertified) 'is_certified': 1,
             if (note != null) 'certification_note': note,
@@ -3542,8 +3792,8 @@ class ApiService extends ChangeNotifier {
         owner: loggedInEmail,
         docstatus: 0,
         ownership: ownership,
-        institutionType: institutionType,
-        serviceCapability: serviceCapability,
+        institutionType: effectiveInstitutionType,
+        serviceCapability: effectiveServiceCapability,
         resubmissionCount: 0,
         lastSubmittedAt: now,
         requiresDsmApproval: requiresDsmApproval,
@@ -9023,6 +9273,7 @@ class ApiService extends ChangeNotifier {
                 linkedDoctorName: p['linkedDoctorName']?.toString(),
                 isCertified: p['isCertified'] == true,
                 certificationNote: p['certificationNote']?.toString(),
+                reuseExistingOnDuplicate: true,
               );
             }
 
