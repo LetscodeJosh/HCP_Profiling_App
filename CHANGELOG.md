@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.26] - 2026-12-10 (staging-dental, Build 55)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 55`, `staging-dental`) — Guarantee All Existing HCP Submissions Transition to `Processed` (Never Stuck in `Draft`)
+- **What's New (Summary)**: Fixed Existing HCP profile submissions on Dental Staging occasionally remaining stuck in `Draft` status so every submitted Existing HCP update reliably transitions to `Processed`.
+- **Promoted `dev` (`v.1.6.7-alpha` / `v1.6.7-alpha.1` / `fix/submission_processed_state`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, and Step 1 Consent Photo upload/preview 100% intact.
+  - Added deterministic `ApiService.resolveSubmissionWorkflowPlan()` ensuring all `Existing HCP` submissions transition via `Submit for Processing` -> `Processed` (`application_status = Applied`), while leaving `New HCP` -> `Submit for Approval` -> `Pending Approval` unchanged.
+  - Added `ApiService.buildSubmissionWorkflowStateFields()` omitting the non-existent `status` column on ERPNext `HCP Profile Submission` and `ApiService.ensureSubmissionWorkflowState()` with authoritative fresh `GET` before each `apply_workflow` retry (3 retries eliminating `409 TimestampMismatchError` after Survey saves and transient timeouts), live confirmation, schema-clean fallback, and in-place `Processed` recovery in online and offline sync queues with zero duplicate inserts.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.26` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.24] - 2026-12-10 (staging-dental, Build 52)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 52`, `staging-dental`) — Fix Step 1 Consent Photo Upload, Local Draft Preservation & Direct In-App Viewing
 - **What's New (Summary)**: Fixed Step 1 consent photos disappearing on Dental Staging `HCP Profile Submission` (both direct submit and Save Locally as Draft -> Submit) so photos reliably save to ERPNext and can be viewed full-screen directly inside the app.

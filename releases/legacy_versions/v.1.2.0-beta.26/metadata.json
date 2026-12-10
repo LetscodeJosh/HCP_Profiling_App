@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.26",
+  "versionName": "1.2.0",
+  "buildNumber": 55,
+  "releaseDate": "2026-12-10",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.26",
+  "binariesDeferred": true,
+  "highlights": [
+    "Guaranteed every Existing HCP profile submission reliably transitions to Processed instead of remaining stuck in Draft",
+    "Added fresh-document GET + automatic retry handling before ERPNext apply_workflow to prevent 409 timestamp conflicts after survey saves",
+    "Removed non-existent status column from HCP Profile Submission fallback updates so Frappe v15 never rejects recovery writes",
+    "Added in-place Processed state recovery in online and offline sync queues with zero duplicate inserts while preserving all Dental Staging invariants"
+  ]
+}
