@@ -24,6 +24,7 @@ class SubmissionHistoryScreen extends StatefulWidget {
 class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   List<HcpProfileSubmission> _submissions = [];
   Map<String, LocalSubmissionDraft> _localDraftsById = {};
+  Map<String, DuplicateDraftSubmissionMatch> _alreadySubmittedDraftMatches = {};
   bool _isLoading = true;
   ApiService? _listeningApiService;
   int _lastObservedSyncVersion = 0;
@@ -100,6 +101,31 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       final draftMap = <String, LocalSubmissionDraft>{
         for (final d in localDrafts) d.draftId: d,
       };
+      final submittedComparisonPool = <HcpProfileSubmission>[
+        ...apiService.pendingOfflineSubmissions,
+        ...serverItems,
+      ];
+      final dupMatches = <String, DuplicateDraftSubmissionMatch>{};
+      for (final d in localDrafts) {
+        final sub = d.submission;
+        final match = ApiService.matchSubmittedDuplicateForDraft(
+          existingSubmissions: submittedComparisonPool,
+          draftHcpId: d.isNewDoctor ? '' : sub.hcpName,
+          draftFirstName: sub.firstName,
+          draftMiddleName: sub.middleName,
+          draftLastName: sub.lastName,
+          draftFullName: sub.hcpFullName ?? d.displayTitle,
+          draftPrcNumber: sub.prcNumber,
+          draftProgram: (sub.accountOrProgram ?? '').trim().isNotEmpty ? sub.accountOrProgram : d.program,
+          draftHcpType: sub.hcpType,
+          draftHcpPractice: sub.hcpPractice,
+          draftOwner: d.ownerUser.isNotEmpty ? d.ownerUser : apiService.loggedInEmail,
+          isNewDoctor: d.isNewDoctor,
+        );
+        if (match != null) {
+          dupMatches[d.draftId] = match;
+        }
+      }
       final items = <HcpProfileSubmission>[
         ...localDrafts.map((d) => d.toDisplaySubmission()),
         ...serverItems,
@@ -107,6 +133,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       if (!mounted) return;
       setState(() {
         _localDraftsById = draftMap;
+        _alreadySubmittedDraftMatches = dupMatches;
         _submissions = items;
         _isLoading = false;
         // Prune any selected items that no longer exist or are not pending approval
@@ -3058,6 +3085,32 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
 
   Widget _buildStatusBadge(HcpProfileSubmission item) {
     if (item.isSavedLocalDraft) {
+      final draftKey = item.localDraftId ?? item.name ?? '';
+      final dupMatch = _alreadySubmittedDraftMatches[draftKey];
+      if (dupMatch != null) {
+        return Container(
+          key: Key('submission_draft_already_submitted_badge_$draftKey'),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: const Color(0xFFDC2626),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.block_rounded, color: Colors.white, size: 12),
+                SizedBox(width: 4),
+                Text(
+                  'Already Submitted',
+                  style: TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
         decoration: BoxDecoration(
