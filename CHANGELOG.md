@@ -5,6 +5,19 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.7.2-alpha] - 2026-12-11
+### Shared `dev` Bug Fix (`versionName: 1.7.2`, `versionCode: 69`) — Fix Existing HCP Updates Stranded in `Draft` by ERPNext `KeyError: 'sub_specialty'`
+- **What's New (Summary)**: Fixed Existing HCP profile updates staying stuck in `Draft` status when adding or changing specializations without a sub-specialty, ensuring every Existing HCP update cleanly transitions to `Processed` while preserving all masterlist records and the human-readable Summary of Changes.
+- **Merged `fix/existing-hcp-sub-specialty-keyerror` (`3b63abc`)**:
+  - Added `ApiService.isSubSpecialtyServerKeyError()`, `extractSubmissionSpecialtiesForAlignment()`, `isPlaceholderSpecialtyId()`, and `mergeAdditiveHcpSpecialties()`.
+  - Added Stage 1B safe specialization-alignment recovery inside `ApiService.ensureSubmissionWorkflowState()` triggered strictly when ERPNext responds with `KeyError: 'sub_specialty'` on `Submit for Processing`: snapshots `HCP.hcp_specialty` and all linked `HCP Account.specialization` tables, temporarily aligns them to the submission's `table_specialties` so `apply_workflow('Submit for Processing')` completes cleanly to `Processed`, guarantees full restoration of every `HCP Account` snapshot and additive real specialties on `HCP` (stripping placeholder `SPEC-00115` / `No Specialty`) inside a `finally` block, and preserves the mobile app's rich `change_summary_html` & `changes_json` post-`Processed`.
+  - Updated `ApiService.processExistingSubmission()` to strip placeholder `SPEC-00115` ("No Specialty") once real specializations exist.
+  - Verified live against `https://dev.pmii-marketing.com` across all 3 scenarios (matching `HCP Account`, other-program `HCP Account`, and zero `HCP Account`) and added automated unit test suite `test/existing_hcp_sub_specialty_recovery_test.dart` (4 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.7.2-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.7.1-alpha] - 2026-12-11
 ### Shared `dev` Feature Release (`versionName: 1.7.1`, `versionCode: 66`) — Full-Parity Windows Laptop Desktop App (`HCP_Nexus.exe`) & Automated CI Portable Build
 - **What's New (Summary)**: Launched full Windows Laptop Desktop App support with 100% frontend, backend, offline draft/sync, and UI/UX parity alongside mobile, packaged automatically as a portable ZIP (`HCP_Nexus.exe`) via GitHub Actions.
