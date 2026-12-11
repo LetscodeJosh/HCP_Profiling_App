@@ -1,0 +1,17 @@
+{
+  "version": "v.1.6.9-alpha",
+  "versionName": "1.6.9",
+  "buildNumber": 60,
+  "releaseDate": "2026-12-11",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.6.9-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Recovered local drafts hidden in offline mode after TestFlight updates by exempting owner-scoped drafts from Program filtering and hardening offline fetchSubmissions fallback",
+    "Added automatic iOS TestFlight sandbox container UUID path recovery in DbHelper.resolveMediaFile so saved draft and offline-queue Consent Photos load cleanly after updates",
+    "Added resilient offline username-vs-email owner matching for local drafts while preserving strict multi-user isolation",
+    "Healed stale draft programs to Employee.branch, fixed Review tab hasDoc deadlock, wrapped bottom bar in SafeArea, and added explicit missing-field guidance on Review"
+  ]
+}

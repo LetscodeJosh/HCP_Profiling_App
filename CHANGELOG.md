@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.31] - 2026-12-11 (prod-dental, Build 62)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 62`, `prod-dental`) — Recover Offline Local Drafts After TestFlight Updates, iOS Media UUID Paths & Review Tab Submit Guidance
+- **What's New (Summary)**: Recovered local drafts hidden in offline mode after TestFlight updates, added automatic iOS sandbox UUID recovery for saved draft Consent Photos, prevented stale program fallbacks on local drafts, and added Review tab missing-field guidance with a `SafeArea` bottom bar.
+- **Promoted `staging-dental` (`v.1.2.0-beta.30` / `dental-v1.2.0-beta.30` / `fix/local_draft_recovery`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes, Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, and strict `Clinic` + `Dental Clinic` Institution filtering 100% intact.
+  - Exempted owner-scoped `isSavedLocalDraft` entries from MedRep/DSM Program filtering in `SubmissionHistoryScreen`, added `DbHelper.resolveMediaFile()` iOS container UUID fallback, added `ApiService.matchesLocalDraftOwner()` offline username-vs-email matching, prevented empty-program `'Abbott Diabetes Care'` fallback on draft save, healed reopened stale-program and empty-`hcpName` drafts, and added the Review tab missing-requirements callout + `SafeArea` bottom bar.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.31` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.29] - 2026-12-10 (prod-dental, Build 59)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 59`, `prod-dental`) — Strict Dental Institution Filter (`Clinic` + `Dental Clinic`) & Exact Count Accuracy
 - **What's New (Summary)**: Updated Production Dental's Institution Directory & fetch pipeline to strictly display only `Institution Type == Clinic` AND `Service Capability == Dental Clinic` with guaranteed accurate institution counts.
