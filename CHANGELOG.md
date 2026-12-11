@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.32] - 2026-12-11 (staging-dental, Build 64)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 64`, `staging-dental`) — Duplicate Draft Resubmission Block Pop-up & Clean Incomplete-Draft Warning Notifications
+- **What's New (Summary)**: Blocked duplicate resubmission of recovered local drafts already submitted in ERPNext with an instant warning pop-up, and added clean live incomplete-draft warning notifications listing every blank required field with 1-tap fix navigation.
+- **Promoted `dev` (`v.1.7.0-alpha` / `v1.7.0-alpha.1` / `feature/local_draft_recovery` + `feature/local_draft_recovery_warningnotification`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental HCP/Specialization/Institution (`Clinic` + `Dental Clinic`) filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, and offline local draft recovery 100% intact.
+  - Added `DuplicateDraftSubmissionMatch`, `ApiService.matchSubmittedDuplicateForDraft()`, `ApiService.findDuplicateSubmittedRecordForDraft()`, automatic on-open & pre-submit duplicate blocking with `Already Submitted in ERPNext` pop-up (`Remove Local Draft` + persistent banner + locked Review button), and `Already Submitted` badges in `SubmissionHistoryScreen`.
+  - Added live collapsible incomplete-draft warning banner (`"This form is incomplete and you will not be able to submit. Complete it first."`) with tappable per-field chips across Steps 1–3, upgraded Review missing-field card, and clean floating `Fix Now` warning notifications on open, save, or incomplete submit tap.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.32` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.30] - 2026-12-11 (staging-dental, Build 61)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 61`, `staging-dental`) — Recover Offline Local Drafts After TestFlight Updates, iOS Media UUID Paths & Review Tab Submit Guidance
 - **What's New (Summary)**: Recovered local drafts hidden in offline mode after TestFlight updates, added automatic iOS sandbox UUID recovery for saved draft Consent Photos, prevented stale program fallbacks on local drafts, and added Review tab missing-field guidance with a `SafeArea` bottom bar.
