@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.37] - 2026-12-11 (prod-dental, Build 71)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 71`, `prod-dental`) — Fix Existing HCP Updates Stranded in `Draft` by ERPNext `KeyError: 'sub_specialty'`
+- **What's New (Summary)**: Fixed Existing HCP profile updates staying stuck in `Draft` status when adding or changing dental specializations without a sub-specialty, ensuring every Existing HCP update cleanly transitions to `Processed` while preserving all masterlist records and the human-readable Summary of Changes.
+- **Promoted `staging-dental` (`v.1.2.0-beta.36` / `dental-v1.2.0-beta.36` / `fix/existing-hcp-sub-specialty-keyerror`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`), Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, strict `Clinic` + `Dental Clinic` Institution filtering, offline local draft recovery, duplicate draft resubmission block pop-up, clean incomplete-draft warning notifications, and full-parity Windows Laptop Desktop App (`HCP Nexus Dental`) 100% intact.
+  - Added Stage 1B safe specialization-alignment recovery inside `ApiService.ensureSubmissionWorkflowState()` triggered strictly when ERPNext responds with `KeyError: 'sub_specialty'` on `Submit for Processing` (e.g., `HCP-PROF-2026-00057` / `HCP-PROF-2026-00068`), guaranteed snapshot/restore of all linked `HCP Account`s and additive `HCP` specialties (stripping placeholder `SPEC-00115` / `No Specialty`), post-`Processed` `change_summary_html` & `changes_json` preservation, and `test/existing_hcp_sub_specialty_recovery_test.dart`.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.37` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.35] - 2026-12-11 (prod-dental, Build 68)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 68`, `prod-dental`) — Full-Parity Windows Laptop Desktop App (`HCP Nexus Dental`) & Automated CI Portable Build
 - **What's New (Summary)**: Launched full Windows Laptop Desktop App support for Production HCP Nexus Dental with 100% frontend, backend, Dental filtering, offline draft/sync, and UI/UX parity, packaged automatically as a portable ZIP (`HCP_Nexus_Dental_Windows_Laptop.zip`) attached to GitHub Releases.

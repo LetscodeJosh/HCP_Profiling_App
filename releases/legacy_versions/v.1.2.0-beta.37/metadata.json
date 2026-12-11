@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.37",
+  "versionName": "1.2.0",
+  "buildNumber": 71,
+  "releaseDate": "2026-12-11",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.37",
+  "binariesDeferred": true,
+  "highlights": [
+    "Fixed Existing HCP updates staying stranded in Draft when adding or updating dental specializations without a sub-specialty (ERPNext KeyError: 'sub_specialty')",
+    "Added guaranteed snapshot/restore recovery across HCP and HCP Accounts with automatic placeholder SPEC-00115 (No Specialty) cleanup",
+    "Preserved full human-readable Summary of Changes HTML and changes_json after Processed confirmation"
+  ]
+}
