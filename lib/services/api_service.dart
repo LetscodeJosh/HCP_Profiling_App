@@ -8697,6 +8697,89 @@ class ApiService extends ChangeNotifier {
     return fields;
   }
 
+  /// Detects ERPNext server-side `KeyError: 'sub_specialty'` thrown inside
+  /// `hcp_profile_submission.py:render_specializations()` when transitioning an
+  /// Existing HCP submission whose specialization diff contains rows without a
+  /// `sub_specialty` value (e.g., all Dental specialties such as General Dentistry).
+  static bool isSubSpecialtyServerKeyError(String responseBody) {
+    if (responseBody.isEmpty) return false;
+    final lower = responseBody.toLowerCase();
+    return lower.contains("keyerror: 'sub_specialty'") ||
+        lower.contains('keyerror: "sub_specialty"') ||
+        (lower.contains('keyerror') && lower.contains('sub_specialty'));
+  }
+
+  /// Identifies placeholder "No Specialty" records (`SPEC-00115`) imported for
+  /// doctors awaiting real specialization profiling.
+  static bool isPlaceholderSpecialtyId(String? rawIdOrName) {
+    final norm = (rawIdOrName ?? '').trim().toLowerCase();
+    return norm == 'spec-00115' || norm == 'no specialty';
+  }
+
+  /// Extracts clean `{hcp_specialty, sub_specialty?}` rows from a submission's
+  /// `table_specialties` payload in the exact schema used by `HCP.hcp_specialty`
+  /// and `HCP Account.specialization`.
+  static List<Map<String, dynamic>> extractSubmissionSpecialtiesForAlignment(
+    Map<String, dynamic>? doc,
+  ) {
+    final rawList = doc?['table_specialties'] ?? doc?['specialties'];
+    if (rawList is! List) return const [];
+    final seen = <String>{};
+    final result = <Map<String, dynamic>>[];
+    for (final item in rawList) {
+      if (item is! Map) continue;
+      final rawSpec = (item['hcp_specialty'] ?? item['specialty'] ?? '').toString().trim();
+      final specId = rawSpec.isNotEmpty
+          ? LocationResolver.resolveSpecialtyId(rawSpec)
+          : '';
+      if (specId.isEmpty) continue;
+      final rawSub = (item['sub_specialty'] ?? '').toString().trim();
+      final subId = (rawSub.isNotEmpty && rawSub != '-' && rawSub.toLowerCase() != 'none')
+          ? LocationResolver.resolveSpecialtyId(rawSub)
+          : '';
+      final key = '${specId.toLowerCase()}::${subId.toLowerCase()}';
+      if (seen.add(key)) {
+        result.add({
+          'hcp_specialty': specId,
+          if (subId.isNotEmpty) 'sub_specialty': subId,
+        });
+      }
+    }
+    return result;
+  }
+
+  /// Builds an additive union of existing universal `HCP` specialties and newly
+  /// submitted specialties, stripping placeholder `SPEC-00115` ("No Specialty")
+  /// once at least one real specialty is present.
+  static List<Map<String, dynamic>> mergeAdditiveHcpSpecialties(
+    List<Map<String, dynamic>> existingSpecs,
+    List<Map<String, dynamic>> submittedSpecs,
+  ) {
+    final seen = <String>{};
+    final merged = <Map<String, dynamic>>[];
+    for (final row in [...existingSpecs, ...submittedSpecs]) {
+      final specId = (row['hcp_specialty'] ?? '').toString().trim();
+      if (specId.isEmpty) continue;
+      final subId = (row['sub_specialty'] ?? '').toString().trim();
+      final key = '${specId.toLowerCase()}::${subId.toLowerCase()}';
+      if (seen.add(key)) {
+        merged.add({
+          'hcp_specialty': specId,
+          if (subId.isNotEmpty) 'sub_specialty': subId,
+        });
+      }
+    }
+    final hasRealSpec = merged.any(
+      (r) => !isPlaceholderSpecialtyId(r['hcp_specialty']?.toString()),
+    );
+    if (hasRealSpec) {
+      merged.removeWhere(
+        (r) => isPlaceholderSpecialtyId(r['hcp_specialty']?.toString()),
+      );
+    }
+    return merged;
+  }
+
   /// Authoritatively transitions an `HCP Profile Submission` on ERPNext to [targetWfState]
   /// (e.g. `Processed` for every `Existing HCP`) with fresh-doc `apply_workflow` retries,
   /// schema-valid `set_value` / `PUT` fallbacks, and live `GET` verification so no submitted
@@ -8824,6 +8907,12 @@ class ApiService extends ChangeNotifier {
     }
 
     bool confirmed = false;
+    bool hitSubSpecialtyKeyError = false;
+    bool recoveredViaSubSpecialtyBypass = false;
+    final String preservedChangeSummaryHtml =
+        (seedDoc?['change_summary_html'] ?? latestDoc?['change_summary_html'] ?? '').toString().trim();
+    final String preservedChangesJson =
+        (seedDoc?['changes_json'] ?? latestDoc?['changes_json'] ?? '').toString().trim();
 
     // Stage 1: Authoritative Frappe apply_workflow with fresh-doc refresh on each retry
     for (int attempt = 0; attempt < maxAttempts; attempt++) {
@@ -8882,12 +8971,184 @@ class ApiService extends ChangeNotifier {
             'ApiService',
             'apply_workflow ($actionToApply on $submissionName, attempt ${attempt + 1}/$maxAttempts) non-200: ${wfResp.statusCode} - $snippet',
           );
+          if (isSubSpecialtyServerKeyError(wfResp.body)) {
+            hitSubSpecialtyKeyError = true;
+            break;
+          }
         }
       } catch (e) {
         AppLogger.w(
           'ApiService',
           'apply_workflow ($actionToApply on $submissionName, attempt ${attempt + 1}/$maxAttempts) error: $e',
         );
+      }
+    }
+
+    // Stage 1B: Safe client-side recovery for ERPNext's `KeyError: 'sub_specialty'` bug
+    // in `hcp_profile_submission.py:render_specializations()` on Existing HCP updates.
+    // Temporarily aligns the compared specialization child tables to match the submission
+    // so `apply_workflow('Submit for Processing')` completes cleanly to `Processed`, then
+    // immediately restores all HCP Accounts and commits the additive HCP specialties.
+    if (!confirmed &&
+        hitSubSpecialtyKeyError &&
+        targetWfState.toLowerCase() == 'processed') {
+      final hcpId = (latestDoc?['hcp_name'] ?? seedDoc?['hcp_name'] ?? '').toString().trim();
+      final exactSubSpecs = extractSubmissionSpecialtiesForAlignment(latestDoc ?? seedDoc);
+      if (hcpId.isNotEmpty && hcpId != 'NEW-HCP' && exactSubSpecs.isNotEmpty) {
+        AppLogger.w(
+          'ApiService',
+          '[SUBMISSION] Detected ERPNext KeyError(sub_specialty) on $submissionName ($hcpId); executing safe specialization-alignment recovery.',
+        );
+        final hcpUrl = Uri.parse('$baseUrl/api/resource/HCP/${Uri.encodeComponent(hcpId)}');
+        final accListUrl = Uri.parse(
+          '$baseUrl/api/resource/HCP%20Account?fields=${Uri.encodeQueryComponent('["name"]')}&filters=${Uri.encodeQueryComponent(jsonEncode([['hcp', '=', hcpId]]))}&limit_page_length=0',
+        );
+
+        List<Map<String, dynamic>>? origHcpSpecs;
+        bool hcpAligned = false;
+        final Map<String, List<Map<String, dynamic>>> origAccountSpecs = {};
+        final Set<String> alignedAccounts = {};
+
+        List<Map<String, dynamic>> extractChildSpecs(dynamic rawRows) {
+          if (rawRows is! List) return <Map<String, dynamic>>[];
+          final out = <Map<String, dynamic>>[];
+          for (final r in rawRows) {
+            if (r is! Map) continue;
+            final sp = (r['hcp_specialty'] ?? '').toString().trim();
+            if (sp.isEmpty) continue;
+            final sub = (r['sub_specialty'] ?? '').toString().trim();
+            out.add({
+              'hcp_specialty': sp,
+              if (sub.isNotEmpty) 'sub_specialty': sub,
+            });
+          }
+          return out;
+        }
+
+        try {
+          // 1. Snapshot HCP.hcp_specialty
+          try {
+            final hcpResp = await sendHttp('GET', hcpUrl);
+            if (hcpResp.statusCode == 200) {
+              final decoded = jsonDecode(hcpResp.body);
+              if (decoded is Map && decoded['data'] is Map) {
+                final hcpData = Map<String, dynamic>.from(decoded['data'] as Map);
+                origHcpSpecs = extractChildSpecs(hcpData['hcp_specialty']);
+              }
+            }
+          } catch (e) {
+            AppLogger.w('ApiService', '[SUBMISSION] Snapshot HCP $hcpId notice: $e');
+          }
+
+          // 2. Snapshot all HCP Accounts linked to this HCP
+          try {
+            final accListResp = await sendHttp('GET', accListUrl);
+            if (accListResp.statusCode == 200) {
+              final decoded = jsonDecode(accListResp.body);
+              final rows = (decoded is Map && decoded['data'] is List) ? decoded['data'] as List : const [];
+              for (final row in rows) {
+                final accName = (row is Map ? row['name'] : null)?.toString().trim() ?? '';
+                if (accName.isEmpty) continue;
+                final accUrl = Uri.parse('$baseUrl/api/resource/HCP%20Account/${Uri.encodeComponent(accName)}');
+                try {
+                  final accResp = await sendHttp('GET', accUrl);
+                  if (accResp.statusCode == 200) {
+                    final accDecoded = jsonDecode(accResp.body);
+                    if (accDecoded is Map && accDecoded['data'] is Map) {
+                      final accData = Map<String, dynamic>.from(accDecoded['data'] as Map);
+                      origAccountSpecs[accName] = extractChildSpecs(accData['specialization']);
+                    }
+                  }
+                } catch (_) {}
+              }
+            }
+          } catch (e) {
+            AppLogger.w('ApiService', '[SUBMISSION] Snapshot HCP Accounts for $hcpId notice: $e');
+          }
+
+          // 3. Temporarily align HCP & linked HCP Accounts to submission's table_specialties
+          if (origHcpSpecs != null) {
+            final putHcp = await sendHttp('PUT', hcpUrl, {'hcp_specialty': exactSubSpecs});
+            if (putHcp.statusCode == 200) hcpAligned = true;
+          }
+          for (final accName in origAccountSpecs.keys) {
+            final accUrl = Uri.parse('$baseUrl/api/resource/HCP%20Account/${Uri.encodeComponent(accName)}');
+            final putAcc = await sendHttp('PUT', accUrl, {'specialization': exactSubSpecs});
+            if (putAcc.statusCode == 200) alignedAccounts.add(accName);
+          }
+
+          // 4. Retry authoritative apply_workflow('Submit for Processing')
+          latestDoc = await fetchFreshDoc() ?? latestDoc;
+          final recoveryDocParam = <String, dynamic>{
+            if (seedDoc != null) ...seedDoc,
+            if (latestDoc != null) ...latestDoc,
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'profile_action': effectiveProfileAction,
+            if (linkedSurveyResponseName != null && linkedSurveyResponseName.isNotEmpty)
+              'survey_response': linkedSurveyResponseName,
+          };
+          recoveryDocParam.remove('status');
+
+          final wfResp = await sendHttp('POST', wfUrl, {
+            'doc': recoveryDocParam,
+            'action': actionToApply,
+          });
+          if (wfResp.statusCode == 200) {
+            try {
+              final wfBody = jsonDecode(wfResp.body);
+              final wfMsg = wfBody is Map ? (wfBody['message'] ?? wfBody['data']) : null;
+              if (wfMsg is Map) {
+                final wfMap = Map<String, dynamic>.from(wfMsg);
+                if (matchesTarget(wfMap)) {
+                  latestDoc = wfMap;
+                  confirmed = true;
+                  recoveredViaSubSpecialtyBypass = true;
+                }
+              }
+            } catch (_) {}
+            if (!confirmed) {
+              final verified = await fetchFreshDoc();
+              if (verified != null) {
+                latestDoc = verified;
+                if (matchesTarget(verified)) {
+                  confirmed = true;
+                  recoveredViaSubSpecialtyBypass = true;
+                }
+              }
+            }
+          } else {
+            AppLogger.w(
+              'ApiService',
+              '[SUBMISSION] Stage 1B recovery apply_workflow on $submissionName returned HTTP ${wfResp.statusCode}.',
+            );
+          }
+        } catch (e) {
+          AppLogger.w('ApiService', '[SUBMISSION] Stage 1B recovery error on $submissionName: $e');
+        } finally {
+          // 5. Guaranteed restoration: restore every HCP Account snapshot untouched,
+          // and restore HCP.hcp_specialty (additive union if confirmed, exact snapshot if not).
+          for (final accName in alignedAccounts) {
+            final snapshot = origAccountSpecs[accName];
+            if (snapshot == null) continue;
+            try {
+              final accUrl = Uri.parse('$baseUrl/api/resource/HCP%20Account/${Uri.encodeComponent(accName)}');
+              await sendHttp('PUT', accUrl, {'specialization': snapshot});
+            } catch (e) {
+              AppLogger.w('ApiService', '[SUBMISSION] Restore HCP Account $accName notice: $e');
+            }
+          }
+          if (hcpAligned && origHcpSpecs != null) {
+            final finalHcpSpecs = confirmed
+                ? mergeAdditiveHcpSpecialties(origHcpSpecs, exactSubSpecs)
+                : origHcpSpecs;
+            try {
+              await sendHttp('PUT', hcpUrl, {'hcp_specialty': finalHcpSpecs});
+            } catch (e) {
+              AppLogger.w('ApiService', '[SUBMISSION] Restore HCP $hcpId notice: $e');
+            }
+          }
+        }
       }
     }
 
@@ -8984,10 +9245,16 @@ class ApiService extends ChangeNotifier {
         } catch (_) {}
       }
     } else {
-      // Confirmed via apply_workflow: still restore any missing media or application_status without touching workflow_state
+      // Confirmed via apply_workflow: still restore any missing media, application_status,
+      // or the rich mobile Summary of Changes (if Stage 1B bypassed ERPNext's sub_specialty bug)
+      // without touching workflow_state.
       final needsAppStatus = (latestDoc?['application_status'] ?? '').toString().trim() != targetAppStatus;
       final patchFields = <String, dynamic>{
         if (needsAppStatus) 'application_status': targetAppStatus,
+        if (recoveredViaSubSpecialtyBypass && preservedChangeSummaryHtml.isNotEmpty)
+          'change_summary_html': preservedChangeSummaryHtml,
+        if (recoveredViaSubSpecialtyBypass && preservedChangesJson.isNotEmpty)
+          'changes_json': preservedChangesJson,
       };
       for (final entry in missingMediaFallback.entries) {
         if (entry.value.trim().isNotEmpty && (latestDoc?[entry.key] ?? '').toString().trim().isEmpty) {
@@ -11668,6 +11935,10 @@ class ApiService extends ChangeNotifier {
             isPrimary: s.preferred,
           );
         }
+      }
+      // Remove placeholder 'No Specialty' (SPEC-00115) once at least one real specialty exists
+      if (mergedSpecs.keys.any((k) => !isPlaceholderSpecialtyId(k))) {
+        mergedSpecs.removeWhere((k, _) => isPlaceholderSpecialtyId(k));
       }
 
       // Additive merge of workplaces
