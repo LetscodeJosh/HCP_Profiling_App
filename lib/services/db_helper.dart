@@ -919,11 +919,45 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore, SubmissionDra
     }
   }
 
+  /// Resolves a stored offline/draft media file path robustly across iOS TestFlight
+  /// and App Store updates where Apple rotates the app sandbox container UUID.
+  ///
+  /// 1. Fast path: returns `File(path)` directly when present at the stored path.
+  /// 2. Recovery path: looks up `p.basename(path)` inside the active container's
+  ///    `<ApplicationSupport>/offline_media/` folder so previously saved draft
+  ///    and offline-queue photos survive iOS container relocation intact.
+  @visibleForTesting
+  static Future<File?> resolveMediaFile(
+    String path, {
+    Directory? supportDirOverride,
+  }) async {
+    final trimmed = path.trim();
+    if (trimmed.isEmpty) return null;
+
+    final direct = File(trimmed);
+    if (await direct.exists()) {
+      return direct;
+    }
+
+    final fileName = p.basename(trimmed);
+    if (fileName.isEmpty || fileName == '.' || fileName == '..') {
+      return null;
+    }
+    try {
+      final supportDir = supportDirOverride ?? await getApplicationSupportDirectory();
+      final relocated = File(p.join(supportDir.path, 'offline_media', fileName));
+      if (await relocated.exists()) {
+        return relocated;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   @override
   Future<Uint8List?> readMediaBytes(String path) async {
     try {
-      final file = File(path);
-      if (await file.exists()) {
+      final file = await resolveMediaFile(path);
+      if (file != null) {
         return await file.readAsBytes();
       }
     } catch (e) {
@@ -936,8 +970,8 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore, SubmissionDra
   Future<void> deleteMediaFile(String? path) async {
     if (path == null || path.trim().isEmpty) return;
     try {
-      final file = File(path);
-      if (await file.exists()) {
+      final file = await resolveMediaFile(path);
+      if (file != null) {
         await file.delete();
       }
     } catch (e) {

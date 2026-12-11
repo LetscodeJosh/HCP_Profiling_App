@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.6.9-alpha] - 2026-12-11
+### Shared `dev` Recovery Fix (`versionName: 1.6.9`, `versionCode: 60`) — Recover Offline Local Drafts After TestFlight Updates, iOS Media UUID Paths & Review Tab Submit Guidance
+- **What's New (Summary)**: Recovered local drafts hidden in offline mode after TestFlight updates, added automatic iOS sandbox UUID recovery for saved draft Consent Photos, prevented stale program fallbacks on local drafts, and added clear Review tab missing-field guidance with a `SafeArea` bottom bar.
+- **Merged `fix/local_draft_recovery` (`60c7eca`)**:
+  - Exempted owner-scoped `isSavedLocalDraft` entries from the MedRep/DSM Program filter in `SubmissionHistoryScreen` (`_getProgramTotalCount` & `_getFilteredAndSortedSubmissions`) and wrapped `fetchSubmissions()` with `.catchError((_) => apiService.cachedSubmissions)` so offline errors or stale program tags never hide saved drafts.
+  - Added `DbHelper.resolveMediaFile()` fallback to `<ApplicationSupport>/offline_media/<basename>` in `readMediaBytes()` and `deleteMediaFile()`, automatically recovering draft and offline-queue Consent/Doctor Photos across iOS TestFlight/App Store container UUID rotations.
+  - Added `ApiService.matchesLocalDraftOwner()` so offline username-vs-email logins (and legacy `'medrep'` saves) still load the user's own local drafts while strictly isolating different user accounts, plus canonical email normalization in legacy offline biometric login.
+  - Hardened `HcpWizardScreen`: eliminated silent `'Abbott Diabetes Care'` fallback when saving drafts with an empty program, healed reopened local drafts with stale `COREnergy`/`Abbott Diabetes Care` programs to `Employee.branch`, healed deadlocked `isNewDoctor: false` + empty `hcpName` drafts, guarded blank-name existing-doctor matching, added the Review tab missing-requirements callout banner (`wizard_review_missing_requirements_banner`), and wrapped `_buildBottomBar()` in `SafeArea(top: false)`.
+  - Added automated test suite `test/local_draft_recovery_test.dart` (5 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.6.9-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.8-alpha] - 2026-12-10
 ### Shared `dev` Feature Update (`versionName: 1.6.8`, `versionCode: 57`) — Strict Dental Institution Filter (`Clinic` + `Dental Clinic`) & Exact Count Accuracy
 - **What's New (Summary)**: Updated Dental Institution filtering to match strictly `Institution Type == Clinic` AND `Service Capability == Dental Clinic` with guaranteed accurate institution counts across ERPNext pagination, caches, and the Institution Directory UI.
