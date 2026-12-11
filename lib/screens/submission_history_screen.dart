@@ -90,7 +90,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     final apiService = Provider.of<ApiService>(context, listen: false);
     try {
       final results = await Future.wait([
-        apiService.fetchSubmissions(),
+        apiService.fetchSubmissions().catchError((_) => apiService.cachedSubmissions),
         apiService.fetchLocalSubmissionDrafts().catchError((_) => <LocalSubmissionDraft>[]),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
@@ -389,7 +389,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           ? apiService.selectedProgram
           : _programFilter;
       if (userProg.isNotEmpty && userProg.toLowerCase() != 'all') {
-        list = list.where((item) => _matchesProgram(item, userProg)).toList();
+        list = list.where((item) => item.isSavedLocalDraft || _matchesProgram(item, userProg)).toList();
       }
     }
 
@@ -471,7 +471,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           ? apiService.selectedProgram
           : _programFilter;
       if (userProg.isNotEmpty && userProg.toLowerCase() != 'all') {
-        list = list.where((item) => _matchesProgram(item, userProg)).toList();
+        list = list.where((item) => item.isSavedLocalDraft || _matchesProgram(item, userProg)).toList();
       }
     }
 

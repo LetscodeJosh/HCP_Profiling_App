@@ -637,13 +637,42 @@ class ApiService extends ChangeNotifier {
     return draft;
   }
 
+  /// Returns true when a stored local draft's `owner_user` belongs to the signed-in user.
+  ///
+  /// Handles offline username-vs-email login mismatches (e.g. `jdelacruz` <-> `jdelacruz@pmii-marketing.com`)
+  /// and legacy anonymous `'medrep'` placeholder saves while strictly isolating different users.
+  @visibleForTesting
+  static bool matchesLocalDraftOwner(
+    String draftOwner, {
+    required String currentOwner,
+  }) {
+    final stored = draftOwner.trim().toLowerCase();
+    final active = currentOwner.trim().toLowerCase();
+    if (active.isEmpty) return true;
+    if (stored.isEmpty || stored == 'medrep') return true;
+    if (stored == active) return true;
+    final storedHasAt = stored.contains('@');
+    final activeHasAt = active.contains('@');
+    if (storedHasAt != activeHasAt) {
+      final storedLocal = storedHasAt ? stored.split('@').first : stored;
+      final activeLocal = activeHasAt ? active.split('@').first : active;
+      if (storedLocal.isNotEmpty && storedLocal == activeLocal) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Loads all locally saved unsent submission drafts for the active user.
   Future<List<LocalSubmissionDraft>> fetchLocalSubmissionDrafts() async {
     final owner = _effectiveOfflineOwner;
     try {
-      final drafts = await _draftStore.getDrafts(
-        ownerUser: owner.isNotEmpty ? owner : null,
-      );
+      final allDrafts = await _draftStore.getDrafts(ownerUser: null);
+      final drafts = owner.isEmpty
+          ? allDrafts
+          : allDrafts
+              .where((d) => matchesLocalDraftOwner(d.ownerUser, currentOwner: owner))
+              .toList();
       _localDrafts = drafts;
       return List<LocalSubmissionDraft>.from(drafts);
     } catch (e) {
@@ -1604,6 +1633,10 @@ class ApiService extends ChangeNotifier {
                 employeeCompany ??= empMap['company']?.toString();
                 employeeDepartment ??= empMap['department']?.toString();
                 employeeBranch ??= empMap['branch']?.toString();
+                final cachedUserId = (empMap['user_id'] ?? empMap['company_email'] ?? '').toString().trim();
+                if (cachedUserId.contains('@') && !(loggedInEmail ?? '').contains('@')) {
+                  loggedInEmail = cachedUserId;
+                }
                 final cachedDesig = empMap['designation']?.toString() ?? '';
                 if (_userDesignation.isEmpty && cachedDesig.isNotEmpty) {
                   _userDesignation = cachedDesig;
