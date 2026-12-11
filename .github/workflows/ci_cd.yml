@@ -21,6 +21,8 @@ on:
       - 'V*'
       - 'general-v*'
       - 'dental-v*'
+      - 'prod-general-v*'
+      - 'prod-dental-v*'
   pull_request:
     branches:
       - main
@@ -250,13 +252,105 @@ jobs:
           path: build/web_dist/*.zip
 
   # =========================================================================
+  # JOB 5B: Build Native Windows Laptop Desktop App (Portable ZIP)
+  # =========================================================================
+  build-windows-desktop:
+    name: Build Windows Laptop Desktop App
+    runs-on: windows-latest
+    needs: [test-suite, tech-debt-audit]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.47.9'
+          cache: true
+
+      - name: Enable Windows Desktop & Install Dependencies
+        shell: pwsh
+        run: |
+          flutter config --enable-windows-desktop
+          if (Get-Command nuget -ErrorAction SilentlyContinue) {
+            $sources = (nuget sources list 2>&1 | Out-String)
+            if ($sources -notmatch "api\.nuget\.org") {
+              nuget sources add -Name "nuget.org" -Source "https://api.nuget.org/v3/index.json"
+            }
+          }
+          flutter pub get
+
+      - name: Build Windows Release Executable
+        shell: pwsh
+        run: |
+          $targetEnv = "${{ inputs.app_env }}"
+          if ([string]::IsNullOrWhiteSpace($targetEnv)) {
+            if ("${{ github.ref_type }}" -eq "branch") {
+              switch -Wildcard ("${{ github.ref_name }}") {
+                "prod*" { $targetEnv = "prod" }
+                "staging*" { $targetEnv = "staging" }
+                "release/*" { $targetEnv = "staging" }
+                "dev*" { $targetEnv = "dev" }
+                default { $targetEnv = "" }
+              }
+            }
+          }
+          Write-Host "Building Windows Desktop Release (ref=${{ github.ref_name }}, APP_ENV=$(if ($targetEnv) { $targetEnv } else { 'branch-default' }))"
+          if (-not [string]::IsNullOrWhiteSpace($targetEnv)) {
+            flutter build windows --release --dart-define=APP_ENV=$targetEnv
+          } else {
+            flutter build windows --release
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package Portable Windows Laptop ZIP
+        shell: pwsh
+        run: |
+          $releaseDir = "build/windows/x64/runner/Release"
+          if (-not (Test-Path "$releaseDir/HCP_Nexus.exe")) {
+            Write-Error "Expected Windows executable not found at $releaseDir/HCP_Nexus.exe"
+            exit 1
+          }
+          $version = (Get-Content "VERSION" -Raw).Trim()
+          $isDental = (Select-String -Path "lib/app_config.dart" -Pattern "defaultVariant = AppVariant\.dental" -Quiet)
+          $appLabel = if ($isDental) { "HCP_Nexus_Dental" } else { "HCP_Nexus" }
+          $bundleName = "${appLabel}_Windows_Laptop_${version}"
+          $stageDir = "build/windows_dist/$bundleName"
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -Path "$releaseDir/*" -Destination $stageDir -Recurse -Force
+          $readme = @(
+            "$appLabel - Windows Laptop Desktop App ($version)",
+            "============================================================",
+            "How to Run on Any Windows 10 / Windows 11 Laptop:",
+            "1. Extract this ZIP file to a folder on your laptop (e.g., Desktop or Documents).",
+            "2. Open the extracted '$bundleName' folder and double-click: HCP_Nexus.exe",
+            "   (Keep all .dll files and the 'data' folder in the same folder as HCP_Nexus.exe.)",
+            "3. Sign in with your ERPNext account (internet required on first login;",
+            "   supports full offline profiling, local drafts, and automatic background sync)."
+          )
+          $readme | Set-Content -Path "$stageDir/README_HOW_TO_RUN.txt" -Encoding UTF8
+
+          $zipPath = "build/windows_dist/${appLabel}_Windows_Laptop.zip"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
+          Get-Item $zipPath | Select-Object Name, Length
+
+      - name: Archive Windows Desktop App Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HCP_Nexus_Windows_Desktop_App
+          path: build/windows_dist/*.zip
+          if-no-files-found: error
+
+  # =========================================================================
   # JOB 6: Automated GitHub Release Publishing (Triggered on Tags)
   # =========================================================================
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
-    needs: [build-mobile-apk, build-web-and-installers]
+    needs: [build-mobile-apk, build-web-and-installers, build-windows-desktop]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -271,6 +365,12 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: Web_and_Desktop_Installer_Packages
+          path: release_assets/
+
+      - name: Download Windows Desktop App Package
+        uses: actions/download-artifact@v4
+        with:
+          name: HCP_Nexus_Windows_Desktop_App
           path: release_assets/
 
       - name: Create GitHub Release

@@ -691,6 +691,9 @@ class DbHelper implements OfflineSyncStore, OfflineAuthVaultStore, SubmissionDra
     try {
       final file = await _getFallbackFile();
       if (file == null) return;
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
       await file.writeAsString(jsonEncode({
         'queue': _fallbackQueue.map((e) => e.toDbMap()).toList(),
         'id_maps': _fallbackIdMaps,

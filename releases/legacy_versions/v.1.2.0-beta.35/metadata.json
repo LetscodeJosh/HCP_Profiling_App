@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.35",
+  "versionName": "1.2.0",
+  "buildNumber": 68,
+  "releaseDate": "2026-12-11",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.35",
+  "binariesDeferred": true,
+  "highlights": [
+    "Enabled full-parity native Windows Laptop Desktop App (HCP Nexus Dental / HCP_Nexus.exe) targeting Production ERPNext with identical Dental workflows, offline drafts, duplicate guard, incomplete warnings, survey questionnaire, and UI/UX",
+    "Added Windows desktop file picker for Consent & Doctor photos, graceful desktop notification & credential safeguards, and fresh-laptop cache directory creation",
+    "Added automated GitHub Actions windows-latest build producing portable HCP_Nexus_Dental_Windows_Laptop.zip attached to CI artifacts and GitHub Release prod-dental-v1.2.0-beta.35"
+  ]
+}

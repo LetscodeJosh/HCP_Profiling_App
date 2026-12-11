@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.35] - 2026-12-11 (prod-dental, Build 68)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 68`, `prod-dental`) — Full-Parity Windows Laptop Desktop App (`HCP Nexus Dental`) & Automated CI Portable Build
+- **What's New (Summary)**: Launched full Windows Laptop Desktop App support for Production HCP Nexus Dental with 100% frontend, backend, Dental filtering, offline draft/sync, and UI/UX parity, packaged automatically as a portable ZIP (`HCP_Nexus_Dental_Windows_Laptop.zip`) attached to GitHub Releases.
+- **Promoted `staging-dental` (`v.1.2.0-beta.34` / `dental-v1.2.0-beta.34` / `feature/shared-windows-desktop-app`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`), Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, strict `Clinic` + `Dental Clinic` Institution filtering, offline local draft recovery, duplicate draft resubmission block pop-up, and clean incomplete-draft warning notifications 100% intact.
+  - Branded Windows runner as **`HCP Nexus Dental`** (`windows/runner/main.cpp` `1366x820`, `windows/runner/Runner.rc`, `windows/CMakeLists.txt` `HCP_Nexus.exe`, multi-resolution `app_icon.ico`), added desktop Consent/Doctor photo file picker, Windows `NotificationService`/`BiometricService`/cache directory safeguards, automated `build-windows-desktop` GitHub Actions job producing `HCP_Nexus_Dental_Windows_Laptop.zip`, and `test/windows_desktop_parity_test.dart`.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.35` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.33] - 2026-12-11 (prod-dental, Build 65)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 65`, `prod-dental`) — Duplicate Draft Resubmission Block Pop-up & Clean Incomplete-Draft Warning Notifications
 - **What's New (Summary)**: Blocked duplicate resubmission of recovered local drafts already submitted in ERPNext with an instant warning pop-up, and added clean live incomplete-draft warning notifications listing every blank required field with 1-tap fix navigation.

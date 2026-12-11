@@ -1395,6 +1395,9 @@ class ApiService extends ChangeNotifier {
   Future<void> _writeToCache(String filename, String content) async {
     try {
       final file = await _getCacheFile(filename);
+      if (!await file.parent.exists()) {
+        await file.parent.create(recursive: true);
+      }
       await file.writeAsString(content);
       final legacyFile = await _getLegacyCacheFile(filename);
       if (legacyFile.path != file.path && await legacyFile.exists()) {

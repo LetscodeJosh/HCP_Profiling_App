@@ -72,16 +72,20 @@ class BiometricService {
     String? position,
     String? fullName,
   }) async {
-    // Write credentials to hardware-backed Keystore/Keychain
-    await _secureStorage.write(key: _keyUsername, value: username.trim());
-    await _secureStorage.write(key: _keyPassword, value: password);
-    if (position != null && position.isNotEmpty) {
-      await _secureStorage.write(key: _keyPosition, value: position);
+    // Write credentials to hardware-backed Keystore/Keychain/Windows Credential Manager
+    try {
+      await _secureStorage.write(key: _keyUsername, value: username.trim());
+      await _secureStorage.write(key: _keyPassword, value: password);
+      if (position != null && position.isNotEmpty) {
+        await _secureStorage.write(key: _keyPosition, value: position);
+      }
+      if (fullName != null && fullName.isNotEmpty) {
+        await _secureStorage.write(key: _keyFullName, value: fullName);
+      }
+      await _secureStorage.write(key: _keyEnabled, value: 'true');
+    } catch (e) {
+      AppLogger.w('BiometricService', 'Secure storage write skipped on this device: $e');
     }
-    if (fullName != null && fullName.isNotEmpty) {
-      await _secureStorage.write(key: _keyFullName, value: fullName);
-    }
-    await _secureStorage.write(key: _keyEnabled, value: 'true');
 
     // Scrub any legacy unencrypted SharedPreferences keys
     try {
@@ -97,11 +101,20 @@ class BiometricService {
   /// Get saved credentials from hardware-backed secure storage
   static Future<Map<String, String>?> getSavedCredentials() async {
     // 1. Attempt read from hardware-backed secure storage
-    String? isEnabledStr = await _secureStorage.read(key: _keyEnabled);
-    String? username = await _secureStorage.read(key: _keyUsername);
-    String? password = await _secureStorage.read(key: _keyPassword);
-    String? position = await _secureStorage.read(key: _keyPosition);
-    String? fullName = await _secureStorage.read(key: _keyFullName);
+    String? isEnabledStr;
+    String? username;
+    String? password;
+    String? position;
+    String? fullName;
+    try {
+      isEnabledStr = await _secureStorage.read(key: _keyEnabled);
+      username = await _secureStorage.read(key: _keyUsername);
+      password = await _secureStorage.read(key: _keyPassword);
+      position = await _secureStorage.read(key: _keyPosition);
+      fullName = await _secureStorage.read(key: _keyFullName);
+    } catch (e) {
+      AppLogger.w('BiometricService', 'Secure storage read notice on this device: $e');
+    }
 
     // 2. Automatic migration from legacy unencrypted SharedPreferences if exists
     if ((username == null || password == null) && isEnabledStr == null) {
@@ -166,11 +179,15 @@ class BiometricService {
 
   /// Clear/Unlink saved biometric credentials completely
   static Future<void> clearCredentials() async {
-    await _secureStorage.delete(key: _keyUsername);
-    await _secureStorage.delete(key: _keyPassword);
-    await _secureStorage.delete(key: _keyPosition);
-    await _secureStorage.delete(key: _keyFullName);
-    await _secureStorage.delete(key: _keyEnabled);
+    try {
+      await _secureStorage.delete(key: _keyUsername);
+      await _secureStorage.delete(key: _keyPassword);
+      await _secureStorage.delete(key: _keyPosition);
+      await _secureStorage.delete(key: _keyFullName);
+      await _secureStorage.delete(key: _keyEnabled);
+    } catch (e) {
+      AppLogger.w('BiometricService', 'Secure storage clear notice: $e');
+    }
 
     try {
       final prefs = await SharedPreferences.getInstance();
