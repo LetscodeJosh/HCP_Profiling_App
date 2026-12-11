@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.36] - 2026-12-11 (staging-dental, Build 70)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 70`, `staging-dental`) — Fix Existing HCP Updates Stranded in `Draft` by ERPNext `KeyError: 'sub_specialty'`
+- **What's New (Summary)**: Fixed Existing HCP profile updates staying stuck in `Draft` status when adding or changing dental specializations without a sub-specialty, ensuring every Existing HCP update cleanly transitions to `Processed` while preserving all masterlist records and the human-readable Summary of Changes.
+- **Promoted `dev` (`v.1.7.2-alpha` / `v1.7.2-alpha.1` / `fix/existing-hcp-sub-specialty-keyerror`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental HCP/Specialization/Institution (`Clinic` + `Dental Clinic`) filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, offline local draft recovery, duplicate draft resubmission block pop-up, clean incomplete-draft warning notifications, and full-parity Windows Laptop Desktop App (`HCP Nexus Dental`) 100% intact.
+  - Added Stage 1B safe specialization-alignment recovery inside `ApiService.ensureSubmissionWorkflowState()` for ERPNext's `KeyError: 'sub_specialty'` bug on Existing HCP updates, guaranteed snapshot/restore of all linked `HCP Account`s and additive `HCP` specialties (stripping placeholder `SPEC-00115` / `No Specialty`), post-`Processed` `change_summary_html` & `changes_json` preservation, and `test/existing_hcp_sub_specialty_recovery_test.dart`.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.36` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.34] - 2026-12-11 (staging-dental, Build 67)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 67`, `staging-dental`) — Full-Parity Windows Laptop Desktop App (`HCP Nexus Dental`) & Automated CI Portable Build
 - **What's New (Summary)**: Launched full Windows Laptop Desktop App support for HCP Nexus Dental with 100% frontend, backend, Dental filtering, offline draft/sync, and UI/UX parity, packaged automatically as a portable ZIP (`HCP_Nexus_Dental_Windows_Laptop.zip`) via GitHub Actions.
