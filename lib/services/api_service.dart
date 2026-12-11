@@ -947,15 +947,16 @@ class ApiService extends ChangeNotifier {
     bool isNewDoctor = false,
     bool refreshFromServer = true,
   }) async {
-    await refreshPendingOfflineQueueState().catchError((_) {});
+    if (isAuthenticated) {
+      await refreshPendingOfflineQueueState().catchError((_) {});
+    }
 
     List<HcpProfileSubmission> candidates = [];
     if (refreshFromServer) {
       candidates = await fetchSubmissions().catchError((_) => _cachedSubmissions);
     } else if (_cachedSubmissions.isNotEmpty) {
       candidates = List<HcpProfileSubmission>.from(_cachedSubmissions);
-    }
-    if (candidates.isEmpty) {
+    } else if (isAuthenticated) {
       final cache = await _readFromCache('submissions_cache.json');
       if (cache != null) {
         try {
@@ -8149,7 +8150,7 @@ class ApiService extends ChangeNotifier {
     await refreshPendingOfflineQueueState();
     if (_isOffline) {
       List<HcpProfileSubmission> cachedList = [];
-      final cache = await _readFromCache('submissions_cache.json');
+      final cache = isAuthenticated ? await _readFromCache('submissions_cache.json') : null;
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
@@ -8163,6 +8164,12 @@ class ApiService extends ChangeNotifier {
       final merged = _mergePendingOfflineSubmissions(cachedList);
       _cachedSubmissions = merged;
       return merged;
+    }
+
+    if (!hasLiveServerSession) {
+      final localOnly = _mergePendingOfflineSubmissions(_cachedSubmissions);
+      _cachedSubmissions = localOnly;
+      return localOnly;
     }
 
     const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
