@@ -1,4 +1,5 @@
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1070,22 +1071,41 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                                   padding: EdgeInsets.all(16.0),
                                   child: Text('Doctor Profile Photo', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF0F172A))),
                                 ),
-                                ListTile(
-                                  leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF0056B3)),
-                                  title: const Text('Take Photo with Camera'),
-                                  onTap: () async {
-                                    Navigator.pop(bCtx);
-                                    final picker = ImagePicker();
-                                    final img = await picker.pickImage(source: ImageSource.camera, maxWidth: 800, maxHeight: 800, imageQuality: 85);
-                                    if (img != null) {
-                                      final bytes = await img.readAsBytes();
-                                      setDialogState(() => docPhotoBytes = bytes);
-                                    }
-                                  },
-                                ),
+                                if (!kIsWeb &&
+                                    defaultTargetPlatform != TargetPlatform.windows &&
+                                    defaultTargetPlatform != TargetPlatform.macOS &&
+                                    defaultTargetPlatform != TargetPlatform.linux)
+                                  ListTile(
+                                    leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF0056B3)),
+                                    title: const Text('Take Photo with Camera'),
+                                    onTap: () async {
+                                      Navigator.pop(bCtx);
+                                      final picker = ImagePicker();
+                                      try {
+                                        final img = await picker.pickImage(source: ImageSource.camera, maxWidth: 800, maxHeight: 800, imageQuality: 85);
+                                        if (img != null) {
+                                          final bytes = await img.readAsBytes();
+                                          setDialogState(() => docPhotoBytes = bytes);
+                                        }
+                                      } catch (_) {
+                                        final img = await picker.pickImage(source: ImageSource.gallery, maxWidth: 800, maxHeight: 800, imageQuality: 85);
+                                        if (img != null) {
+                                          final bytes = await img.readAsBytes();
+                                          setDialogState(() => docPhotoBytes = bytes);
+                                        }
+                                      }
+                                    },
+                                  ),
                                 ListTile(
                                   leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0056B3)),
-                                  title: const Text('Upload from Gallery'),
+                                  title: Text(
+                                    (!kIsWeb &&
+                                            (defaultTargetPlatform == TargetPlatform.windows ||
+                                                defaultTargetPlatform == TargetPlatform.macOS ||
+                                                defaultTargetPlatform == TargetPlatform.linux))
+                                        ? 'Choose Photo from Computer'
+                                        : 'Upload from Gallery',
+                                  ),
                                   onTap: () async {
                                     Navigator.pop(bCtx);
                                     final picker = ImagePicker();

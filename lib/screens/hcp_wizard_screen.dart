@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -1514,47 +1515,65 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     }
   }
 
+  bool get _isDesktopPlatform =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+          defaultTargetPlatform == TargetPlatform.macOS ||
+          defaultTargetPlatform == TargetPlatform.linux);
+
   Future<void> _capturePhoto() async {
     final picker = ImagePicker();
-    final ImageSource? source = await showModalBottomSheet<ImageSource>(
-      context: context,
-      backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              margin: const EdgeInsets.only(top: 8),
-              width: 36,
-              height: 4,
-              decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
+    final ImageSource? source = _isDesktopPlatform
+        ? ImageSource.gallery
+        : await showModalBottomSheet<ImageSource>(
+            context: context,
+            backgroundColor: Colors.white,
+            shape: const RoundedRectangleBorder(
+              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 14),
-              child: Text('Capture Consent Photo', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+            builder: (ctx) => SafeArea(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    margin: const EdgeInsets.only(top: 8),
+                    width: 36,
+                    height: 4,
+                    decoration: BoxDecoration(color: const Color(0xFFCBD5E1), borderRadius: BorderRadius.circular(2)),
+                  ),
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 14),
+                    child: Text('Capture Consent Photo', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold, color: Color(0xFF0F172A))),
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF0066FF)),
+                    title: const Text('Take Photo with Camera', style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.w500)),
+                    onTap: () => Navigator.pop(ctx, ImageSource.camera),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0066FF)),
+                    title: const Text('Choose from Photo Gallery', style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.w500)),
+                    onTap: () => Navigator.pop(ctx, ImageSource.gallery),
+                  ),
+                ],
+              ),
             ),
-            const Divider(height: 1),
-            ListTile(
-              leading: const Icon(Icons.camera_alt_rounded, color: Color(0xFF0066FF)),
-              title: const Text('Take Photo with Camera', style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.w500)),
-              onTap: () => Navigator.pop(ctx, ImageSource.camera),
-            ),
-            ListTile(
-              leading: const Icon(Icons.photo_library_rounded, color: Color(0xFF0066FF)),
-              title: const Text('Choose from Photo Gallery', style: TextStyle(color: Color(0xFF0F172A), fontWeight: FontWeight.w500)),
-              onTap: () => Navigator.pop(ctx, ImageSource.gallery),
-            ),
-          ],
-        ),
-      ),
-    );
+          );
 
     if (source != null) {
       try {
-        final file = await picker.pickImage(source: source, imageQuality: 70);
+        XFile? file;
+        try {
+          file = await picker.pickImage(source: source, imageQuality: 70);
+        } catch (cameraErr) {
+          if (source == ImageSource.camera) {
+            AppLogger.d('HcpWizard', 'Camera unavailable ($cameraErr); falling back to gallery picker.');
+            file = await picker.pickImage(source: ImageSource.gallery, imageQuality: 70);
+          } else {
+            rethrow;
+          }
+        }
         if (file != null) {
           final bytes = await file.readAsBytes();
           if (!mounted) return;
