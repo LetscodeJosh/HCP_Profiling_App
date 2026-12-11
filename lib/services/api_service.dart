@@ -47,6 +47,36 @@ class DuplicateInstitutionException implements Exception {
   String toString() => message;
 }
 
+/// Metadata for an existing ERPNext (or pending-sync) HCP Profile Submission that
+/// already matches an intact local draft, preventing duplicate resubmission.
+class DuplicateDraftSubmissionMatch {
+  final HcpProfileSubmission existingSubmission;
+  final String matchedBy;
+  final String statusLabel;
+
+  const DuplicateDraftSubmissionMatch({
+    required this.existingSubmission,
+    required this.matchedBy,
+    required this.statusLabel,
+  });
+
+  String get submissionId => (existingSubmission.name ?? '').trim();
+
+  String get doctorDisplayName {
+    final full = (existingSubmission.hcpFullName ?? '').trim();
+    if (full.isNotEmpty) return full;
+    final fn = (existingSubmission.firstName ?? '').trim();
+    final ln = (existingSubmission.lastName ?? '').trim();
+    final joined = [if (fn.isNotEmpty) fn, if (ln.isNotEmpty) ln].join(' ').trim();
+    if (joined.isNotEmpty) return joined;
+    return existingSubmission.hcpName.trim();
+  }
+
+  String get submittedDate => (existingSubmission.submissionDate ?? '').trim();
+
+  String get program => (existingSubmission.accountOrProgram ?? '').trim();
+}
+
 class ApiService extends ChangeNotifier {
   ApiService() {
     initServerConfig();
@@ -711,6 +741,260 @@ class ApiService extends ChangeNotifier {
     }
     _localDrafts.removeWhere((d) => d.draftId == draftId);
     notifyListeners();
+  }
+
+  static String _normDraftToken(String? raw) {
+    final trimmed = (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    if (trimmed.isEmpty || trimmed == '-' || trimmed == 'n/a' || trimmed == 'none') {
+      return '';
+    }
+    return trimmed.replaceFirst(RegExp(r'^dr\.?\s+'), '').trim();
+  }
+
+  static String _normDraftPrc(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase().replaceAll(RegExp(r'[\s\-]+'), '');
+    if (cleaned.isEmpty || cleaned == 'n/a' || cleaned == 'none') return '';
+    return cleaned;
+  }
+
+  static ({String first, String last}) _extractDraftFirstLast({
+    String? firstName,
+    String? lastName,
+    String? fullName,
+  }) {
+    final fn = _normDraftToken(firstName);
+    final ln = _normDraftToken(lastName);
+    if (fn.isNotEmpty && ln.isNotEmpty) {
+      return (first: fn, last: ln);
+    }
+    final full = _normDraftToken(fullName);
+    if (full.isEmpty || full.startsWith('untitled draft')) {
+      return (first: fn, last: ln);
+    }
+    final parts = full.split(' ').where((p) => p.isNotEmpty).toList();
+    if (parts.length >= 2) {
+      return (first: fn.isNotEmpty ? fn : parts.first, last: ln.isNotEmpty ? ln : parts.last);
+    }
+    return (first: fn, last: ln);
+  }
+
+  static bool _areMiddleNamesCompatible(String? rawA, String? rawB) {
+    final a = _normDraftToken(rawA).replaceAll('.', '');
+    final b = _normDraftToken(rawB).replaceAll('.', '');
+    if (a.isEmpty || b.isEmpty) return true;
+    return a == b || a.startsWith(b) || b.startsWith(a);
+  }
+
+  static String? _submittedStatusLabelForDuplicateCheck(HcpProfileSubmission item) {
+    if (item.isSavedLocalDraft) return null;
+    final wf = (item.workflowState ?? item.status ?? '').toLowerCase().trim();
+    if (wf == 'rejected' || wf.contains('reject') || item.docstatus == 2) {
+      return null;
+    }
+    if (item.isOfflinePendingSync) {
+      return 'Pending Sync';
+    }
+    if (wf == 'processed' || wf.contains('proc')) {
+      return 'Processed';
+    }
+    if ((wf == 'approved' && !wf.contains('pend')) || item.docstatus == 1) {
+      return 'Approved';
+    }
+    if (wf.contains('pend')) {
+      return 'Pending Approval';
+    }
+    if ((item.applicationStatus ?? '').trim().toLowerCase() == 'applied') {
+      return 'Processed (Applied)';
+    }
+    return null;
+  }
+
+  /// Pure deterministic matcher checking whether an intact local draft's data has
+  /// already been submitted to ERPNext (or queued for offline sync), preventing
+  /// accidental duplicate resubmissions. Rejected records and unrelated programs
+  /// are excluded so legitimate re-profiling is never falsely blocked.
+  static DuplicateDraftSubmissionMatch? matchSubmittedDuplicateForDraft({
+    required List<HcpProfileSubmission> existingSubmissions,
+    String? draftHcpId,
+    String? draftFirstName,
+    String? draftMiddleName,
+    String? draftLastName,
+    String? draftFullName,
+    String? draftPrcNumber,
+    String? draftProgram,
+    String? draftHcpType,
+    String? draftHcpPractice,
+    String? draftOwner,
+    bool isNewDoctor = false,
+  }) {
+    final normDraftId = (draftHcpId ?? '').trim().toLowerCase();
+    final normDraftPrc = _normDraftPrc(draftPrcNumber);
+    final draftNames = _extractDraftFirstLast(
+      firstName: draftFirstName,
+      lastName: draftLastName,
+      fullName: draftFullName,
+    );
+    final normDraftFull = _normDraftToken(draftFullName);
+    final normDraftProg = (draftProgram ?? '').trim();
+    final normDraftType = (draftHcpType ?? '').trim().toLowerCase();
+    final normDraftPractice = (draftHcpPractice ?? '').trim().toLowerCase();
+    final normDraftOwner = (draftOwner ?? '').trim().toLowerCase();
+
+    if (normDraftId.isEmpty &&
+        normDraftPrc.isEmpty &&
+        (draftNames.first.isEmpty || draftNames.last.isEmpty) &&
+        normDraftFull.isEmpty) {
+      return null;
+    }
+
+    for (final existing in existingSubmissions) {
+      final statusLabel = _submittedStatusLabelForDuplicateCheck(existing);
+      if (statusLabel == null) continue;
+
+      final existingProg = (existing.accountOrProgram ?? '').trim();
+      if (normDraftProg.isNotEmpty &&
+          existingProg.isNotEmpty &&
+          !LocationResolver.isSameProgram(normDraftProg, existingProg)) {
+        continue;
+      }
+
+      final existingId = existing.hcpName.trim().toLowerCase();
+      final existingPrc = _normDraftPrc(existing.prcNumber);
+      final existingNames = _extractDraftFirstLast(
+        firstName: existing.firstName,
+        lastName: existing.lastName,
+        fullName: existing.hcpFullName,
+      );
+      final existingFull = _normDraftToken(existing.hcpFullName);
+
+      final bool idMatch = normDraftId.isNotEmpty && existingId.isNotEmpty && normDraftId == existingId;
+      final bool prcMatch = normDraftPrc.isNotEmpty && existingPrc.isNotEmpty && normDraftPrc == existingPrc;
+      final bool firstLastMatch = draftNames.first.isNotEmpty &&
+          draftNames.last.isNotEmpty &&
+          existingNames.first.isNotEmpty &&
+          existingNames.last.isNotEmpty &&
+          draftNames.first == existingNames.first &&
+          draftNames.last == existingNames.last &&
+          _areMiddleNamesCompatible(draftMiddleName, existing.middleName);
+      final bool fullNameMatch = !firstLastMatch &&
+          normDraftFull.isNotEmpty &&
+          !normDraftFull.startsWith('untitled draft') &&
+          existingFull.isNotEmpty &&
+          normDraftFull == existingFull;
+      final bool nameMatch = firstLastMatch || fullNameMatch;
+
+      if (!idMatch && !prcMatch && !nameMatch) {
+        continue;
+      }
+
+      if (isNewDoctor) {
+        final matchedBy = prcMatch
+            ? 'PRC Number & Program'
+            : (idMatch ? 'Doctor ID & Program' : 'Doctor Name & Program');
+        return DuplicateDraftSubmissionMatch(
+          existingSubmission: existing,
+          matchedBy: matchedBy,
+          statusLabel: statusLabel,
+        );
+      }
+
+      final existingOwners = <String>[
+        (existing.owner ?? '').trim(),
+        (existing.userId ?? '').trim(),
+        (existing.medrepEmail ?? '').trim(),
+      ].where((o) => o.isNotEmpty).toList();
+      final bool ownerMatch = normDraftOwner.isNotEmpty &&
+          existingOwners.any((o) => matchesLocalDraftOwner(o, currentOwner: normDraftOwner));
+
+      final existingType = (existing.hcpType ?? '').trim().toLowerCase();
+      final existingPractice = (existing.hcpPractice ?? '').trim().toLowerCase();
+      final bool typeCompatible =
+          normDraftType.isEmpty || existingType.isEmpty || normDraftType == existingType;
+      final bool practiceCompatible =
+          normDraftPractice.isEmpty || existingPractice.isEmpty || normDraftPractice == existingPractice;
+      final bool prcCompatible =
+          normDraftPrc.isEmpty || existingPrc.isEmpty || normDraftPrc == existingPrc;
+      final bool sameCoreData = typeCompatible && practiceCompatible && prcCompatible;
+
+      if (sameCoreData || ownerMatch) {
+        final matchedBy = idMatch
+            ? 'Doctor ID & Profile Data'
+            : (prcMatch ? 'PRC Number & Profile Data' : 'Doctor Name & Profile Data');
+        return DuplicateDraftSubmissionMatch(
+          existingSubmission: existing,
+          matchedBy: matchedBy,
+          statusLabel: statusLabel,
+        );
+      }
+    }
+
+    return null;
+  }
+
+  /// Checks live ERPNext submissions, local submission caches, and the pending offline
+  /// sync queue to determine if a local draft has already been submitted in ERPNext.
+  Future<DuplicateDraftSubmissionMatch?> findDuplicateSubmittedRecordForDraft({
+    String? draftHcpId,
+    String? draftFirstName,
+    String? draftMiddleName,
+    String? draftLastName,
+    String? draftFullName,
+    String? draftPrcNumber,
+    String? draftProgram,
+    String? draftHcpType,
+    String? draftHcpPractice,
+    String? draftOwner,
+    bool isNewDoctor = false,
+    bool refreshFromServer = true,
+  }) async {
+    await refreshPendingOfflineQueueState().catchError((_) {});
+
+    List<HcpProfileSubmission> candidates = [];
+    if (refreshFromServer) {
+      candidates = await fetchSubmissions().catchError((_) => _cachedSubmissions);
+    } else if (_cachedSubmissions.isNotEmpty) {
+      candidates = List<HcpProfileSubmission>.from(_cachedSubmissions);
+    }
+    if (candidates.isEmpty) {
+      final cache = await _readFromCache('submissions_cache.json');
+      if (cache != null) {
+        try {
+          final List<dynamic> dataList = jsonDecode(cache);
+          candidates = dataList
+              .whereType<Map>()
+              .map((json) => HcpProfileSubmission.fromJson(Map<String, dynamic>.from(json)))
+              .toList();
+        } catch (_) {}
+      }
+    }
+
+    final seenNames = <String>{};
+    final combined = <HcpProfileSubmission>[];
+    for (final s in [..._pendingOfflineSubmissions, ...candidates]) {
+      final key = (s.name ?? '').trim();
+      if (key.isEmpty || seenNames.add(key)) {
+        combined.add(s);
+      }
+    }
+
+    final effectiveOwner = (draftOwner != null && draftOwner.trim().isNotEmpty)
+        ? draftOwner.trim()
+        : _effectiveOfflineOwner;
+
+    return matchSubmittedDuplicateForDraft(
+      existingSubmissions: combined,
+      draftHcpId: draftHcpId,
+      draftFirstName: draftFirstName,
+      draftMiddleName: draftMiddleName,
+      draftLastName: draftLastName,
+      draftFullName: draftFullName,
+      draftPrcNumber: draftPrcNumber,
+      draftProgram: draftProgram,
+      draftHcpType: draftHcpType,
+      draftHcpPractice: draftHcpPractice,
+      draftOwner: effectiveOwner,
+      isNewDoctor: isNewDoctor,
+    );
   }
 
   @visibleForTesting

@@ -52,6 +52,8 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   bool _isSavingDraft = false;
   bool _hasBeenSubmitted = false;
   bool _consentPhotoExplicitlyRemoved = false;
+  DuplicateDraftSubmissionMatch? _alreadySubmittedDuplicate;
+  bool _hasShownDuplicateDraftDialog = false;
 
   bool get _canShowSaveDraftButton => !widget.isResubmission && !_hasBeenSubmitted;
   bool get _isLocalDraftSession => widget.localDraft != null || _activeLocalDraftId != null;
@@ -1010,9 +1012,270 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         );
         _isLoading = false;
       });
+      if (_isLocalDraftSession && !widget.isResubmission) {
+        unawaited(_checkLocalDraftAlreadySubmitted(showPopupIfFound: true));
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() => _isLoading = false);
+    }
+  }
+
+  Future<DuplicateDraftSubmissionMatch?> _checkLocalDraftAlreadySubmitted({
+    bool showPopupIfFound = false,
+  }) async {
+    if (!_isLocalDraftSession || widget.isResubmission || _hasBeenSubmitted) {
+      return null;
+    }
+    if (!mounted) return null;
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final fn = _firstNameController.text.trim();
+    final mn = _middleNameController.text.trim();
+    final ln = _lastNameController.text.trim();
+    final full = _hcpFullNameController.text.trim().isNotEmpty
+        ? _hcpFullNameController.text.trim()
+        : [if (fn.isNotEmpty) fn, if (mn.isNotEmpty && mn != '-') mn, if (ln.isNotEmpty) ln].join(' ');
+    final effectiveHcpId = !_isCreatingNewDoctor
+        ? (_selectedDoctor?.name ?? widget.localDraft?.submission.hcpName ?? '')
+        : '';
+
+    final match = await apiService.findDuplicateSubmittedRecordForDraft(
+      draftHcpId: effectiveHcpId,
+      draftFirstName: fn,
+      draftMiddleName: mn,
+      draftLastName: ln,
+      draftFullName: full,
+      draftPrcNumber: _prcNumberController.text.trim(),
+      draftProgram: _selectedProgram,
+      draftHcpType: _selectedHcpType,
+      draftHcpPractice: _selectedPractice,
+      draftOwner: apiService.loggedInEmail ?? widget.localDraft?.ownerUser,
+      isNewDoctor: _isCreatingNewDoctor,
+      refreshFromServer: true,
+    );
+    if (!mounted) return match;
+
+    if (match?.submissionId != _alreadySubmittedDuplicate?.submissionId ||
+        match?.statusLabel != _alreadySubmittedDuplicate?.statusLabel) {
+      setState(() {
+        _alreadySubmittedDuplicate = match;
+      });
+    }
+
+    if (match != null && showPopupIfFound && !_hasShownDuplicateDraftDialog) {
+      _hasShownDuplicateDraftDialog = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _showAlreadySubmittedDuplicateDialog(match);
+      });
+    }
+    return match;
+  }
+
+  Future<void> _showAlreadySubmittedDuplicateDialog(DuplicateDraftSubmissionMatch match) async {
+    if (!mounted) return;
+    final docName = match.doctorDisplayName.isNotEmpty
+        ? match.doctorDisplayName
+        : '${_firstNameController.text.trim()} ${_lastNameController.text.trim()}'.trim();
+    final hasLocalDraftToRemove =
+        _activeLocalDraftId != null && _activeLocalDraftId!.trim().isNotEmpty;
+
+    final action = await showDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      builder: (dlgCtx) => AlertDialog(
+        key: const Key('duplicate_draft_submission_dialog'),
+        backgroundColor: Colors.white,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFEE2E2),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.warning_amber_rounded, color: Color(0xFFDC2626), size: 22),
+            ),
+            const SizedBox(width: 12),
+            const Expanded(
+              child: Text(
+                'Already Submitted in ERPNext',
+                style: TextStyle(
+                  color: Color(0xFF0F172A),
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'This draft has already been submitted in ERPNext and cannot be resubmitted to avoid duplicate records.',
+              style: TextStyle(color: Color(0xFF334155), fontSize: 13.5, height: 1.45),
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF8FAFC),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xFFE2E8F0)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (docName.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          const Text(
+                            'Doctor: ',
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          Expanded(
+                            child: Text(
+                              docName,
+                              style: const TextStyle(color: Color(0xFF0F172A), fontSize: 12.5, fontWeight: FontWeight.bold),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (match.submissionId.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          const Text(
+                            'Submission ID: ',
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          Expanded(
+                            child: Text(
+                              match.submissionId,
+                              style: const TextStyle(
+                                color: Color(0xFF0F172A),
+                                fontSize: 12,
+                                fontFamily: 'monospace',
+                                fontWeight: FontWeight.bold,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  Row(
+                    children: [
+                      const Text(
+                        'Status: ',
+                        style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFDBEAFE),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          match.statusLabel,
+                          style: const TextStyle(
+                            color: Color(0xFF1D4ED8),
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (match.program.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Row(
+                        children: [
+                          const Text(
+                            'Program: ',
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          Expanded(
+                            child: Text(
+                              match.program,
+                              style: const TextStyle(color: Color(0xFF334155), fontSize: 12, fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  if (match.submittedDate.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Row(
+                        children: [
+                          const Text(
+                            'Submitted On: ',
+                            style: TextStyle(color: Color(0xFF64748B), fontSize: 12, fontWeight: FontWeight.w600),
+                          ),
+                          Expanded(
+                            child: Text(
+                              match.submittedDate,
+                              style: const TextStyle(color: Color(0xFF334155), fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          if (hasLocalDraftToRemove)
+            TextButton.icon(
+              key: const Key('duplicate_draft_remove_button'),
+              style: TextButton.styleFrom(foregroundColor: const Color(0xFFDC2626)),
+              icon: const Icon(Icons.delete_outline_rounded, size: 17),
+              label: const Text('Remove Local Draft', style: TextStyle(fontWeight: FontWeight.bold)),
+              onPressed: () => Navigator.pop(dlgCtx, 'remove'),
+            ),
+          ElevatedButton(
+            key: const Key('duplicate_draft_close_button'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFF0B192C),
+              foregroundColor: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            onPressed: () => Navigator.pop(dlgCtx, 'close'),
+            child: const Text('Got It', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+
+    if (action == 'remove' && mounted && hasLocalDraftToRemove) {
+      final apiService = Provider.of<ApiService>(context, listen: false);
+      final draftIdToDelete = _activeLocalDraftId!;
+      await apiService.deleteLocalSubmissionDraft(draftIdToDelete);
+      if (!mounted) return;
+      _activeLocalDraftId = null;
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: Color(0xFF0F766E),
+          content: Text('Duplicate local draft removed. The submitted ERPNext record remains intact.'),
+        ),
+      );
+      Navigator.of(context).pop(true);
     }
   }
 
@@ -1458,6 +1721,17 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
   }
 
   Future<void> _submitForm({String workflowAction = 'Submit for Approval'}) async {
+    // Hard duplicate-submission guard for intact/recovered local drafts:
+    // prevent resubmitting the same data once it has already been submitted in ERPNext.
+    if (_isLocalDraftSession && !widget.isResubmission) {
+      final duplicateMatch = await _checkLocalDraftAlreadySubmitted(showPopupIfFound: false);
+      if (!mounted) return;
+      if (duplicateMatch != null) {
+        await _showAlreadySubmittedDuplicateDialog(duplicateMatch);
+        return;
+      }
+    }
+
     if (_firstNameController.text.trim().isEmpty || _lastNameController.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -4203,6 +4477,45 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                             ),
                             overflow: TextOverflow.ellipsis,
                           ),
+                        ),
+                      ],
+                    ),
+                  ),
+                if (_alreadySubmittedDuplicate != null && !_hasBeenSubmitted)
+                  Container(
+                    key: const Key('wizard_duplicate_draft_banner'),
+                    width: double.infinity,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFEF2F2),
+                      border: Border(
+                        bottom: BorderSide(color: Color(0xFFFCA5A5), width: 1),
+                      ),
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.block_rounded, size: 16, color: Color(0xFFDC2626)),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Already submitted in ERPNext (${_alreadySubmittedDuplicate!.submissionId.isNotEmpty ? '${_alreadySubmittedDuplicate!.submissionId} • ' : ''}${_alreadySubmittedDuplicate!.statusLabel}). Resubmission is blocked to prevent duplicates.',
+                            style: const TextStyle(
+                              color: Color(0xFF991B1B),
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFFDC2626),
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: () => _showAlreadySubmittedDuplicateDialog(_alreadySubmittedDuplicate!),
+                          child: const Text('Details', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
                         ),
                       ],
                     ),
@@ -8056,45 +8369,67 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                     onPressed: (_isSavingDraft || _isLoading) ? null : _saveDraftLocally,
                   );
 
-                  final Widget primarySubmitBtn = isDoctorExisting
+                  final bool isBlockedAsDuplicate = _alreadySubmittedDuplicate != null;
+                  final Widget primarySubmitBtn = isBlockedAsDuplicate
                       ? ElevatedButton.icon(
-                          key: const Key('wizard_review_submit_processing_button'),
+                          key: isDoctorExisting
+                              ? const Key('wizard_review_submit_processing_button')
+                              : const Key('wizard_review_submit_approval_button'),
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFF2563EB),
-                            disabledBackgroundColor: const Color(0xFF2563EB).withValues(alpha: 0.4),
+                            backgroundColor: const Color(0xFFDC2626),
                             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
                             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
                           ),
-                          icon: const Icon(Icons.playlist_add_check_rounded, size: 18, color: Colors.white),
+                          icon: const Icon(Icons.block_rounded, size: 17, color: Colors.white),
                           label: const Text(
-                            'Submit for Processing',
+                            'Already Submitted',
                             style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
                           ),
-                          onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                          onPressed: _isLoading
                               ? null
                               : () {
-                                  _submitForm(workflowAction: 'Submit for Processing');
+                                  _showAlreadySubmittedDuplicateDialog(_alreadySubmittedDuplicate!);
                                 },
                         )
-                      : ElevatedButton.icon(
-                          key: const Key('wizard_review_submit_approval_button'),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFD97706),
-                            disabledBackgroundColor: const Color(0xFFD97706).withValues(alpha: 0.4),
-                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                          icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
-                          label: const Text(
-                            'Submit for Approval',
-                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
-                          ),
-                          onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
-                              ? null
-                              : () {
-                                  _submitForm(workflowAction: 'Submit for Approval');
-                                },
-                        );
+                      : isDoctorExisting
+                          ? ElevatedButton.icon(
+                              key: const Key('wizard_review_submit_processing_button'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFF2563EB),
+                                disabledBackgroundColor: const Color(0xFF2563EB).withValues(alpha: 0.4),
+                                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                              icon: const Icon(Icons.playlist_add_check_rounded, size: 18, color: Colors.white),
+                              label: const Text(
+                                'Submit for Processing',
+                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                                  ? null
+                                  : () {
+                                      _submitForm(workflowAction: 'Submit for Processing');
+                                    },
+                            )
+                          : ElevatedButton.icon(
+                              key: const Key('wizard_review_submit_approval_button'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: const Color(0xFFD97706),
+                                disabledBackgroundColor: const Color(0xFFD97706).withValues(alpha: 0.4),
+                                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                              ),
+                              icon: const Icon(Icons.send_rounded, size: 16, color: Colors.white),
+                              label: const Text(
+                                'Submit for Approval',
+                                style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                              ),
+                              onPressed: (_isLoading || !_isStep1Accomplished() || !_isStep2Accomplished())
+                                  ? null
+                                  : () {
+                                      _submitForm(workflowAction: 'Submit for Approval');
+                                    },
+                            );
 
                   return Wrap(
                     alignment: WrapAlignment.end,
