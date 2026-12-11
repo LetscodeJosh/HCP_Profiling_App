@@ -198,6 +198,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           hcpType: sub.hcpType ?? '',
           hcpPractice: sub.hcpPractice ?? 'Dispensing',
         );
+      } else if (!draft.isNewDoctor && sub.hcpName.isEmpty) {
+        // Heal drafts saved before picking an existing doctor ID so Review submit is never deadlocked.
+        _isCreatingNewDoctor = true;
       }
 
       _currentStep = draft.lastStep.clamp(0, 3);
@@ -998,10 +1001,24 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
 
         final sub = widget.localDraft?.submission ?? widget.existingSubmission;
         if ((widget.isResubmission || widget.localDraft != null) && sub != null) {
-          if (sub.accountOrProgram != null && sub.accountOrProgram!.isNotEmpty) {
-            _selectedProgram = sub.accountOrProgram!;
-          } else if (widget.localDraft != null && widget.localDraft!.program.isNotEmpty) {
-            _selectedProgram = widget.localDraft!.program;
+          String restoredProg = '';
+          if (sub.accountOrProgram != null && sub.accountOrProgram!.trim().isNotEmpty) {
+            restoredProg = sub.accountOrProgram!.trim();
+          } else if (widget.localDraft != null && widget.localDraft!.program.trim().isNotEmpty) {
+            restoredProg = widget.localDraft!.program.trim();
+          }
+          // Heal reopened local drafts that captured a stale fallback program (e.g. COREnergy or
+          // Abbott Diabetes Care from an older build/empty state) to the user's authoritative Employee.branch.
+          final lowerRestored = restoredProg.toLowerCase();
+          final bool isStaleFallbackDraftProg = widget.localDraft != null &&
+              empBranch.isNotEmpty &&
+              (restoredProg.isEmpty ||
+                  ((lowerRestored == 'corenergy' || lowerRestored == 'abbott diabetes care') &&
+                      !LocationResolver.isSameProgram(restoredProg, empBranch)));
+          if (isStaleFallbackDraftProg) {
+            _selectedProgram = empBranch;
+          } else if (restoredProg.isNotEmpty) {
+            _selectedProgram = restoredProg;
           } else {
             _selectedProgram = userProg;
           }
@@ -2384,6 +2401,18 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           ? jsonEncode({'dental_consent': dentalConsentPayload.toJson()})
           : widget.localDraft?.submission.changesJson;
 
+      final rawDraftProgram = _selectedProgram.trim().isNotEmpty
+          ? _selectedProgram.trim()
+          : ((apiService.employeeBranch ?? '').trim().isNotEmpty
+              ? apiService.employeeBranch!.trim()
+              : (apiService.selectedProgram.trim().isNotEmpty &&
+                      apiService.selectedProgram.trim().toLowerCase() != 'all'
+                  ? apiService.selectedProgram.trim()
+                  : ''));
+      final resolvedDraftProgram = rawDraftProgram.isNotEmpty
+          ? LocationResolver.resolveProgramBranch(rawDraftProgram)
+          : '';
+
       final draftSubmission = HcpProfileSubmission(
         name: _activeLocalDraftId,
         hcpName: isExistingDoc ? (_selectedDoctor!.name ?? '') : '',
@@ -2407,7 +2436,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         provinceName: primaryLoc?.provinceId,
         cityMunicipality: primaryLoc?.cityId,
         institution: primaryLoc?.workplaceId,
-        accountOrProgram: LocationResolver.resolveProgramBranch(_selectedProgram),
+        accountOrProgram: resolvedDraftProgram.isNotEmpty ? resolvedDraftProgram : null,
         territory: _selectedTerritory,
         salesPerson: _territoryManagerController.text.trim().isNotEmpty
             ? _territoryManagerController.text.trim()
@@ -2432,7 +2461,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         submission: draftSubmission,
         lastStep: _currentStep,
         isNewDoctor: !isExistingDoc,
-        program: _selectedProgram,
+        program: resolvedDraftProgram,
         signaturePoints: LocalSubmissionDraft.encodeSignatureOffsets(_signaturePoints.value),
         consentPhotoBytes: pendingConsentBytes,
         doctorPhotoBytes: pendingDoctorBytes,
@@ -3985,6 +4014,46 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final bool hasPractice = _selectedPractice.isNotEmpty;
     final bool hasNoRejected = !_hasUnapprovedWorkplaces();
     return hasDoc && hasName && hasSpec && hasWp && hasType && hasPractice && hasNoRejected;
+  }
+
+  List<({int stepIndex, String message})> _getMissingSubmitRequirements() {
+    final missing = <({int stepIndex, String message})>[];
+    if (!_consentGiven) {
+      missing.add((stepIndex: 0, message: 'Step 1: Confirm privacy consent checkbox'));
+    }
+    final bool hasSignatureOrPhoto = _signaturePoints.value.isNotEmpty ||
+        (_savedLocalConsentSignature?.isNotEmpty ?? false) ||
+        _hasConsentPhoto ||
+        _consentPhotoFile != null ||
+        (!_consentPhotoExplicitlyRemoved && (widget.localDraft?.consentPhotoPath?.isNotEmpty ?? false)) ||
+        widget.isResubmission ||
+        (widget.existingSubmission?.consentSignature?.isNotEmpty ?? false) ||
+        (!_consentPhotoExplicitlyRemoved && (widget.existingSubmission?.consentPhoto?.isNotEmpty ?? false));
+    if (!hasSignatureOrPhoto) {
+      missing.add((stepIndex: 0, message: 'Step 1: Capture doctor signature or consent photo'));
+    }
+    if (_selectedDoctor == null && !_isCreatingNewDoctor) {
+      missing.add((stepIndex: 1, message: 'Step 2: Select an existing doctor or choose Add New Doctor'));
+    }
+    if (_firstNameController.text.trim().isEmpty || _lastNameController.text.trim().isEmpty) {
+      missing.add((stepIndex: 1, message: 'Step 2: Enter First Name and Last Name'));
+    }
+    if (_selectedSpecialties.isEmpty) {
+      missing.add((stepIndex: 1, message: 'Step 2: Add at least one Specialization'));
+    }
+    if (_selectedWorkplaces.isEmpty) {
+      missing.add((stepIndex: 1, message: 'Step 2: Add at least one Workplace / Institution'));
+    }
+    if (_selectedHcpType == null || _selectedHcpType!.isEmpty) {
+      missing.add((stepIndex: 1, message: 'Step 2: Select HCP Type'));
+    }
+    if (_selectedPractice.isEmpty) {
+      missing.add((stepIndex: 1, message: 'Step 2: Select HCP Practice'));
+    }
+    if (_hasUnapprovedWorkplaces()) {
+      missing.add((stepIndex: 1, message: 'Step 2: Replace rejected workplace (${_unapprovedWorkplaceNames()})'));
+    }
+    return missing;
   }
 
   bool _isStep2Complete() => _isStep2Accomplished();
@@ -7962,6 +8031,84 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           const SizedBox(height: 16),
           _buildRejectionReasonBanner(),
 
+          if (_getMissingSubmitRequirements().isNotEmpty) ...[
+            Builder(
+              builder: (_) {
+                final missingItems = _getMissingSubmitRequirements();
+                final firstStep = missingItems.first.stepIndex;
+                return Container(
+                  key: const Key('wizard_review_missing_requirements_banner'),
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(bottom: 16),
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 20),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Complete Required Fields Before Submitting',
+                              style: TextStyle(
+                                color: Color(0xFF92400E),
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      ...missingItems.map(
+                        (item) => Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: InkWell(
+                            onTap: () => setState(() => _currentStep = item.stepIndex),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text('• ', style: TextStyle(color: Color(0xFFB45309), fontWeight: FontWeight.bold)),
+                                Expanded(
+                                  child: Text(
+                                    item.message,
+                                    style: const TextStyle(color: Color(0xFF78350F), fontSize: 12.5, fontWeight: FontWeight.w500),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: TextButton.icon(
+                          style: TextButton.styleFrom(
+                            foregroundColor: const Color(0xFFB45309),
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          ),
+                          icon: const Icon(Icons.edit_rounded, size: 15),
+                          label: Text(
+                            firstStep == 0 ? 'Fix in Step 1' : 'Fix in Step 2',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                          onPressed: () => setState(() => _currentStep = firstStep),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+
           if (isExistingDoctor && !hasAnyChanges) ...[
             Container(
               width: double.infinity,
@@ -8373,13 +8520,15 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final titles = _getTabTitles();
     final isLast = _currentStep == titles.length - 1;
 
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
-      ),
-      child: Row(
+    return SafeArea(
+      top: false,
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          border: Border(top: BorderSide(color: Color(0xFFE2E8F0))),
+        ),
+        child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           if (_currentStep > 0)
@@ -8405,8 +8554,11 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                   final currentLn = _lastNameController.text.trim().toLowerCase();
                   final bool isDoctorExisting = !_isCreatingNewDoctor &&
                       ((_selectedDoctor != null && (_selectedDoctor!.name?.isNotEmpty ?? false)) ||
-                          _allDoctors.any((d) =>
-                              d.firstName.trim().toLowerCase() == currentFn && d.lastName.trim().toLowerCase() == currentLn));
+                          (currentFn.isNotEmpty &&
+                              currentLn.isNotEmpty &&
+                              _allDoctors.any((d) =>
+                                  d.firstName.trim().toLowerCase() == currentFn &&
+                                  d.lastName.trim().toLowerCase() == currentLn)));
 
                   if (widget.isResubmission) {
                     return ElevatedButton.icon(
@@ -8649,6 +8801,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
             ),
           ],
         ],
+      ),
       ),
     );
   }

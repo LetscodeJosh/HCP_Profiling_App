@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.30] - 2026-12-11 (staging-dental, Build 61)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 61`, `staging-dental`) — Recover Offline Local Drafts After TestFlight Updates, iOS Media UUID Paths & Review Tab Submit Guidance
+- **What's New (Summary)**: Recovered local drafts hidden in offline mode after TestFlight updates, added automatic iOS sandbox UUID recovery for saved draft Consent Photos, prevented stale program fallbacks on local drafts, and added Review tab missing-field guidance with a `SafeArea` bottom bar.
+- **Promoted `dev` (`v.1.6.9-alpha` / `v1.6.9-alpha.1` / `fix/local_draft_recovery`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental HCP/Specialization/Institution (`Clinic` + `Dental Clinic`) filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, and Existing HCP `Processed` state guarantee 100% intact.
+  - Exempted owner-scoped `isSavedLocalDraft` entries from MedRep/DSM Program filtering in `SubmissionHistoryScreen`, added `DbHelper.resolveMediaFile()` iOS container UUID fallback, added `ApiService.matchesLocalDraftOwner()` offline username-vs-email matching, prevented empty-program `'Abbott Diabetes Care'` fallback on draft save, healed reopened stale-program and empty-`hcpName` drafts, and added the Review tab missing-requirements callout + `SafeArea` bottom bar.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.30` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.28] - 2026-12-10 (staging-dental, Build 58)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 58`, `staging-dental`) — Strict Dental Institution Filter (`Clinic` + `Dental Clinic`) & Exact Count Accuracy
 - **What's New (Summary)**: Updated Dental Staging's Institution Directory & fetch pipeline to strictly show only `Institution Type == Clinic` AND `Service Capability == Dental Clinic` with guaranteed accurate institution counts.
