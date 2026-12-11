@@ -5,6 +5,20 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.7.1-alpha] - 2026-12-11
+### Shared `dev` Feature Release (`versionName: 1.7.1`, `versionCode: 66`) — Full-Parity Windows Laptop Desktop App (`HCP_Nexus.exe`) & Automated CI Portable Build
+- **What's New (Summary)**: Launched full Windows Laptop Desktop App support with 100% frontend, backend, offline draft/sync, and UI/UX parity alongside mobile, packaged automatically as a portable ZIP (`HCP_Nexus.exe`) via GitHub Actions.
+- **Merged `feature/shared-windows-desktop-app` (`a25bc7b`)**:
+  - Branded the native Windows desktop runner: `HCP_Nexus.exe` binary (`windows/CMakeLists.txt`), `1366x820` laptop default window with `"HCP Nexus"` title (`windows/runner/main.cpp`), PIMS Marketing executable metadata (`windows/runner/Runner.rc`), and crisp multi-resolution `app_icon.ico` generated from `assets/icon-512.png`.
+  - Added `CMAKE_DISABLE_FIND_PACKAGE_JNI`, `_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`, and runner-scoped `/WX` in `windows/CMakeLists.txt` to ensure clean `windows-latest` MSVC builds across all 5 native Windows plugins (`file_selector_windows`, `flutter_secure_storage_windows`, `geolocator_windows`, `local_auth_windows`, `url_launcher_windows`).
+  - Hardened Windows desktop runtime parity: desktop file picker for Consent & Doctor photos (avoiding mobile-only camera delegate crash), graceful Windows guard in `NotificationService` preserving `SharedPreferences` rejection tracking & in-app alerts, defensive Windows Credential Manager error handling in `BiometricService`, and automatic parent `ApplicationSupport` directory creation in `DbHelper` and `ApiService` caches on fresh laptops.
+  - Added GitHub Actions `build-windows-desktop` job (`windows-latest`) inside `.github/workflows/ci_cd.yml` compiling `flutter build windows --release`, packaging a self-contained portable ZIP (`HCP_Nexus_Windows_Laptop.zip` / `HCP_Nexus_Dental_Windows_Laptop.zip` with `README_HOW_TO_RUN.txt`), archiving `HCP_Nexus_Windows_Desktop_App`, and auto-attaching it to GitHub Releases on tags (including `prod-dental-v*` and `prod-general-v*`).
+  - Added automated desktop parity test suite `test/windows_desktop_parity_test.dart` (4 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.7.1-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.7.0-alpha] - 2026-12-11
 ### Shared `dev` Feature Release (`versionName: 1.7.0`, `versionCode: 63`) — Duplicate Draft Resubmission Block Pop-up & Clean Incomplete-Draft Warning Notifications
 - **What's New (Summary)**: Blocked duplicate resubmission of recovered local drafts already submitted in ERPNext with an immediate warning pop-up, and added clean, real-time incomplete-draft warning notifications highlighting every blank required field with 1-tap jump-to-fix navigation.

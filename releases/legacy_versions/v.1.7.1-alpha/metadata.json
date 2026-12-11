@@ -1,0 +1,16 @@
+{
+  "version": "v.1.7.1-alpha",
+  "versionName": "1.7.1",
+  "buildNumber": 66,
+  "releaseDate": "2026-12-11",
+  "appVariant": "general",
+  "environment": "development",
+  "branch": "dev",
+  "tag": "v1.7.1-alpha.1",
+  "binariesDeferred": true,
+  "highlights": [
+    "Enabled full-parity native Windows Laptop Desktop App (HCP_Nexus.exe) with identical profiling workflows, ERPNext sync, offline drafts, duplicate guard, incomplete warnings, survey questionnaire, and UI/UX",
+    "Added Windows desktop file picker for Consent & Doctor photos, graceful desktop notification & credential safeguards, and fresh-laptop cache directory creation",
+    "Added automated GitHub Actions windows-latest build producing a portable ZIP package attached to CI artifacts and GitHub Releases"
+  ]
+}

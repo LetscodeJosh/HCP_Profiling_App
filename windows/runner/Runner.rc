@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.pims" "\0"
-            VALUE "FileDescription", "mcp_profiling" "\0"
+            VALUE "CompanyName", "PIMS Marketing" "\0"
+            VALUE "FileDescription", "HCP Nexus Desktop App" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "mcp_profiling" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.pims. All rights reserved." "\0"
-            VALUE "OriginalFilename", "mcp_profiling.exe" "\0"
-            VALUE "ProductName", "mcp_profiling" "\0"
+            VALUE "InternalName", "HCP_Nexus" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 PIMS Marketing. All rights reserved." "\0"
+            VALUE "OriginalFilename", "HCP_Nexus.exe" "\0"
+            VALUE "ProductName", "HCP Nexus" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END
