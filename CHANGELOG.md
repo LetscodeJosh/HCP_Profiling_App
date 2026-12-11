@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.34] - 2026-12-11 (staging-dental, Build 67)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 67`, `staging-dental`) — Full-Parity Windows Laptop Desktop App (`HCP Nexus Dental`) & Automated CI Portable Build
+- **What's New (Summary)**: Launched full Windows Laptop Desktop App support for HCP Nexus Dental with 100% frontend, backend, Dental filtering, offline draft/sync, and UI/UX parity, packaged automatically as a portable ZIP (`HCP_Nexus_Dental_Windows_Laptop.zip`) via GitHub Actions.
+- **Promoted `dev` (`v.1.7.1-alpha` / `v1.7.1-alpha.1` / `feature/shared-windows-desktop-app`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental HCP/Specialization/Institution (`Clinic` + `Dental Clinic`) filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, offline local draft recovery, duplicate draft resubmission block pop-up, and clean incomplete-draft warning notifications 100% intact.
+  - Branded Windows runner as **`HCP Nexus Dental`** (`windows/runner/main.cpp` `1366x820`, `windows/runner/Runner.rc`, `windows/CMakeLists.txt` `HCP_Nexus.exe`, multi-resolution `app_icon.ico`), added desktop Consent/Doctor photo file picker, Windows `NotificationService`/`BiometricService`/cache directory safeguards, automated `build-windows-desktop` GitHub Actions job producing `HCP_Nexus_Dental_Windows_Laptop.zip`, and `test/windows_desktop_parity_test.dart`.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.34` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.32] - 2026-12-11 (staging-dental, Build 64)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 64`, `staging-dental`) — Duplicate Draft Resubmission Block Pop-up & Clean Incomplete-Draft Warning Notifications
 - **What's New (Summary)**: Blocked duplicate resubmission of recovered local drafts already submitted in ERPNext with an instant warning pop-up, and added clean live incomplete-draft warning notifications listing every blank required field with 1-tap fix navigation.

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,9 +23,17 @@ class NotificationService {
   static const String _prefKeyNotifiedIds = 'notified_rejected_institution_ids';
   static const String _prefKeyLastUser = 'last_active_medrep_user';
 
+  static bool get _isUnsupportedOsNotificationPlatform =>
+      kIsWeb || defaultTargetPlatform == TargetPlatform.windows;
+
   /// Initialize local notification plugin and setup public lockscreen channel
   static Future<void> init() async {
     if (_initialized) return;
+    if (_isUnsupportedOsNotificationPlatform) {
+      _initialized = true;
+      AppLogger.i('NotificationService', 'Desktop/Web platform detected; using in-app alert banners.');
+      return;
+    }
 
     try {
       const AndroidInitializationSettings androidInit =
@@ -93,6 +102,12 @@ class NotificationService {
   }) async {
     try {
       await init();
+      if (_isUnsupportedOsNotificationPlatform) {
+        if (institutionId != null && institutionId.isNotEmpty) {
+          await markRejectionNotified(institutionId);
+        }
+        return;
+      }
 
       final cleanReason = reason.trim().isNotEmpty ? reason.trim() : 'Proposal rejected by SFE';
       final int notifId = (institutionName.hashCode + DateTime.now().millisecond).abs() % 100000;
@@ -159,6 +174,10 @@ class NotificationService {
   }) async {
     try {
       await init();
+      if (_isUnsupportedOsNotificationPlatform) {
+        AppLogger.i('NotificationService', 'Recorded remapped alert (desktop in-app): $oldInstitutionName -> $newInstitutionName');
+        return;
+      }
 
       final int notifId = (oldInstitutionName.hashCode + DateTime.now().millisecond).abs() % 100000;
 
