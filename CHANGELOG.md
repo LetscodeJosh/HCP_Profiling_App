@@ -5,6 +5,24 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.7.0-alpha] - 2026-12-11
+### Shared `dev` Feature Release (`versionName: 1.7.0`, `versionCode: 63`) — Duplicate Draft Resubmission Block Pop-up & Clean Incomplete-Draft Warning Notifications
+- **What's New (Summary)**: Blocked duplicate resubmission of recovered local drafts already submitted in ERPNext with an immediate warning pop-up, and added clean, real-time incomplete-draft warning notifications highlighting every blank required field with 1-tap jump-to-fix navigation.
+- **Merged `feature/local_draft_recovery` (`64f7ced`)**:
+  - Added `DuplicateDraftSubmissionMatch`, `ApiService.matchSubmittedDuplicateForDraft()`, and `ApiService.findDuplicateSubmittedRecordForDraft()` comparing intact local drafts against live/cached ERPNext submissions (`Processed`, `Pending Approval`, `Approved`, `Processed (Applied)`) and pending offline sync records while excluding `Rejected` records and unrelated programs.
+  - Added automatic duplicate check on opening local drafts in `HcpWizardScreen` (`_checkLocalDraftAlreadySubmitted`) plus a non-bypassable pre-submit gate in `_submitForm()`, displaying an unmistakable **`Already Submitted in ERPNext`** pop-up (`duplicate_draft_submission_dialog`) showing Doctor Name, ERPNext Submission ID, Status, Program, and Submitted Date with a 1-tap `Remove Local Draft` cleanup option, a persistent top warning bar (`wizard_duplicate_draft_banner`), and a locked `Already Submitted` Review button.
+  - Added an `Already Submitted` pill badge (`submission_draft_already_submitted_badge_<id>`) on matching local drafts in `SubmissionHistoryScreen`.
+  - Added automated unit & widget test suite `test/local_draft_duplicate_guard_test.dart` (6 tests).
+- **Merged `feature/local_draft_recovery_warningnotification` (`b3f8683`)**:
+  - Added live, collapsible incomplete-draft warning notification banner (`wizard_incomplete_draft_notification`) across Steps 1–3 with exact message `"This form is incomplete and you will not be able to submit. Complete it first."`, missing-count badge, and tappable per-field chips (`Privacy Consent`, `Signature / Photo`, `Doctor Selection`, `First Name`, `Last Name`, `Specialization`, `Workplace`, `HCP Type`, `HCP Practice`, `Survey`) that jump straight to the incomplete step and disappear live as each blank field is filled.
+  - Upgraded the Review tab missing-requirements banner (`wizard_review_missing_requirements_banner`) and Submit button feedback so tapping Submit while incomplete never submits and immediately opens a clean floating warning notification (`incomplete_draft_floating_notification`) with a `Fix Now` jump action, and surfaces clear remaining-fields reminders when saving an incomplete draft.
+  - Hardened unauthenticated `fetchSubmissions()` / `findDuplicateSubmittedRecordForDraft()` to avoid unnecessary disk/network stalls.
+  - Added automated widget test suite `test/local_draft_incomplete_warning_test.dart` (2 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.7.0-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.6.9-alpha] - 2026-12-11
 ### Shared `dev` Recovery Fix (`versionName: 1.6.9`, `versionCode: 60`) — Recover Offline Local Drafts After TestFlight Updates, iOS Media UUID Paths & Review Tab Submit Guidance
 - **What's New (Summary)**: Recovered local drafts hidden in offline mode after TestFlight updates, added automatic iOS sandbox UUID recovery for saved draft Consent Photos, prevented stale program fallbacks on local drafts, and added clear Review tab missing-field guidance with a `SafeArea` bottom bar.
