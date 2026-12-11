@@ -5,6 +5,17 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.33] - 2026-12-11 (prod-dental, Build 65)
+### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 65`, `prod-dental`) — Duplicate Draft Resubmission Block Pop-up & Clean Incomplete-Draft Warning Notifications
+- **What's New (Summary)**: Blocked duplicate resubmission of recovered local drafts already submitted in ERPNext with an instant warning pop-up, and added clean live incomplete-draft warning notifications listing every blank required field with 1-tap fix navigation.
+- **Promoted `staging-dental` (`v.1.2.0-beta.32` / `dental-v1.2.0-beta.32` / `feature/local_draft_recovery` + `feature/local_draft_recovery_warningnotification`) Preserving All Production Invariants**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.production` (`https://hris.pmii-marketing.com`), dynamic ERPNext `HCP Practice` (`HcpPracticeResolver`), all 5 `opt_*` promotional consent checkboxes (`opt_in_person`, `opt_email`, `opt_telephone`, `opt_sms`, `opt_no_thanks`), Step 1 signature touch-scroll lock, Review Tab human-readable Summary of Changes, Local-First Save as Draft, Step 3 Survey Questionnaire, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` state guarantee, strict `Clinic` + `Dental Clinic` Institution filtering, and offline local draft recovery 100% intact.
+  - Added `DuplicateDraftSubmissionMatch`, `ApiService.matchSubmittedDuplicateForDraft()`, `ApiService.findDuplicateSubmittedRecordForDraft()`, automatic on-open & pre-submit duplicate blocking with `Already Submitted in ERPNext` pop-up (`Remove Local Draft` + persistent banner + locked Review button), and `Already Submitted` badges in `SubmissionHistoryScreen`.
+  - Added live collapsible incomplete-draft warning banner (`"This form is incomplete and you will not be able to submit. Complete it first."`) with tappable per-field chips across Steps 1–3, upgraded Review missing-field card, and clean floating `Fix Now` warning notifications on open, save, or incomplete submit tap.
+- **Tagged Release**: Published annotated Git tag `prod-dental-v1.2.0-beta.33` on `prod-dental` (`binariesDeferred: true`, zero Production ERPNext writes).
+
+---
+
 ## [v.1.2.0-beta.31] - 2026-12-11 (prod-dental, Build 62)
 ### Dental Production Promotion (`versionName: 1.2.0`, `versionCode: 62`, `prod-dental`) — Recover Offline Local Drafts After TestFlight Updates, iOS Media UUID Paths & Review Tab Submit Guidance
 - **What's New (Summary)**: Recovered local drafts hidden in offline mode after TestFlight updates, added automatic iOS sandbox UUID recovery for saved draft Consent Photos, prevented stale program fallbacks on local drafts, and added Review tab missing-field guidance with a `SafeArea` bottom bar.

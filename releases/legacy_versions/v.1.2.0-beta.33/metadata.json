@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.33",
+  "versionName": "1.2.0",
+  "buildNumber": 65,
+  "releaseDate": "2026-12-11",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.33",
+  "binariesDeferred": true,
+  "highlights": [
+    "Blocked duplicate resubmission of intact/recovered local drafts already submitted in ERPNext with an automatic warning pop-up, persistent banner, Already Submitted badge, and 1-tap Remove Local Draft option",
+    "Added clean, real-time incomplete-draft warning notifications stating 'This form is incomplete and you will not be able to submit. Complete it first.' with tappable chips for every blank required field",
+    "Added floating Fix Now warning notifications on opening, saving, or attempting to submit incomplete drafts across Steps 1 through Review with zero Production ERPNext writes"
+  ]
+}
