@@ -17,6 +17,7 @@ class InstitutionApprovalsScreen extends StatefulWidget {
 
 class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen> {
   bool _isLoading = true;
+  bool _isRefreshing = false;
   String _selectedFilter = 'All'; // 'All', 'Pending Approval', 'Pending DSM Approval', 'Approved', 'Rejected'
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
@@ -59,9 +60,18 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
     super.dispose();
   }
 
-  Future<void> _loadData() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadData({bool forceRefresh = false}) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
+    if (forceRefresh) {
+      apiService.invalidateResourceCaches(institutions: true);
+    }
+    final bool hasCached = apiService.cachedInstitutions.isNotEmpty;
+    if (mounted) {
+      setState(() {
+        _isLoading = !hasCached;
+        _isRefreshing = hasCached;
+      });
+    }
     try {
       await apiService.fetchInstitutions();
       if (apiService.cachedSubmissions.isEmpty) {
@@ -69,7 +79,10 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
       }
     } catch (_) {}
     if (mounted) {
-      setState(() => _isLoading = false);
+      setState(() {
+        _isLoading = false;
+        _isRefreshing = false;
+      });
     }
   }
 
@@ -1124,15 +1137,21 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
             tooltip: 'Refresh',
-            onPressed: _loadData,
+            onPressed: () => _loadData(forceRefresh: true),
           ),
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _loadData,
+        onRefresh: () => _loadData(forceRefresh: true),
         color: const Color(0xFF0066FF),
         child: Column(
           children: [
+            if (_isRefreshing)
+              const LinearProgressIndicator(
+                minHeight: 2.5,
+                color: Color(0xFF38BDF8),
+                backgroundColor: Color(0xFF0B192C),
+              ),
             // Notification Banner for Rejected Submissions (MedRep sees strictly their own rejections)
             if (bannerRejectedCount > 0)
               Container(
