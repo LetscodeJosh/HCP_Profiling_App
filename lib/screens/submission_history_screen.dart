@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
@@ -29,6 +30,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
   Map<String, LocalSubmissionDraft> _localDraftsById = {};
   Map<String, DuplicateDraftSubmissionMatch> _alreadySubmittedDraftMatches = {};
   bool _isLoading = true;
+  bool _isRefreshing = false;
   ApiService? _listeningApiService;
   int _lastObservedSyncVersion = 0;
 
@@ -91,9 +93,30 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     super.dispose();
   }
 
-  Future<void> _loadSubmissions() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadSubmissions({bool forceRefresh = false}) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
+    if (forceRefresh) {
+      apiService.invalidateResourceCaches(submissions: true);
+    }
+
+    // Instant stale-while-revalidate hydration from warm memory caches (<50ms perceived load)
+    if (_submissions.isEmpty &&
+        (apiService.cachedSubmissions.isNotEmpty || apiService.localSubmissionDrafts.isNotEmpty)) {
+      final cachedDrafts = apiService.localSubmissionDrafts;
+      _localDraftsById = {for (final d in cachedDrafts) d.draftId: d};
+      _submissions = <HcpProfileSubmission>[
+        ...cachedDrafts.map((d) => d.toDisplaySubmission()),
+        ...apiService.cachedSubmissions,
+      ];
+    }
+
+    final bool hasVisibleData = _submissions.isNotEmpty;
+    if (mounted) {
+      setState(() {
+        _isLoading = !hasVisibleData;
+        _isRefreshing = hasVisibleData;
+      });
+    }
     try {
       final results = await Future.wait([
         apiService.fetchSubmissions().catchError((_) => apiService.cachedSubmissions),
@@ -148,13 +171,17 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
             ? practiceOpts
             : apiService.cachedHcpPracticeOptions;
         _isLoading = false;
+        _isRefreshing = false;
         // Prune any selected items that no longer exist or are not pending approval
         _selectedSubmissionNames.removeWhere((id) =>
             !items.any((s) => s.name == id && (s.workflowState == 'Pending Approval' || s.status == 'Pending Approval')));
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoading = false);
+      setState(() {
+        _isLoading = false;
+        _isRefreshing = false;
+      });
     }
   }
 
@@ -342,38 +369,55 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       );
       return;
     }
+    final Color actionColor = action == 'Approve'
+        ? const Color(0xFF16A34A)
+        : action == 'Reject'
+            ? const Color(0xFFDC2626)
+            : const Color(0xFF2563EB);
+    final String statusLabel = action == 'Approve'
+        ? 'Approving & syncing masterlist...'
+        : action == 'Reject'
+            ? 'Applying rejection...'
+            : action == 'Submit for Approval'
+                ? 'Submitting for approval...'
+                : 'Processing submission...';
     try {
       showDialog(
         context: context,
         barrierDismissible: false,
-        builder: (loadingCtx) => Center(
-          child: CircularProgressIndicator(
-            color: action == 'Approve'
-                ? const Color(0xFF16A34A)
-                : action == 'Reject'
-                    ? const Color(0xFFDC2626)
-                    : const Color(0xFF2563EB),
+        builder: (loadingCtx) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          content: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2.8, color: actionColor),
+                ),
+                const SizedBox(width: 16),
+                Flexible(
+                  child: Text(
+                    statusLabel,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );
 
       final updatedSub = await apiService.applyWorkflowAction(submission, action, remarks: remarks);
-      if (action == 'Approve') {
-        await apiService.fetchDoctors().catchError((_) => <Hcp>[]);
-        await apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]);
-      }
-      final freshList = await apiService.fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]);
 
       if (mounted) {
-        Navigator.pop(context); // Close loading dialog
+        Navigator.pop(context); // Close loading dialog immediately upon server confirmation
         Navigator.pop(modalCtx); // Close detail modal
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            backgroundColor: action == 'Approve'
-                ? const Color(0xFF16A34A)
-                : action == 'Reject'
-                    ? const Color(0xFFDC2626)
-                    : const Color(0xFF2563EB),
+            backgroundColor: actionColor,
             content: Text(
               action == 'Approve'
                   ? 'Submission Approved! Doctor registered in Masterlist and synced to HCP Account.'
@@ -392,11 +436,10 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           if (idx != -1) {
             _submissions[idx] = updatedSub;
           }
-          if (freshList.isNotEmpty) {
-            _submissions = freshList;
-          }
+          _selectedSubmissionNames.remove(submission.name);
         });
-        _loadSubmissions();
+        // Silently refresh related masterlists & submissions in background without blocking the user
+        unawaited(_refreshAfterWorkflowAction(apiService, action));
       }
     } catch (e) {
       if (mounted) {
@@ -409,6 +452,16 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
         );
       }
     }
+  }
+
+  Future<void> _refreshAfterWorkflowAction(ApiService apiService, String action) async {
+    try {
+      await Future.wait([
+        if (action == 'Approve') apiService.fetchDoctors().catchError((_) => <Hcp>[]),
+        if (action == 'Approve') apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
+        _loadSubmissions(forceRefresh: true),
+      ]);
+    } catch (_) {}
   }
 
   bool _matchesProgram(HcpProfileSubmission item, String progFilter) {
@@ -3962,7 +4015,7 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
-            onPressed: _loadSubmissions,
+            onPressed: () => _loadSubmissions(forceRefresh: true),
           ),
           const SizedBox(width: 4),
         ],
@@ -3970,6 +4023,12 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
       drawer: const AppDrawer(currentItem: DrawerItem.submissionsFact),
       body: Column(
         children: [
+          if (_isRefreshing)
+            const LinearProgressIndicator(
+              minHeight: 2.5,
+              color: Color(0xFF38BDF8),
+              backgroundColor: Color(0xFF0B192C),
+            ),
           _buildOfflineSyncBanner(apiService),
           _buildFilterAndSortBar(apiService),
           Expanded(

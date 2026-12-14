@@ -57,6 +57,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
   String _programFilter = 'All';
 
   bool _isLoading = true;
+  bool _isRefreshing = false;
 
   // ERPNext Matching Filters (Darkish Blue Theme)
   bool _showFilters = true;
@@ -121,23 +122,59 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
     }
   }
 
-  Future<void> _loadData() async {
-    setState(() {
-      _isLoading = true;
-    });
+  Future<void> _loadData({bool forceRefresh = false}) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
+    if (forceRefresh) {
+      apiService.invalidateResourceCaches(
+        doctors: true,
+        institutions: true,
+        accounts: true,
+        submissions: true,
+      );
+    }
+
+    // Instant stale-while-revalidate hydration from warm memory caches (<50ms navigation)
+    if (_allDoctors.isEmpty && apiService.cachedDoctors.isNotEmpty) {
+      _allDoctors = apiService.cachedDoctors;
+      _institutions = apiService.cachedInstitutions.isNotEmpty
+          ? apiService.cachedInstitutions
+          : apiService.actualInstitutions;
+      if (apiService.cachedSpecializations.isNotEmpty) {
+        _specializations = List<Specialization>.from(apiService.cachedSpecializations)
+          ..sort((a, b) => a.specialty.toLowerCase().compareTo(b.specialty.toLowerCase()));
+      }
+      if (apiService.cachedHcpTypes.isNotEmpty) {
+        _hcpTypes = apiService.cachedHcpTypes;
+      }
+      if (apiService.cachedHcpAccounts.isNotEmpty) {
+        _hcpAccounts = apiService.cachedHcpAccounts;
+      }
+      if (apiService.cachedSubmissions.isNotEmpty) {
+        _submissions = apiService.cachedSubmissions;
+      }
+      _rebuildDoctorIndex();
+      _applyFilters();
+    }
+
+    final bool hasVisibleData = _allDoctors.isNotEmpty;
+    if (mounted) {
+      setState(() {
+        _isLoading = !hasVisibleData;
+        _isRefreshing = hasVisibleData;
+      });
+    }
     try {
       final results = await Future.wait([
         apiService.fetchDoctors().catchError((e) {
           AppLogger.d('DoctorMasterlist', 'Fetch doctors caught error: $e');
-          return <Hcp>[];
+          return apiService.cachedDoctors;
         }),
-        apiService.fetchInstitutions().catchError((_) => <Institution>[]),
-        apiService.fetchSpecializations().catchError((_) => <Specialization>[]),
-        apiService.fetchPsgcLocations().catchError((_) => <PsgcLocation>[]),
-        apiService.fetchHcpTypes().catchError((_) => <HcpType>[]),
-        apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
-        apiService.fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]),
+        apiService.fetchInstitutions().catchError((_) => apiService.cachedInstitutions),
+        apiService.fetchSpecializations().catchError((_) => apiService.cachedSpecializations),
+        apiService.fetchPsgcLocations().catchError((_) => apiService.cachedPsgcLocations),
+        apiService.fetchHcpTypes().catchError((_) => apiService.cachedHcpTypes),
+        apiService.fetchHcpAccounts().catchError((_) => apiService.cachedHcpAccounts),
+        apiService.fetchSubmissions().catchError((_) => apiService.cachedSubmissions),
         apiService.fetchHcpPracticeOptions(doctype: 'HCP').catchError((_) => apiService.cachedHcpPracticeOptions),
       ]);
       final doctors = results[0] as List<Hcp>;
@@ -176,6 +213,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
           _rebuildDoctorIndex();
           _applyFilters();
           _isLoading = false;
+          _isRefreshing = false;
         });
 
         if (_selectedSpecialtyFilter != null || _selectedSpecialtyGroupFilter != null) {
@@ -186,6 +224,7 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
       if (mounted) {
         setState(() {
           _isLoading = false;
+          _isRefreshing = false;
         });
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(ApiService.formatUserFriendlyError(e, actionLabel: 'load doctor list'))),
@@ -1879,14 +1918,14 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.refresh, color: Colors.white),
-            onPressed: _loadData,
+            onPressed: () => _loadData(forceRefresh: true),
           ),
           const SizedBox(width: 4),
         ],
       ),
       drawer: const AppDrawer(currentItem: DrawerItem.doctorManagement),
       body: RefreshIndicator(
-        onRefresh: _loadData,
+        onRefresh: () => _loadData(forceRefresh: true),
         child: _isLoading
             ? const Center(
                 child: CircularProgressIndicator(
@@ -1895,6 +1934,12 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
               )
             : Column(
                 children: [
+                  if (_isRefreshing)
+                    const LinearProgressIndicator(
+                      minHeight: 2.5,
+                      color: Color(0xFF38BDF8),
+                      backgroundColor: Color(0xFF0B192C),
+                    ),
                   _buildFilterAndSortBar(),
 
                   if (apiService.isMedRep)

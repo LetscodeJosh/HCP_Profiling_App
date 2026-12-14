@@ -992,118 +992,220 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     }
   }
 
-  Future<void> _loadLookups() async {
-    setState(() => _isLoading = true);
-    final apiService = Provider.of<ApiService>(context, listen: false);
-    try {
-      final doctors = await apiService.fetchDoctors().catchError((_) => <Hcp>[]);
-      final insts = await apiService.fetchInstitutions().catchError((_) => <Institution>[]);
-      final specs = await apiService.fetchSpecializations().catchError((_) => <Specialization>[]);
-      final types = await apiService.fetchHcpTypes().catchError((_) => <HcpType>[]);
-      final practiceOptions = await apiService
-          .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
-          .catchError((_) => apiService.cachedHcpPracticeOptions);
-      final templates = await apiService.fetchSurveyTemplates().catchError((_) => <HcpSurveyTemplate>[]);
-      final programs = await apiService.fetchPrograms().catchError((_) => <String>[]);
+  void _applyLookupState({
+    required ApiService apiService,
+    required List<Hcp> doctors,
+    required List<Institution> insts,
+    required List<Specialization> specs,
+    required List<HcpType> types,
+    required List<String> practiceOptions,
+    required List<HcpSurveyTemplate> templates,
+    required List<String> programs,
+    required ResolvedTerritory resolvedTerritory,
+    bool preserveCurrentSelections = false,
+  }) {
+    final empBranch = (apiService.employeeBranch ?? '').trim();
+    final userProg = (apiService.selectedProgram.trim().isNotEmpty && apiService.selectedProgram.trim() != 'All')
+        ? apiService.selectedProgram.trim()
+        : (empBranch.isNotEmpty
+            ? empBranch
+            : (programs.isNotEmpty ? programs.first : ''));
 
-      // Automatically populate program based on user's Employee.branch / active program
-      final empBranch = (apiService.employeeBranch ?? '').trim();
-      final userProg = (apiService.selectedProgram.trim().isNotEmpty && apiService.selectedProgram.trim() != 'All')
-          ? apiService.selectedProgram.trim()
-          : (empBranch.isNotEmpty
-              ? empBranch
-              : (programs.isNotEmpty ? programs.first : ''));
+    _allDoctors = doctors;
+    _institutions = insts.isNotEmpty ? insts : apiService.actualInstitutions;
+    _specializations = specs;
+    _hcpTypes = types;
+    _hcpPracticeOptions = practiceOptions.isNotEmpty
+        ? practiceOptions
+        : apiService.cachedHcpPracticeOptions;
+    final matchedPractice = HcpPracticeResolver.matchDropdownValue(
+      _hcpPracticeOptions,
+      _selectedPractice,
+    );
+    if (matchedPractice != null) {
+      _selectedPractice = matchedPractice;
+    } else if (_selectedPractice.trim().isEmpty && _hcpPracticeOptions.isNotEmpty) {
+      _selectedPractice = _hcpPracticeOptions.first;
+    }
+    _allSurveyTemplates = templates;
+    final mergedPrograms = List<String>.from(programs);
+    if (empBranch.isNotEmpty && !mergedPrograms.contains(empBranch)) {
+      mergedPrograms.insert(0, empBranch);
+    }
+    if (userProg.isNotEmpty && !mergedPrograms.contains(userProg)) {
+      mergedPrograms.insert(0, userProg);
+    }
+    _programs = mergedPrograms;
 
-      // Dynamically resolve territory and manager based on user and program
-      final resolvedTerritory = await apiService.resolveUserTerritory(program: userProg);
-
-      if (!mounted) return;
-      setState(() {
-        _allDoctors = doctors;
-        _institutions = insts.isNotEmpty ? insts : apiService.actualInstitutions;
-        _specializations = specs;
-        _hcpTypes = types;
-        _hcpPracticeOptions = practiceOptions.isNotEmpty
-            ? practiceOptions
-            : apiService.cachedHcpPracticeOptions;
-        final matchedPractice = HcpPracticeResolver.matchDropdownValue(
-          _hcpPracticeOptions,
-          _selectedPractice,
-        );
-        if (matchedPractice != null) {
-          _selectedPractice = matchedPractice;
-        } else if (_selectedPractice.trim().isEmpty && _hcpPracticeOptions.isNotEmpty) {
-          _selectedPractice = _hcpPracticeOptions.first;
+    final sub = widget.localDraft?.submission ?? widget.existingSubmission;
+    if (!preserveCurrentSelections) {
+      if ((widget.isResubmission || widget.localDraft != null) && sub != null) {
+        String restoredProg = '';
+        if (sub.accountOrProgram != null && sub.accountOrProgram!.trim().isNotEmpty) {
+          restoredProg = sub.accountOrProgram!.trim();
+        } else if (widget.localDraft != null && widget.localDraft!.program.trim().isNotEmpty) {
+          restoredProg = widget.localDraft!.program.trim();
         }
-        _allSurveyTemplates = templates;
-        final mergedPrograms = List<String>.from(programs);
-        if (empBranch.isNotEmpty && !mergedPrograms.contains(empBranch)) {
-          mergedPrograms.insert(0, empBranch);
-        }
-        if (userProg.isNotEmpty && !mergedPrograms.contains(userProg)) {
-          mergedPrograms.insert(0, userProg);
-        }
-        _programs = mergedPrograms;
-
-        final sub = widget.localDraft?.submission ?? widget.existingSubmission;
-        if ((widget.isResubmission || widget.localDraft != null) && sub != null) {
-          String restoredProg = '';
-          if (sub.accountOrProgram != null && sub.accountOrProgram!.trim().isNotEmpty) {
-            restoredProg = sub.accountOrProgram!.trim();
-          } else if (widget.localDraft != null && widget.localDraft!.program.trim().isNotEmpty) {
-            restoredProg = widget.localDraft!.program.trim();
-          }
-          // Heal reopened local drafts that captured a stale fallback program (e.g. COREnergy or
-          // Abbott Diabetes Care from an older build/empty state) to the user's authoritative Employee.branch.
-          final lowerRestored = restoredProg.toLowerCase();
-          final bool isStaleFallbackDraftProg = widget.localDraft != null &&
-              empBranch.isNotEmpty &&
-              (restoredProg.isEmpty ||
-                  ((lowerRestored == 'corenergy' || lowerRestored == 'abbott diabetes care') &&
-                      !LocationResolver.isSameProgram(restoredProg, empBranch)));
-          if (isStaleFallbackDraftProg) {
-            _selectedProgram = empBranch;
-          } else if (restoredProg.isNotEmpty) {
-            _selectedProgram = restoredProg;
-          } else {
-            _selectedProgram = userProg;
-          }
-
-          if (sub.territory != null && sub.territory!.isNotEmpty) {
-            _selectedTerritory = sub.territory!;
-          } else {
-            _selectedTerritory = resolvedTerritory.territoryCode;
-          }
-
-          if (sub.salesPerson != null && sub.salesPerson!.isNotEmpty) {
-            _territoryManagerController.text = sub.salesPerson!;
-          } else {
-            _territoryManagerController.text = resolvedTerritory.territoryManager;
-          }
-
-          if (sub.hcpName.isNotEmpty && !_isCreatingNewDoctor) {
-            try {
-              _selectedDoctor = doctors.firstWhere((d) => d.name == sub.hcpName);
-            } catch (_) {}
-          }
+        // Heal reopened local drafts that captured a stale fallback program (e.g. COREnergy or
+        // Abbott Diabetes Care from an older build/empty state) to the user's authoritative Employee.branch.
+        final lowerRestored = restoredProg.toLowerCase();
+        final bool isStaleFallbackDraftProg = widget.localDraft != null &&
+            empBranch.isNotEmpty &&
+            (restoredProg.isEmpty ||
+                ((lowerRestored == 'corenergy' || lowerRestored == 'abbott diabetes care') &&
+                    !LocationResolver.isSameProgram(restoredProg, empBranch)));
+        if (isStaleFallbackDraftProg) {
+          _selectedProgram = empBranch;
+        } else if (restoredProg.isNotEmpty) {
+          _selectedProgram = restoredProg;
         } else {
           _selectedProgram = userProg;
+        }
+
+        if (sub.territory != null && sub.territory!.isNotEmpty) {
+          _selectedTerritory = sub.territory!;
+        } else {
           _selectedTerritory = resolvedTerritory.territoryCode;
+        }
+
+        if (sub.salesPerson != null && sub.salesPerson!.isNotEmpty) {
+          _territoryManagerController.text = sub.salesPerson!;
+        } else {
           _territoryManagerController.text = resolvedTerritory.territoryManager;
         }
 
-        if (_selectedProgram.isNotEmpty && !_programs.contains(_selectedProgram)) {
-          _programs = [_selectedProgram, ..._programs];
+        if (sub.hcpName.isNotEmpty && !_isCreatingNewDoctor) {
+          try {
+            _selectedDoctor = doctors.firstWhere((d) => d.name == sub.hcpName);
+          } catch (_) {}
         }
+      } else {
+        _selectedProgram = userProg;
+        _selectedTerritory = resolvedTerritory.territoryCode;
+        _territoryManagerController.text = resolvedTerritory.territoryManager;
+      }
+    } else {
+      if (_selectedProgram.isEmpty && userProg.isNotEmpty) {
+        _selectedProgram = userProg;
+      }
+      if (_selectedTerritory.isEmpty && resolvedTerritory.territoryCode.isNotEmpty) {
+        _selectedTerritory = resolvedTerritory.territoryCode;
+      }
+      if (_territoryManagerController.text.trim().isEmpty && resolvedTerritory.territoryManager.isNotEmpty) {
+        _territoryManagerController.text = resolvedTerritory.territoryManager;
+      }
+      if (_selectedDoctor == null && sub != null && sub.hcpName.isNotEmpty && !_isCreatingNewDoctor) {
+        try {
+          _selectedDoctor = doctors.firstWhere((d) => d.name == sub.hcpName);
+        } catch (_) {}
+      }
+    }
 
-        if (_hcpTypes.isNotEmpty && (_selectedHcpType == null || _selectedHcpType!.isEmpty)) {
-          _selectedHcpType = _hcpTypes.first.name;
-        }
+    if (_selectedProgram.isNotEmpty && !_programs.contains(_selectedProgram)) {
+      _programs = [_selectedProgram, ..._programs];
+    }
 
-        _updateActiveSurveyForProgram(
-          _selectedProgram,
-          preserveExisting: widget.isResubmission || widget.localDraft != null,
-          preferredTemplateId: sub?.surveyTemplate,
+    if (_hcpTypes.isNotEmpty && (_selectedHcpType == null || _selectedHcpType!.isEmpty)) {
+      _selectedHcpType = _hcpTypes.first.name;
+    }
+
+    _updateActiveSurveyForProgram(
+      _selectedProgram,
+      preserveExisting: preserveCurrentSelections || widget.isResubmission || widget.localDraft != null,
+      preferredTemplateId: sub?.surveyTemplate,
+    );
+  }
+
+  Future<void> _loadLookups() async {
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    final empBranch = (apiService.employeeBranch ?? '').trim();
+    final initialUserProg = (apiService.selectedProgram.trim().isNotEmpty && apiService.selectedProgram.trim() != 'All')
+        ? apiService.selectedProgram.trim()
+        : (empBranch.isNotEmpty
+            ? empBranch
+            : (apiService.availablePrograms.isNotEmpty ? apiService.availablePrograms.first : ''));
+
+    // Instant warm-cache hydration: when navigating from Dashboard/Masterlist, open wizard in <50ms
+    final bool hasWarmCoreCaches = apiService.cachedDoctors.isNotEmpty &&
+        apiService.cachedInstitutions.isNotEmpty &&
+        apiService.cachedSpecializations.isNotEmpty &&
+        apiService.cachedHcpTypes.isNotEmpty;
+
+    if (hasWarmCoreCaches) {
+      final quickTerr = ResolvedTerritory(
+        territoryCode: apiService.territoryInfos.isNotEmpty
+            ? apiService.getAssignedTerritoryCodesForCurrentUser().firstOrNull ?? ''
+            : '',
+        territoryName: '',
+        territoryManager: apiService.loggedInFullName ?? '',
+      );
+      setState(() {
+        _applyLookupState(
+          apiService: apiService,
+          doctors: apiService.cachedDoctors,
+          insts: apiService.cachedInstitutions,
+          specs: apiService.cachedSpecializations,
+          types: apiService.cachedHcpTypes,
+          practiceOptions: apiService.cachedHcpPracticeOptions,
+          templates: apiService.cachedSurveyTemplates,
+          programs: apiService.availablePrograms,
+          resolvedTerritory: quickTerr,
+        );
+        _isLoading = false;
+      });
+    } else {
+      setState(() => _isLoading = true);
+    }
+
+    try {
+      // Fetch all 7 lookup collections + territory resolution IN PARALLEL (replaces 8 sequential awaits)
+      final results = await Future.wait<dynamic>([
+        apiService.fetchDoctors().catchError((_) => apiService.cachedDoctors),
+        apiService.fetchInstitutions().catchError((_) => apiService.cachedInstitutions),
+        apiService.fetchSpecializations().catchError((_) => apiService.cachedSpecializations),
+        apiService.fetchHcpTypes().catchError((_) => apiService.cachedHcpTypes),
+        apiService
+            .fetchHcpPracticeOptions(doctype: 'HCP Profile Submission')
+            .catchError((_) => apiService.cachedHcpPracticeOptions),
+        apiService.fetchSurveyTemplates().catchError((_) => apiService.cachedSurveyTemplates),
+        apiService.fetchPrograms().catchError((_) => apiService.availablePrograms),
+        apiService
+            .resolveUserTerritory(program: initialUserProg)
+            .catchError((_) => ResolvedTerritory(territoryCode: '', territoryName: '', territoryManager: '')),
+      ]);
+
+      final doctors = results[0] as List<Hcp>;
+      final insts = results[1] as List<Institution>;
+      final specs = results[2] as List<Specialization>;
+      final types = results[3] as List<HcpType>;
+      final practiceOptions = results[4] as List<String>;
+      final templates = results[5] as List<HcpSurveyTemplate>;
+      final programs = results[6] as List<String>;
+      var resolvedTerritory = results[7] as ResolvedTerritory;
+
+      final resolvedUserProg = (apiService.selectedProgram.trim().isNotEmpty && apiService.selectedProgram.trim() != 'All')
+          ? apiService.selectedProgram.trim()
+          : (empBranch.isNotEmpty ? empBranch : (programs.isNotEmpty ? programs.first : ''));
+
+      if (resolvedUserProg != initialUserProg && resolvedUserProg.isNotEmpty) {
+        resolvedTerritory = await apiService
+            .resolveUserTerritory(program: resolvedUserProg)
+            .catchError((_) => resolvedTerritory);
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _applyLookupState(
+          apiService: apiService,
+          doctors: doctors,
+          insts: insts,
+          specs: specs,
+          types: types,
+          practiceOptions: practiceOptions,
+          templates: templates,
+          programs: programs,
+          resolvedTerritory: resolvedTerritory,
+          preserveCurrentSelections: hasWarmCoreCaches,
         );
         _isLoading = false;
       });
@@ -2422,7 +2524,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     final String effectiveProfileAction = isExistingDoctor ? 'Existing HCP' : 'New HCP';
     final String effectiveHcpId = isExistingDoctor ? (matchedDoctor.name ?? '') : '';
 
-    // Wait briefly (max 2.5s) if live GPS capture/refinement is still completing in background
+    // Wait briefly (max 1.2s) if live GPS capture/refinement is still completing in background
     SubmissionGeotag? effectiveGeotag = _capturedGeotag ?? widget.existingSubmission?.geotag;
     final bool needsLiveRefinement = effectiveGeotag == null ||
         effectiveGeotag.source == 'gps_last_known' ||
@@ -2430,7 +2532,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
     if (needsLiveRefinement && _pendingGeotagFuture != null) {
       try {
         final liveTag = await _pendingGeotagFuture!.timeout(
-          const Duration(milliseconds: 2500),
+          const Duration(milliseconds: 1200),
           onTimeout: () => null,
         );
         if (liveTag != null) {

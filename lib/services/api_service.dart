@@ -1158,10 +1158,120 @@ class ApiService extends ChangeNotifier {
   @visibleForTesting
   Future<http.Response> Function(String method, Uri uri, Map<String, dynamic>? body)? workflowHttpOverrideForTesting;
   @visibleForTesting
+  Future<http.Response> Function(Uri uri)? listHttpGetOverrideForTesting;
+  @visibleForTesting
   Duration workflowRetryDelayForTesting = const Duration(milliseconds: 350);
+
+  /// Slim field projection for `HCP Profile Submission` list views:
+  /// excludes massive base64 `consent_signature` PNG strings (loaded on-demand via
+  /// `fetchSubmissionDetail()`) while requesting `rejection_reason` directly so
+  /// extra Comment/getdoc fetches are skipped whenever unnecessary.
+  @visibleForTesting
+  static const String submissionListFields =
+      '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_privacy_understood","opt_in_person","opt_email","opt_telephone","opt_sms","opt_no_thanks","rejection_reason"]';
+
+  @visibleForTesting
+  static const String legacySubmissionListFields =
+      '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_privacy_understood"]';
+
+  // Single-flight request coalescing & short-TTL freshness cache for fast (<5s) secure navigation
+  static const Duration _submissionsCacheTtl = Duration(seconds: 20);
+  static const Duration _doctorsCacheTtl = Duration(seconds: 45);
+  static const Duration _institutionsCacheTtl = Duration(seconds: 45);
+  static const Duration _hcpAccountsCacheTtl = Duration(seconds: 30);
+  static const Duration _specializationsCacheTtl = Duration(minutes: 10);
+  static const Duration _hcpTypesCacheTtl = Duration(minutes: 10);
+  static const Duration _psgcLocationsCacheTtl = Duration(minutes: 15);
+  static const Duration _surveyTemplatesCacheTtl = Duration(minutes: 5);
+  static const Duration _programsCacheTtl = Duration(minutes: 10);
+
+  final Map<String, DateTime> _cacheFetchedAt = {};
+  final Map<String, Future<dynamic>> _inFlightFetches = {};
+
+  bool _skipNextCreateExistingPostMerge = false;
+  HcpProfileSubmission? _prefetchedWorkflowDetail;
+  HcpProfileSubmission? _lastApprovedSubmissionResult;
 
   List<HcpSurveyTemplate> _cachedSurveyTemplates = [];
   List<HcpSurveyTemplate> get cachedSurveyTemplates => List.unmodifiable(_cachedSurveyTemplates);
+
+  List<Specialization> _cachedSpecializations = [];
+  List<Specialization> get cachedSpecializations => _cachedSpecializations;
+
+  List<HcpType> _cachedHcpTypes = [];
+  List<HcpType> get cachedHcpTypes => _cachedHcpTypes;
+
+  List<PsgcLocation> _cachedPsgcLocations = [];
+  List<PsgcLocation> get cachedPsgcLocations => _cachedPsgcLocations;
+
+  String get _variantCacheTag => AppConfig.isDentalApp ? 'dental' : 'general';
+
+  bool _isCacheFresh(String key, Duration ttl) {
+    final ts = _cacheFetchedAt[key];
+    if (ts == null) return false;
+    return DateTime.now().difference(ts) < ttl;
+  }
+
+  void _markCacheFresh(String key) {
+    _cacheFetchedAt[key] = DateTime.now();
+  }
+
+  Future<T> _coalescedFetch<T>(String key, Future<T> Function() loader) {
+    final existing = _inFlightFetches[key];
+    if (existing != null) {
+      return existing as Future<T>;
+    }
+    final future = loader().whenComplete(() {
+      _inFlightFetches.remove(key);
+    });
+    _inFlightFetches[key] = future;
+    return future;
+  }
+
+  Future<http.Response> _httpGetList(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 12),
+  }) {
+    if (listHttpGetOverrideForTesting != null) {
+      return listHttpGetOverrideForTesting!(uri);
+    }
+    return http.get(uri, headers: _headers).timeout(timeout);
+  }
+
+  /// Invalidates in-memory freshness timestamps so the next fetch queries ERPNext live.
+  /// Called automatically on login/logout, mutations, and explicit user refresh actions.
+  void invalidateResourceCaches({
+    bool submissions = false,
+    bool doctors = false,
+    bool institutions = false,
+    bool accounts = false,
+    bool lookups = false,
+    bool all = false,
+  }) {
+    if (all) {
+      _cacheFetchedAt.clear();
+      _inFlightFetches.clear();
+      return;
+    }
+    if (submissions) _cacheFetchedAt.remove('submissions');
+    if (doctors) {
+      _cacheFetchedAt.remove('doctors_dental');
+      _cacheFetchedAt.remove('doctors_general');
+    }
+    if (institutions) {
+      _cacheFetchedAt.remove('institutions_dental');
+      _cacheFetchedAt.remove('institutions_general');
+    }
+    if (accounts) _cacheFetchedAt.remove('hcp_accounts');
+    if (lookups) {
+      _cacheFetchedAt.remove('specializations_dental');
+      _cacheFetchedAt.remove('specializations_general');
+      _cacheFetchedAt.remove('hcp_types');
+      _cacheFetchedAt.remove('psgc_locations');
+      _cacheFetchedAt.remove('survey_templates');
+      _cacheFetchedAt.remove('programs');
+    }
+  }
 
   /// Detects connectivity drops (Wi-Fi off, airplane mode, blackholed hospital sockets, DNS failure).
   static bool isConnectivityError(Object error) {
@@ -2023,7 +2133,8 @@ class ApiService extends ChangeNotifier {
                 );
           }
 
-          // Clear prior session program/employee fields before resolving fresh Employee.branch
+          // Clear prior session program/employee fields & freshness caches before resolving fresh Employee.branch
+          invalidateResourceCaches(all: true);
           selectedProgram = '';
           employeeId = null;
           employeeReportsTo = null;
@@ -2761,6 +2872,11 @@ class ApiService extends ChangeNotifier {
     _cachedHcpAccounts = [];
     _cachedSubmissions = [];
     _cachedInstitutions = [];
+    _cachedSpecializations = [];
+    _cachedHcpTypes = [];
+    _cachedPsgcLocations = [];
+    _cachedSurveyTemplates = [];
+    invalidateResourceCaches(all: true);
     _institutionsLoadedFromServer = false;
     _territoryInfos = [];
     _salesPersons = [];
@@ -2922,6 +3038,27 @@ class ApiService extends ChangeNotifier {
 
   Future<List<Institution>> fetchInstitutions() async {
     final bool isDental = AppConfig.isDentalApp;
+    final String cacheKey = 'institutions_$_variantCacheTag';
+    if (!_isOffline &&
+        institutionsHttpOverrideForTesting == null &&
+        _institutionsLoadedFromServer &&
+        _cachedInstitutions.isNotEmpty &&
+        _isCacheFresh(cacheKey, _institutionsCacheTtl)) {
+      return _cachedInstitutions;
+    }
+    if (!_isOffline && institutionsHttpOverrideForTesting == null) {
+      return _coalescedFetch<List<Institution>>(
+        cacheKey,
+        () => _fetchInstitutionsInternal(isDental: isDental, cacheKey: cacheKey),
+      );
+    }
+    return _fetchInstitutionsInternal(isDental: isDental, cacheKey: cacheKey);
+  }
+
+  Future<List<Institution>> _fetchInstitutionsInternal({
+    required bool isDental,
+    required String cacheKey,
+  }) async {
     final String instCacheFile = _institutionCacheFile;
     if (_isOffline) {
       final cache = await _readFromCache(instCacheFile) ??
@@ -3347,7 +3484,7 @@ class ApiService extends ChangeNotifier {
           final commentUrl = Uri.parse(
             '$baseUrl/api/resource/Comment?fields=["name","reference_name","content","comment_by","owner","creation"]&filters=[["reference_doctype","=","Institution"]]&order_by=creation%20desc&limit_page_length=2500',
           );
-          final commentRes = await _sendInstitutionsHttp('GET', commentUrl, timeout: const Duration(seconds: 10));
+          final commentRes = await _sendInstitutionsHttp('GET', commentUrl, timeout: const Duration(seconds: 6));
           if (commentRes.statusCode == 200) {
             final cBody = jsonDecode(commentRes.body);
             if (cBody is Map && cBody['data'] is List) {
@@ -3357,7 +3494,7 @@ class ApiService extends ChangeNotifier {
             final rpcCommentUrl = Uri.parse(
               '$baseUrl/api/method/frappe.client.get_list?doctype=Comment&fields=["name","reference_name","content","comment_by","owner","creation"]&filters=[["reference_doctype","=","Institution"]]&order_by=creation%20desc&limit_page_length=2500',
             );
-            final rpcCommentRes = await _sendInstitutionsHttp('GET', rpcCommentUrl, timeout: const Duration(seconds: 10));
+            final rpcCommentRes = await _sendInstitutionsHttp('GET', rpcCommentUrl, timeout: const Duration(seconds: 6));
             if (rpcCommentRes.statusCode == 200) {
               final rpcBody = jsonDecode(rpcCommentRes.body);
               if (rpcBody is Map) {
@@ -3489,6 +3626,7 @@ class ApiService extends ChangeNotifier {
         }
         _cachedInstitutions = list;
         _institutionsRevision++;
+        _markCacheFresh(cacheKey);
         _reconcileInstitutionStateAcrossCaches(list);
         NotificationService.checkAndNotifyPendingRejections(list, userEmail: loggedInEmail);
         notifyListeners();
@@ -6069,10 +6207,26 @@ class ApiService extends ChangeNotifier {
   /// Retrieve list of HCP/Doctors
   /// Retrieve list of HCP/Doctors with multi-tier resilient fallback (permits MedRep & Manager access)
   Future<List<Hcp>> fetchDoctors() async {
+    final String cacheKey = 'doctors_$_variantCacheTag';
+    if (!_isOffline &&
+        listHttpGetOverrideForTesting == null &&
+        _cachedDoctors.isNotEmpty &&
+        _isCacheFresh(cacheKey, _doctorsCacheTtl)) {
+      return _cachedDoctors;
+    }
+    if (!_isOffline && listHttpGetOverrideForTesting == null) {
+      return _coalescedFetch<List<Hcp>>(
+        cacheKey,
+        () => AppConfig.isDentalApp ? _fetchDentalDoctors() : _fetchGeneralDoctors(),
+      );
+    }
     if (AppConfig.isDentalApp) {
       return _fetchDentalDoctors();
     }
+    return _fetchGeneralDoctors();
+  }
 
+  Future<List<Hcp>> _fetchGeneralDoctors() async {
     if (_isOffline) {
       final cache = await _readFromCache('doctors_cache.json');
       if (cache != null) {
@@ -6121,6 +6275,7 @@ class ApiService extends ChangeNotifier {
 
         final list = allFetched.map((json) => Hcp.fromJson(json)).toList();
         _cachedDoctors = list;
+        _markCacheFresh('doctors_general');
         await _writeToCache('doctors_cache.json', jsonEncode(allFetched));
         return list;
       }
@@ -6170,6 +6325,7 @@ class ApiService extends ChangeNotifier {
 
         final list = allFetched.map((json) => Hcp.fromJson(json)).toList();
         _cachedDoctors = list;
+        _markCacheFresh('doctors_general');
         await _writeToCache('doctors_cache.json', jsonEncode(allFetched));
         return list;
       }
@@ -6215,6 +6371,7 @@ class ApiService extends ChangeNotifier {
 
         final list = allFetched.map((json) => Hcp.fromJson(json)).toList();
         _cachedDoctors = list;
+        _markCacheFresh('doctors_general');
         await _writeToCache('doctors_cache.json', jsonEncode(allFetched));
         return list;
       }
@@ -6264,6 +6421,7 @@ class ApiService extends ChangeNotifier {
 
         final list = allFetched.map((json) => Hcp.fromJson(json)).toList();
         _cachedDoctors = list;
+        _markCacheFresh('doctors_general');
         await _writeToCache('doctors_cache.json', jsonEncode(allFetched));
         return list;
       }
@@ -6639,6 +6797,7 @@ class ApiService extends ChangeNotifier {
     if (rawRows != null) {
       final list = rawRows.map((json) => Hcp.fromJson(json)).toList();
       _cachedDoctors = list;
+      _markCacheFresh('doctors_dental');
       await _writeToCache(dentalCacheFile, jsonEncode(rawRows));
       return list;
     }
@@ -7002,6 +7161,7 @@ class ApiService extends ChangeNotifier {
           final docData = rpcBody['message'] ?? rpcBody['data'];
           if (docData != null && docData is Map<String, dynamic>) {
             AppLogger.d('ApiService', '[createDoctor] Doctor created via RPC: ${docData['name']}');
+            invalidateResourceCaches(doctors: true);
             return Hcp.fromJson(docData);
           }
         }
@@ -7028,10 +7188,11 @@ class ApiService extends ChangeNotifier {
           url,
           headers: _headers,
           body: jsonEncode(minimalPayload),
-        );
+        ).timeout(const Duration(seconds: 12));
         if (minResp.statusCode == 200) {
           final minBody = jsonDecode(minResp.body);
           AppLogger.d('ApiService', '[createDoctor] Doctor created via minimal payload: ${minBody['data']?['name']}');
+          invalidateResourceCaches(doctors: true);
           return Hcp.fromJson(minBody['data']);
         }
 
@@ -7271,6 +7432,7 @@ class ApiService extends ChangeNotifier {
       AppLogger.d('ApiService', 'Update doctor error: $e');
       rethrow;
     } finally {
+      invalidateResourceCaches(doctors: true);
       if (!isAlreadyLocked) {
         _inFlightHcpIds.remove(name);
       }
@@ -7547,7 +7709,7 @@ class ApiService extends ChangeNotifier {
               'page_length': 5000,
             }),
           )
-          .timeout(const Duration(seconds: 15));
+          .timeout(const Duration(seconds: 8));
       if (rvResp.statusCode == 200) {
         final body = jsonDecode(rvResp.body);
         final msg = body['message'];
@@ -7624,7 +7786,7 @@ class ApiService extends ChangeNotifier {
                 'page_length': 5000,
               }),
             )
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 8));
         if (subRvResp.statusCode == 200) {
           final body = jsonDecode(subRvResp.body);
           final msg = body['message'];
@@ -7951,6 +8113,31 @@ class ApiService extends ChangeNotifier {
 
   /// Retrieve list of HCP Account doctype records with automatic monthly rollover
   Future<List<HcpAccount>> fetchHcpAccounts({bool enableAutoRollover = true, DateTime? referenceDate}) async {
+    final bool canUseDefaultCache = !_isOffline && enableAutoRollover && referenceDate == null;
+    if (canUseDefaultCache &&
+        _cachedHcpAccounts.isNotEmpty &&
+        _isCacheFresh('hcp_accounts', _hcpAccountsCacheTtl)) {
+      return _cachedHcpAccounts;
+    }
+    if (canUseDefaultCache) {
+      return _coalescedFetch<List<HcpAccount>>(
+        'hcp_accounts',
+        () => _fetchHcpAccountsInternal(
+          enableAutoRollover: enableAutoRollover,
+          referenceDate: referenceDate,
+        ),
+      );
+    }
+    return _fetchHcpAccountsInternal(
+      enableAutoRollover: enableAutoRollover,
+      referenceDate: referenceDate,
+    );
+  }
+
+  Future<List<HcpAccount>> _fetchHcpAccountsInternal({
+    bool enableAutoRollover = true,
+    DateTime? referenceDate,
+  }) async {
     if (_isOffline) {
       final cache = await _readFromCache('hcp_accounts_cache.json');
       if (cache != null) {
@@ -7969,10 +8156,13 @@ class ApiService extends ChangeNotifier {
       '$baseUrl/api/resource/HCP%20Account?fields=["*"]&limit_page_length=0',
     );
     try {
-      if (_cachedInstitutions.isEmpty) {
-        await fetchInstitutions().catchError((_) => <Institution>[]);
+      // Warm institutions in parallel with the HCP Account query instead of blocking sequentially
+      final Future<List<Institution>>? instWarmup =
+          _cachedInstitutions.isEmpty ? fetchInstitutions().catchError((_) => <Institution>[]) : null;
+      final response = await _httpGetList(url, timeout: const Duration(seconds: 12));
+      if (instWarmup != null) {
+        await instWarmup;
       }
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
@@ -7982,6 +8172,9 @@ class ApiService extends ChangeNotifier {
         final enriched = _enrichAccountsWithMasterDoctors(hydrated);
         final processed = enableAutoRollover ? applyMonthlyAutoRollover(enriched, referenceDate: referenceDate) : enriched;
         _cachedHcpAccounts = processed;
+        if (enableAutoRollover && referenceDate == null) {
+          _markCacheFresh('hcp_accounts');
+        }
         await _writeToCache('hcp_accounts_cache.json', jsonEncode(hydrated.map((a) => a.toJson()).toList()));
         return processed;
       }
@@ -7994,7 +8187,7 @@ class ApiService extends ChangeNotifier {
       final clientUrl = Uri.parse(
         '$baseUrl/api/method/frappe.client.get_list?doctype=HCP%20Account&fields=["*"]&limit_page_length=0',
       );
-      final clientResp = await http.get(clientUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      final clientResp = await _httpGetList(clientUrl, timeout: const Duration(seconds: 12));
       if (clientResp.statusCode == 200) {
         final body = jsonDecode(clientResp.body);
         final List<dynamic> dataList = (body['message'] is List)
@@ -8006,6 +8199,9 @@ class ApiService extends ChangeNotifier {
         final enriched = _enrichAccountsWithMasterDoctors(hydrated);
         final processed = enableAutoRollover ? applyMonthlyAutoRollover(enriched, referenceDate: referenceDate) : enriched;
         _cachedHcpAccounts = processed;
+        if (enableAutoRollover && referenceDate == null) {
+          _markCacheFresh('hcp_accounts');
+        }
         await _writeToCache('hcp_accounts_cache.json', jsonEncode(hydrated.map((a) => a.toJson()).toList()));
         return processed;
       }
@@ -8154,7 +8350,7 @@ class ApiService extends ChangeNotifier {
     return merged;
   }
 
-  /// Retrieve list of HCP Profile Submissions
+  /// Retrieve list of HCP Profile Submissions (slim projection, single-flight coalesced, TTL cached)
   Future<List<HcpProfileSubmission>> fetchSubmissions() async {
     await refreshPendingOfflineQueueState();
     if (_isOffline) {
@@ -8175,31 +8371,43 @@ class ApiService extends ChangeNotifier {
       return merged;
     }
 
-    if (!hasLiveServerSession) {
+    if (!hasLiveServerSession && listHttpGetOverrideForTesting == null) {
       final localOnly = _mergePendingOfflineSubmissions(_cachedSubmissions);
       _cachedSubmissions = localOnly;
       return localOnly;
     }
 
-    const submissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","birth_date","prc_number","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood","opt_in_person","opt_email","opt_telephone","opt_sms","opt_no_thanks"]';
-    const legacySubmissionFields = '["name","owner","creation","modified","docstatus","workflow_state","profile_action","application_status","hcp_name","hcp_full_name","first_name","middle_name","last_name","hcp_type","hcp_practice","account_or_program","territory","sales_person","user_id","submission_date","hcp_photo","consent_photo","consent_signature","consent_privacy_understood"]';
-    final encodedFields = Uri.encodeQueryComponent(submissionFields);
+    if (_cachedSubmissions.isNotEmpty && _isCacheFresh('submissions', _submissionsCacheTtl)) {
+      final merged = _mergePendingOfflineSubmissions(_cachedSubmissions);
+      _cachedSubmissions = merged;
+      return merged;
+    }
+
+    return _coalescedFetch<List<HcpProfileSubmission>>(
+      'submissions',
+      _fetchSubmissionsFromServer,
+    );
+  }
+
+  Future<List<HcpProfileSubmission>> _fetchSubmissionsFromServer() async {
+    final encodedFields = Uri.encodeQueryComponent(submissionListFields);
     final url = Uri.parse(
       '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=$encodedFields&limit_page_length=0&order_by=creation%20desc',
     );
     try {
-      var response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      var response = await _httpGetList(url, timeout: const Duration(seconds: 12));
       if (response.statusCode != 200) {
         final legacyUrl = Uri.parse(
-          '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=${Uri.encodeQueryComponent(legacySubmissionFields)}&limit_page_length=0&order_by=creation%20desc',
+          '$baseUrl/api/resource/HCP%20Profile%20Submission?fields=${Uri.encodeQueryComponent(legacySubmissionListFields)}&limit_page_length=0&order_by=creation%20desc',
         );
-        response = await http.get(legacyUrl, headers: _headers).timeout(const Duration(seconds: 15));
+        response = await _httpGetList(legacyUrl, timeout: const Duration(seconds: 12));
       }
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
 
         // Map dedicated rejection_reason field directly from ERPNext DocType (ONLY for rejected status)
+        bool hasRejectedMissingRemarks = false;
         for (var d in dataList) {
           if (d is Map) {
             final wf = (d['workflow_state'] ?? d['status'] ?? '').toString().toLowerCase();
@@ -8208,6 +8416,8 @@ class ApiService extends ChangeNotifier {
               final reason = d['rejection_reason']?.toString().trim();
               if (reason != null && reason.isNotEmpty) {
                 d['rejection_remarks'] = cleanCommentHtml(reason);
+              } else {
+                hasRejectedMissingRemarks = true;
               }
             } else {
               d['rejection_remarks'] = null;
@@ -8217,79 +8427,82 @@ class ApiService extends ChangeNotifier {
           }
         }
 
-        // Enrich rejected submissions with latest Frappe timeline comments if rejection_reason was empty
-        try {
-          final commentsUrl = Uri.parse(
-            '$baseUrl/api/resource/Comment?filters=[["reference_doctype","=","HCP Profile Submission"]]&fields=["reference_name","content","comment_by","creation"]&order_by=creation%20desc&limit_page_length=200',
-          );
-          final commResp = await http.get(commentsUrl, headers: _headers);
-          if (commResp.statusCode == 200) {
-            final commBody = jsonDecode(commResp.body);
-            final List<dynamic> commData = commBody['data'] ?? [];
-            final Map<String, Map<String, dynamic>> latestComments = {};
-            for (var c in commData) {
-              if (c is Map) {
-                final rawContent = c['content']?.toString() ?? '';
-                if (SubmissionGeotag.isGeotagAuditComment(rawContent) ||
-                    SubmissionGeotag.isGeotagAuditComment(cleanCommentHtml(rawContent))) {
-                  continue; // Never surface silent ERPNext geotag audit comments in mobile UI/rejections
-                }
-                final ref = c['reference_name']?.toString() ?? '';
-                if (ref.isNotEmpty && !latestComments.containsKey(ref)) {
-                  latestComments[ref] = c.cast<String, dynamic>();
-                }
-              }
-            }
-            for (var d in dataList) {
-              if (d is Map) {
-                final wf = (d['workflow_state'] ?? d['status'] ?? '').toString().toLowerCase();
-                final isRej = wf == 'rejected' || wf.contains('reject') || d['docstatus'] == 2;
-                if (!isRej) {
-                  d['rejection_remarks'] = null;
-                  d['rejected_by'] = null;
-                  continue;
-                }
-                final name = d['name']?.toString() ?? '';
-                if (latestComments.containsKey(name)) {
-                  if (d['rejection_remarks'] == null || d['rejection_remarks'].toString().trim().isEmpty) {
-                    d['rejection_remarks'] = cleanCommentHtml(latestComments[name]!['content']?.toString() ?? '');
+        // Only query Frappe timeline Comments when rejected records actually lack rejection_reason
+        if (hasRejectedMissingRemarks) {
+          try {
+            final commentsUrl = Uri.parse(
+              '$baseUrl/api/resource/Comment?filters=[["reference_doctype","=","HCP Profile Submission"]]&fields=["reference_name","content","comment_by","creation"]&order_by=creation%20desc&limit_page_length=200',
+            );
+            final commResp = await _httpGetList(commentsUrl, timeout: const Duration(seconds: 6));
+            if (commResp.statusCode == 200) {
+              final commBody = jsonDecode(commResp.body);
+              final List<dynamic> commData = commBody['data'] ?? [];
+              final Map<String, Map<String, dynamic>> latestComments = {};
+              for (var c in commData) {
+                if (c is Map) {
+                  final rawContent = c['content']?.toString() ?? '';
+                  if (SubmissionGeotag.isGeotagAuditComment(rawContent) ||
+                      SubmissionGeotag.isGeotagAuditComment(cleanCommentHtml(rawContent))) {
+                    continue; // Never surface silent ERPNext geotag audit comments in mobile UI/rejections
                   }
-                  d['rejected_by'] ??= latestComments[name]!['comment_by'];
+                  final ref = c['reference_name']?.toString() ?? '';
+                  if (ref.isNotEmpty && !latestComments.containsKey(ref)) {
+                    latestComments[ref] = c.cast<String, dynamic>();
+                  }
+                }
+              }
+              for (var d in dataList) {
+                if (d is Map) {
+                  final wf = (d['workflow_state'] ?? d['status'] ?? '').toString().toLowerCase();
+                  final isRej = wf == 'rejected' || wf.contains('reject') || d['docstatus'] == 2;
+                  if (!isRej) {
+                    d['rejection_remarks'] = null;
+                    d['rejected_by'] = null;
+                    continue;
+                  }
+                  final name = d['name']?.toString() ?? '';
+                  if (latestComments.containsKey(name)) {
+                    if (d['rejection_remarks'] == null || d['rejection_remarks'].toString().trim().isEmpty) {
+                      d['rejection_remarks'] = cleanCommentHtml(latestComments[name]!['content']?.toString() ?? '');
+                    }
+                    d['rejected_by'] ??= latestComments[name]!['comment_by'];
+                  }
                 }
               }
             }
+          } catch (_) {}
+
+          // Fallback/Dedicated enrichment for MedRep/Sales User via getdoc if Comment resource returned 403
+          final unpopulatedRejected = dataList.where((d) {
+            if (d is! Map) return false;
+            final wf = (d['workflow_state'] ?? d['status'] ?? '').toString().toLowerCase();
+            final isRej = wf == 'rejected' || wf.contains('reject') || d['docstatus'] == 2;
+            final hasRemark = d['rejection_remarks'] != null && d['rejection_remarks'].toString().trim().isNotEmpty;
+            return isRej && !hasRemark;
+          }).take(10).toList();
+
+          if (unpopulatedRejected.isNotEmpty) {
+            await Future.wait(unpopulatedRejected.map((d) async {
+              final name = d['name']?.toString() ?? '';
+              if (name.isNotEmpty) {
+                try {
+                  final comments = await fetchSubmissionComments(name).timeout(const Duration(seconds: 5));
+                  if (comments.isNotEmpty) {
+                    final latest = comments.first;
+                    d['rejection_remarks'] = latest['content'];
+                    d['rejected_by'] = latest['comment_by'] ?? latest['owner'];
+                  }
+                } catch (_) {}
+              }
+            }));
           }
-        } catch (_) {}
-
-        // Fallback/Dedicated enrichment for MedRep/Sales User via getdoc if Comment resource returned 403
-        final unpopulatedRejected = dataList.where((d) {
-          if (d is! Map) return false;
-          final wf = (d['workflow_state'] ?? d['status'] ?? '').toString().toLowerCase();
-          final isRej = wf == 'rejected' || wf.contains('reject') || d['docstatus'] == 2;
-          final hasRemark = d['rejection_remarks'] != null && d['rejection_remarks'].toString().trim().isNotEmpty;
-          return isRej && !hasRemark;
-        }).toList();
-
-        if (unpopulatedRejected.isNotEmpty) {
-          await Future.wait(unpopulatedRejected.map((d) async {
-            final name = d['name']?.toString() ?? '';
-            if (name.isNotEmpty) {
-              try {
-                final comments = await fetchSubmissionComments(name);
-                if (comments.isNotEmpty) {
-                  final latest = comments.first;
-                  d['rejection_remarks'] = latest['content'];
-                  d['rejected_by'] = latest['comment_by'] ?? latest['owner'];
-                }
-              } catch (_) {}
-            }
-          }));
         }
 
         await _writeToCache('submissions_cache.json', jsonEncode(dataList));
         final list = dataList.map((json) => HcpProfileSubmission.fromJson(json)).toList();
         final merged = _mergePendingOfflineSubmissions(list);
         _cachedSubmissions = merged;
+        _markCacheFresh('submissions');
         return merged;
       } else {
         AppLogger.d('ApiService', 'Fetch submissions error: ${response.statusCode} - ${response.body}');
@@ -8298,12 +8511,12 @@ class ApiService extends ChangeNotifier {
       AppLogger.d('ApiService', 'Fetch submissions direct error: $e');
     }
 
-    // Fallback via client method using fields=["*"]
+    // Fallback via client method using slim projection (falls back to ["*"] only if rejected)
     try {
       final clientUrl = Uri.parse(
-        '$baseUrl/api/method/frappe.client.get_list?doctype=HCP%20Profile%20Submission&fields=["*"]&limit_page_length=0&order_by=creation%20desc',
+        '$baseUrl/api/method/frappe.client.get_list?doctype=HCP%20Profile%20Submission&fields=${Uri.encodeQueryComponent(legacySubmissionListFields)}&limit_page_length=0&order_by=creation%20desc',
       );
-      final clientResp = await http.get(clientUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      final clientResp = await _httpGetList(clientUrl, timeout: const Duration(seconds: 12));
       if (clientResp.statusCode == 200) {
         final body = jsonDecode(clientResp.body);
         final List<dynamic> dataList = (body['message'] is List)
@@ -8313,6 +8526,7 @@ class ApiService extends ChangeNotifier {
         final list = dataList.map((json) => HcpProfileSubmission.fromJson(json)).toList();
         final merged = _mergePendingOfflineSubmissions(list);
         _cachedSubmissions = merged;
+        _markCacheFresh('submissions');
         return merged;
       }
     } catch (e) {
@@ -8813,15 +9027,15 @@ class ApiService extends ChangeNotifier {
         return workflowHttpOverrideForTesting!(method, targetUri, bodyMap);
       }
       if (method == 'GET') {
-        return http.get(targetUri, headers: _headers).timeout(const Duration(seconds: 25));
+        return http.get(targetUri, headers: _headers).timeout(const Duration(seconds: 12));
       }
       await ensureCsrfToken();
       Future<http.Response> dispatch() {
         final encoded = jsonEncode(bodyMap ?? const <String, dynamic>{});
         if (method == 'PUT') {
-          return http.put(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+          return http.put(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 12));
         }
-        return http.post(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+        return http.post(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 12));
       }
 
       var resp = await dispatch();
@@ -9363,9 +9577,19 @@ class ApiService extends ChangeNotifier {
         }
       }
 
+      // Pre-warm needed reference lookups in parallel (0ms when TTL caches are already warm)
+      final bool hasSpecRows = payload['table_specialties'] is List && (payload['table_specialties'] as List).isNotEmpty;
+      final bool hasWpRows = payload['table_workplaces'] is List && (payload['table_workplaces'] as List).isNotEmpty;
+      final Future<List<Specialization>>? specsFuture =
+          hasSpecRows ? fetchSpecializations().catchError((_) => <Specialization>[]) : null;
+      final Future<List<Institution>>? instsFuture =
+          hasWpRows ? fetchInstitutions().catchError((_) => <Institution>[]) : null;
+      final Future<List<PsgcLocation>>? psgcFuture =
+          hasWpRows ? fetchPsgcLocations().catchError((_) => <PsgcLocation>[]) : null;
+
       // Ensure table_specialties fields store valid Link IDs for Frappe Link fields and human-readable names in data fields
-      if (payload['table_specialties'] is List && (payload['table_specialties'] as List).isNotEmpty) {
-        final specs = await fetchSpecializations().catchError((_) => <Specialization>[]);
+      if (hasSpecRows) {
+        final specs = await specsFuture!;
         final List<Map<String, dynamic>> cleanSpecs = [];
         for (var item in (payload['table_specialties'] as List)) {
           if (item is Map<String, dynamic>) {
@@ -9408,9 +9632,9 @@ class ApiService extends ChangeNotifier {
       }
 
       // Ensure table_workplaces fields store valid Link IDs for Frappe Link fields and human-readable names in data fields
-      if (payload['table_workplaces'] is List && (payload['table_workplaces'] as List).isNotEmpty) {
-        final insts = await fetchInstitutions().catchError((_) => <Institution>[]);
-        final psgc = await fetchPsgcLocations().catchError((_) => <PsgcLocation>[]);
+      if (hasWpRows) {
+        final insts = await instsFuture!;
+        final psgc = await psgcFuture!;
         final List<Map<String, dynamic>> cleanWps = [];
         for (var item in (payload['table_workplaces'] as List)) {
           if (item is Map<String, dynamic>) {
@@ -9756,19 +9980,29 @@ class ApiService extends ChangeNotifier {
 
       // After creation, link HCP Survey Response (while still Draft/docstatus=0) and apply exact Workflow State
       if (createdName != null && createdName.isNotEmpty) {
-        // Best-effort attach uploaded consent_photo & hcp_photo File records to the newly created submission
-        await _linkUploadedFileToDocument(
-          fileUrl: payload['consent_photo']?.toString(),
-          doctype: 'HCP Profile Submission',
-          docname: createdName,
-          fieldname: 'consent_photo',
-        );
-        await _linkUploadedFileToDocument(
-          fileUrl: payload['hcp_photo']?.toString(),
-          doctype: 'HCP Profile Submission',
-          docname: createdName,
-          fieldname: 'hcp_photo',
-        );
+        // Best-effort attach uploaded consent_photo & hcp_photo File records in background
+        // (file URLs are already persisted directly on the submission document fields above).
+        final String? consentUrlToLink = payload['consent_photo']?.toString();
+        final String? hcpUrlToLink = payload['hcp_photo']?.toString();
+        if ((consentUrlToLink != null && consentUrlToLink.isNotEmpty) ||
+            (hcpUrlToLink != null && hcpUrlToLink.isNotEmpty)) {
+          unawaited(
+            Future.wait([
+              _linkUploadedFileToDocument(
+                fileUrl: consentUrlToLink,
+                doctype: 'HCP Profile Submission',
+                docname: createdName,
+                fieldname: 'consent_photo',
+              ),
+              _linkUploadedFileToDocument(
+                fileUrl: hcpUrlToLink,
+                doctype: 'HCP Profile Submission',
+                docname: createdName,
+                fieldname: 'hcp_photo',
+              ),
+            ]).catchError((_) => const <void>[]),
+          );
+        }
 
         // Create and link HCP Survey Response + HCP Survey Answer rows while submission is still editable (docstatus == 0)
         String? linkedSurveyResponseName = submission.surveyResponse;
@@ -9818,13 +10052,16 @@ class ApiService extends ChangeNotifier {
 
         Map<String, dynamic>? confirmedServerData = wfOutcome.serverDoc;
 
-        // Automatic non-destructive masterlist merge & HCP Account sync for Existing HCP (using post-transition snapshot)
+        // Automatic non-destructive masterlist merge & HCP Account sync for Existing HCP
+        // Skip duplicate merge pass when submitProfileOfflineAware() just updated HCP + HCP Account milliseconds prior.
         if (actionToApply == 'Submit for Processing' || targetWfState == 'Processed') {
-          try {
-            final mergeSnapshot = confirmedServerData ?? (createdData ?? payload);
-            await processExistingSubmission(HcpProfileSubmission.fromJson(mergeSnapshot));
-          } catch (e) {
-            AppLogger.d('ApiService', '[SUBMISSION] Existing HCP auto-merge notice: $e');
+          if (!_skipNextCreateExistingPostMerge) {
+            try {
+              final mergeSnapshot = confirmedServerData ?? (createdData ?? payload);
+              await processExistingSubmission(HcpProfileSubmission.fromJson(mergeSnapshot));
+            } catch (e) {
+              AppLogger.d('ApiService', '[SUBMISSION] Existing HCP auto-merge notice: $e');
+            }
           }
 
           // Post-merge guarantee: if ERPNext still reported Draft on an Existing HCP, run a final in-place Processed sweep
@@ -9851,12 +10088,28 @@ class ApiService extends ChangeNotifier {
 
         // Persist silent geotag via Frappe Comment timeline so ERPNext's Python controller
         // (which regenerates changes_json & change_summary_html on insert/save) cannot overwrite it.
+        // Run non-blocking in production so submission finishes without waiting an extra round-trip;
+        // await synchronously only when a test override seam is active.
         if (submission.geotag != null) {
-          await _postSubmissionGeotagAudit(
-            submissionName: createdName,
-            geotag: submission.geotag!,
-          );
+          if (postGeotagAuditOverrideForTesting != null) {
+            await _postSubmissionGeotagAudit(
+              submissionName: createdName,
+              geotag: submission.geotag!,
+            );
+          } else {
+            unawaited(
+              _postSubmissionGeotagAudit(
+                submissionName: createdName,
+                geotag: submission.geotag!,
+              ).catchError((_) => false),
+            );
+          }
         }
+        invalidateResourceCaches(
+          submissions: true,
+          doctors: actionToApply == 'Submit for Processing' || targetWfState == 'Processed',
+          accounts: actionToApply == 'Submit for Processing' || targetWfState == 'Processed',
+        );
 
         if (confirmedServerData != null) {
           final rawData = Map<String, dynamic>.from(confirmedServerData);
@@ -9934,6 +10187,7 @@ class ApiService extends ChangeNotifier {
     if (sub.name != null && sub.name!.isNotEmpty) {
       _cachedSubmissions.removeWhere((s) => s.name == sub.name);
       _cachedSubmissions.insert(0, sub);
+      invalidateResourceCaches(submissions: true);
     }
     try {
       final cache = await _readFromCache('submissions_cache.json');
@@ -10063,9 +10317,12 @@ class ApiService extends ChangeNotifier {
     }
 
     try {
-      // 1. Upload newly captured photos online first; if network drops mid-upload, preserve raw bytes in offline queue!
+      // 1. Upload newly captured photos online in parallel; if network drops mid-upload, preserve raw bytes in offline queue!
       String? uploadedConsentUrl = submission.consentPhoto;
-      if (consentPhotoBytes != null && consentPhotoBytes.isNotEmpty) {
+      String? uploadedDoctorUrl = submission.hcpPhoto;
+
+      Future<String?> uploadConsentPhoto() async {
+        if (consentPhotoBytes == null || consentPhotoBytes.isEmpty) return null;
         var newConsentUrl = await uploadFile(
           bytes: consentPhotoBytes,
           filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
@@ -10080,6 +10337,28 @@ class ApiService extends ChangeNotifier {
             filename: 'consent_${DateTime.now().millisecondsSinceEpoch}.jpg',
           );
         }
+        return newConsentUrl;
+      }
+
+      Future<String?> uploadDoctorPhoto() async {
+        if (doctorPhotoBytes == null || doctorPhotoBytes.isEmpty) return null;
+        return uploadFile(
+          bytes: doctorPhotoBytes,
+          filename: 'hcp_${DateTime.now().millisecondsSinceEpoch}.jpg',
+          doctype: 'HCP',
+          docname: isExistingDoctor ? existingDoctorUpdate?.name : null,
+          fieldname: 'hcp_photo',
+        );
+      }
+
+      final uploadResults = await Future.wait<String?>([
+        uploadConsentPhoto(),
+        uploadDoctorPhoto(),
+      ]);
+      final newConsentUrl = uploadResults[0];
+      final newDoctorUrl = uploadResults[1];
+
+      if (consentPhotoBytes != null && consentPhotoBytes.isNotEmpty) {
         if (newConsentUrl != null && newConsentUrl.isNotEmpty) {
           uploadedConsentUrl = newConsentUrl;
         } else if (_isOffline) {
@@ -10090,15 +10369,7 @@ class ApiService extends ChangeNotifier {
         }
       }
 
-      String? uploadedDoctorUrl = submission.hcpPhoto;
       if (doctorPhotoBytes != null && doctorPhotoBytes.isNotEmpty) {
-        final newDoctorUrl = await uploadFile(
-          bytes: doctorPhotoBytes,
-          filename: 'hcp_${DateTime.now().millisecondsSinceEpoch}.jpg',
-          doctype: 'HCP',
-          docname: isExistingDoctor ? existingDoctorUpdate?.name : null,
-          fieldname: 'hcp_photo',
-        );
         if (newDoctorUrl != null && newDoctorUrl.isNotEmpty) {
           uploadedDoctorUrl = newDoctorUrl;
         } else if (_isOffline) {
@@ -10111,76 +10382,89 @@ class ApiService extends ChangeNotifier {
         hcpPhoto: uploadedDoctorUrl ?? submission.hcpPhoto,
       );
 
-      // 2. Existing Doctor: update universal HCP + sync program HCP Account before recording submission
+      // 2. Existing Doctor: update universal HCP + sync program HCP Account in parallel before recording submission
+      bool preSyncedExisting = false;
       if (isExistingDoctor && existingDoctorUpdate != null && (existingDoctorUpdate.name ?? '').isNotEmpty) {
         final effectiveDoctor = existingDoctorUpdate.copyWith(
           hcpPhoto: uploadedDoctorUrl ?? existingDoctorUpdate.hcpPhoto,
         );
-        try {
-          await updateDoctor(effectiveDoctor.name!, effectiveDoctor);
-        } catch (e) {
-          if (isConnectivityError(e)) {
-            _isOffline = true;
-            return await enqueueAtomically();
-          }
-          AppLogger.d('ApiService', 'Non-blocking updateDoctor notice: $e');
+        bool hitConnectivityError = false;
+        await Future.wait([
+          (() async {
+            try {
+              await updateDoctor(effectiveDoctor.name!, effectiveDoctor);
+            } catch (e) {
+              if (isConnectivityError(e)) {
+                hitConnectivityError = true;
+              } else {
+                AppLogger.d('ApiService', 'Non-blocking updateDoctor notice: $e');
+              }
+            }
+          })(),
+          (() async {
+            try {
+              await syncHcpAccount(
+                hcpId: effectiveDoctor.name!,
+                hcpFullName: enrichedSubmission.hcpFullName ?? effectiveDoctor.fullName,
+                prcNumber: enrichedSubmission.prcNumber,
+                program: enrichedSubmission.accountOrProgram ?? selectedProgram,
+                territory: enrichedSubmission.territory ?? '',
+                salesPerson: enrichedSubmission.salesPerson,
+                userId: enrichedSubmission.userId ?? loggedInEmail,
+                specialties: enrichedSubmission.specialties
+                    .where((e) => e.hcpSpecialty != null)
+                    .map((e) => HcpAccountSpecialization(
+                          hcpSpecialty: e.hcpSpecialty!,
+                          subSpecialty: e.subSpecialty,
+                          isPrimary: e.preferred,
+                          preferred: e.preferred,
+                        ))
+                    .toList(),
+                workplaces: enrichedSubmission.workplaces
+                    .where((e) =>
+                        (e.hcpWorkplace != null && e.hcpWorkplace!.trim().isNotEmpty) ||
+                        (e.workplaceName != null && e.workplaceName!.trim().isNotEmpty))
+                    .map((e) {
+                      final rawWp = (e.hcpWorkplace != null && e.hcpWorkplace!.trim().isNotEmpty)
+                          ? e.hcpWorkplace!.trim()
+                          : e.workplaceName!.trim();
+                      return HcpAccountWorkplace(
+                        hcpWorkplace: rawWp,
+                        cityMunicipality: e.cityMunicipality,
+                        provinceName: e.provinceName,
+                        address: e.workplaceName ?? rawWp,
+                        isPrimary: e.preferred,
+                        preferred: e.preferred,
+                      );
+                    })
+                    .toList(),
+                contacts: enrichedSubmission.contacts
+                    .where((e) =>
+                        (e.contactNumber != null && e.contactNumber!.isNotEmpty) ||
+                        (e.emailAddress != null && e.emailAddress!.isNotEmpty))
+                    .map((e) => HcpAccountContact(
+                          contactNumber: e.contactNumber,
+                          emailAddress: e.emailAddress,
+                          isPrimary: e.preferred,
+                          preferred: e.preferred,
+                        ))
+                    .toList(),
+              );
+            } catch (e) {
+              if (isConnectivityError(e)) {
+                hitConnectivityError = true;
+              } else {
+                AppLogger.d('ApiService', 'Pre-submission HCP Account sync notice: $e');
+              }
+            }
+          })(),
+        ]);
+        if (hitConnectivityError) {
+          _isOffline = true;
+          return await enqueueAtomically();
         }
-
-        try {
-          await syncHcpAccount(
-            hcpId: effectiveDoctor.name!,
-            hcpFullName: enrichedSubmission.hcpFullName ?? effectiveDoctor.fullName,
-            prcNumber: enrichedSubmission.prcNumber,
-            program: enrichedSubmission.accountOrProgram ?? selectedProgram,
-            territory: enrichedSubmission.territory ?? '',
-            salesPerson: enrichedSubmission.salesPerson,
-            userId: enrichedSubmission.userId ?? loggedInEmail,
-            specialties: enrichedSubmission.specialties
-                .where((e) => e.hcpSpecialty != null)
-                .map((e) => HcpAccountSpecialization(
-                      hcpSpecialty: e.hcpSpecialty!,
-                      subSpecialty: e.subSpecialty,
-                      isPrimary: e.preferred,
-                      preferred: e.preferred,
-                    ))
-                .toList(),
-            workplaces: enrichedSubmission.workplaces
-                .where((e) =>
-                    (e.hcpWorkplace != null && e.hcpWorkplace!.trim().isNotEmpty) ||
-                    (e.workplaceName != null && e.workplaceName!.trim().isNotEmpty))
-                .map((e) {
-                  final rawWp = (e.hcpWorkplace != null && e.hcpWorkplace!.trim().isNotEmpty)
-                      ? e.hcpWorkplace!.trim()
-                      : e.workplaceName!.trim();
-                  return HcpAccountWorkplace(
-                    hcpWorkplace: rawWp,
-                    cityMunicipality: e.cityMunicipality,
-                    provinceName: e.provinceName,
-                    address: e.workplaceName ?? rawWp,
-                    isPrimary: e.preferred,
-                    preferred: e.preferred,
-                  );
-                })
-                .toList(),
-            contacts: enrichedSubmission.contacts
-                .where((e) =>
-                    (e.contactNumber != null && e.contactNumber!.isNotEmpty) ||
-                    (e.emailAddress != null && e.emailAddress!.isNotEmpty))
-                .map((e) => HcpAccountContact(
-                      contactNumber: e.contactNumber,
-                      emailAddress: e.emailAddress,
-                      isPrimary: e.preferred,
-                      preferred: e.preferred,
-                    ))
-                .toList(),
-          );
-        } catch (e) {
-          if (isConnectivityError(e)) {
-            _isOffline = true;
-            return await enqueueAtomically();
-          }
-          AppLogger.d('ApiService', 'Pre-submission HCP Account sync notice: $e');
-        }
+        preSyncedExisting = true;
+        invalidateResourceCaches(doctors: true, accounts: true);
       }
 
       // 3. Submit or resubmit against ERPNext
@@ -10272,7 +10556,13 @@ class ApiService extends ChangeNotifier {
         }
       }
 
-      var created = await createSubmission(enrichedSubmission);
+      HcpProfileSubmission created;
+      _skipNextCreateExistingPostMerge = preSyncedExisting;
+      try {
+        created = await createSubmission(enrichedSubmission);
+      } finally {
+        _skipNextCreateExistingPostMerge = false;
+      }
       // In-place Processed guarantee for Existing HCP (never creates a duplicate submission)
       final bool isExistingSubmission = isExistingDoctor ||
           (enrichedSubmission.profileAction ?? '').trim().toLowerCase() == 'existing hcp';
@@ -11013,9 +11303,19 @@ class ApiService extends ChangeNotifier {
         }
       }
 
+      // Pre-warm needed reference lookups in parallel (0ms when TTL caches are already warm)
+      final bool hasUpdSpecRows = payload['table_specialties'] is List && (payload['table_specialties'] as List).isNotEmpty;
+      final bool hasUpdWpRows = payload['table_workplaces'] is List && (payload['table_workplaces'] as List).isNotEmpty;
+      final Future<List<Specialization>>? updSpecsFuture =
+          hasUpdSpecRows ? fetchSpecializations().catchError((_) => <Specialization>[]) : null;
+      final Future<List<Institution>>? updInstsFuture =
+          hasUpdWpRows ? fetchInstitutions().catchError((_) => <Institution>[]) : null;
+      final Future<List<PsgcLocation>>? updPsgcFuture =
+          hasUpdWpRows ? fetchPsgcLocations().catchError((_) => <PsgcLocation>[]) : null;
+
       // Sanitize table_specialties
-      if (payload['table_specialties'] is List && (payload['table_specialties'] as List).isNotEmpty) {
-        final specs = await fetchSpecializations().catchError((_) => <Specialization>[]);
+      if (hasUpdSpecRows) {
+        final specs = await updSpecsFuture!;
         final List<Map<String, dynamic>> cleanSpecs = [];
         for (var item in (payload['table_specialties'] as List)) {
           if (item is Map<String, dynamic>) {
@@ -11054,9 +11354,9 @@ class ApiService extends ChangeNotifier {
       }
 
       // Sanitize table_workplaces
-      if (payload['table_workplaces'] is List && (payload['table_workplaces'] as List).isNotEmpty) {
-        final insts = await fetchInstitutions().catchError((_) => <Institution>[]);
-        final psgc = await fetchPsgcLocations().catchError((_) => <PsgcLocation>[]);
+      if (hasUpdWpRows) {
+        final insts = await updInstsFuture!;
+        final psgc = await updPsgcFuture!;
         final List<Map<String, dynamic>> cleanWps = [];
         for (var item in (payload['table_workplaces'] as List)) {
           if (item is Map<String, dynamic>) {
@@ -11468,10 +11768,23 @@ class ApiService extends ChangeNotifier {
       }
 
       if (action == 'Approve') {
-        await approveSubmission(liveSubmission);
+        _prefetchedWorkflowDetail = liveSubmission;
+        _lastApprovedSubmissionResult = null;
+        try {
+          await approveSubmission(liveSubmission);
+        } finally {
+          _prefetchedWorkflowDetail = null;
+        }
+        invalidateResourceCaches(submissions: true, doctors: true, accounts: true);
+        if (_lastApprovedSubmissionResult != null &&
+            _lastApprovedSubmissionResult!.name == subName) {
+          final approved = _lastApprovedSubmissionResult!;
+          _lastApprovedSubmissionResult = null;
+          return approved;
+        }
         final updateUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(subName)}');
         try {
-          final freshResp = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 15));
+          final freshResp = await http.get(updateUrl, headers: _headers).timeout(const Duration(seconds: 10));
           if (freshResp.statusCode == 200) {
             final freshBody = jsonDecode(freshResp.body);
             return HcpProfileSubmission.fromJson(freshBody['data']);
@@ -11481,8 +11794,14 @@ class ApiService extends ChangeNotifier {
       }
 
       if (action == 'Reject') {
-        final rejectedSub = await rejectSubmission(subName, remarks: remarks, submission: liveSubmission);
-        return rejectedSub;
+        _prefetchedWorkflowDetail = liveSubmission;
+        try {
+          final rejectedSub = await rejectSubmission(subName, remarks: remarks, submission: liveSubmission);
+          invalidateResourceCaches(submissions: true);
+          return rejectedSub;
+        } finally {
+          _prefetchedWorkflowDetail = null;
+        }
       }
 
       if (action == 'Submit for Processing' || action == 'Select for Processing') {
@@ -11597,10 +11916,13 @@ class ApiService extends ChangeNotifier {
       }
     }
 
-    // Refresh masterlists and submissions cache
-    await fetchDoctors().catchError((_) => <Hcp>[]);
-    await fetchHcpAccounts().catchError((_) => <HcpAccount>[]);
-    await fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]);
+    // Refresh masterlists and submissions cache in parallel (invalidating TTL first)
+    invalidateResourceCaches(submissions: true, doctors: true, accounts: true);
+    await Future.wait([
+      fetchDoctors().catchError((_) => <Hcp>[]),
+      fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
+      fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]),
+    ]);
 
     return {
       'successCount': successCount,
@@ -11973,7 +12295,7 @@ class ApiService extends ChangeNotifier {
                 ...effectivePayload,
               }
             }),
-          );
+          ).timeout(const Duration(seconds: 12));
           if (rpcResp.statusCode != 200) {
             final rpcErr = _extractFrappeErrorSummary(rpcResp.body);
             final detail = rpcErr.isNotEmpty ? rpcErr : firstErr;
@@ -11981,6 +12303,7 @@ class ApiService extends ChangeNotifier {
           }
         }
       }
+      invalidateResourceCaches(accounts: true);
     } catch (e) {
       AppLogger.d('ApiService', 'Sync HCP Account error: $e');
       rethrow;
@@ -11999,7 +12322,9 @@ class ApiService extends ChangeNotifier {
   Future<void> processExistingSubmission(HcpProfileSubmission submission) async {
     final subName = submission.name;
     HcpProfileSubmission fullSub = submission;
-    if (subName != null && subName.isNotEmpty) {
+    final bool alreadyHasChildTables =
+        submission.specialties.isNotEmpty || submission.workplaces.isNotEmpty || submission.contacts.isNotEmpty;
+    if (subName != null && subName.isNotEmpty && !alreadyHasChildTables) {
       try {
         fullSub = await fetchSubmissionDetail(subName);
       } catch (_) {}
@@ -12010,6 +12335,23 @@ class ApiService extends ChangeNotifier {
       AppLogger.d('ApiService', '[PROCESS EXISTING] Notice: hcpName is empty, cannot update existing doctor masterlist.');
       return;
     }
+
+    final submittingUser = (fullSub.userId != null && fullSub.userId!.trim().isNotEmpty)
+        ? fullSub.userId!.trim()
+        : ((fullSub.medrepEmail != null && fullSub.medrepEmail!.trim().isNotEmpty)
+            ? fullSub.medrepEmail!.trim()
+            : (fullSub.owner ?? loggedInEmail ?? ''));
+    final targetProg = (fullSub.accountOrProgram != null && fullSub.accountOrProgram!.trim().isNotEmpty)
+        ? fullSub.accountOrProgram!.trim()
+        : selectedProgram;
+
+    // Fetch existing doctor detail and resolve user territory concurrently
+    final territoryFuture = resolveUserTerritory(
+      userEmail: submittingUser,
+      program: targetProg,
+      currentTerritory: fullSub.territory,
+      currentSalesPerson: fullSub.salesPerson,
+    );
 
     // 1. Additive Merge into universal HCP Masterlist
     try {
@@ -12103,22 +12445,7 @@ class ApiService extends ChangeNotifier {
         ? fullSub.hcpFullName!
         : (docParts.isNotEmpty ? docParts.join(' ') : '${fullSub.firstName ?? ''} ${fullSub.lastName ?? ''}'.trim());
 
-    final submittingUser = (fullSub.userId != null && fullSub.userId!.trim().isNotEmpty)
-        ? fullSub.userId!.trim()
-        : ((fullSub.medrepEmail != null && fullSub.medrepEmail!.trim().isNotEmpty)
-            ? fullSub.medrepEmail!.trim()
-            : (fullSub.owner ?? loggedInEmail ?? ''));
-
-    final targetProg = (fullSub.accountOrProgram != null && fullSub.accountOrProgram!.trim().isNotEmpty)
-        ? fullSub.accountOrProgram!.trim()
-        : selectedProgram;
-
-    final resolvedTerritory = await resolveUserTerritory(
-      userEmail: submittingUser,
-      program: targetProg,
-      currentTerritory: fullSub.territory,
-      currentSalesPerson: fullSub.salesPerson,
-    );
+    final resolvedTerritory = await territoryFuture;
 
     final prefSubSpecs = fullSub.specialties.where((s) => s.preferred).toList();
     final effectiveSubSpecs = prefSubSpecs.isNotEmpty ? prefSubSpecs : fullSub.specialties;
@@ -12200,13 +12527,18 @@ class ApiService extends ChangeNotifier {
     String? lockedHcpId;
 
     try {
-      // 1. Authoritative Live Fetch (Eliminates Fuzzy / Non-Repeatable Reads)
+      // 1. Authoritative Live Fetch (reuse immediately prefetched detail from applyWorkflowAction when available)
       HcpProfileSubmission fullSub = submission;
-      try {
-        fullSub = await fetchSubmissionDetail(subName);
-        AppLogger.d('ApiService', '[APPROVE] Authoritative live submission fetched for $subName: state=${fullSub.workflowState}, hcpName=${fullSub.hcpName}');
-      } catch (e) {
-        AppLogger.d('ApiService', '[APPROVE] Warning: Could not fetch fresh submission detail: $e. Using local snapshot.');
+      if (_prefetchedWorkflowDetail != null && _prefetchedWorkflowDetail!.name == subName) {
+        fullSub = _prefetchedWorkflowDetail!;
+        AppLogger.d('ApiService', '[APPROVE] Reusing freshly fetched authoritative detail for $subName: state=${fullSub.workflowState}, hcpName=${fullSub.hcpName}');
+      } else {
+        try {
+          fullSub = await fetchSubmissionDetail(subName);
+          AppLogger.d('ApiService', '[APPROVE] Authoritative live submission fetched for $subName: state=${fullSub.workflowState}, hcpName=${fullSub.hcpName}');
+        } catch (e) {
+          AppLogger.d('ApiService', '[APPROVE] Warning: Could not fetch fresh submission detail: $e. Using local snapshot.');
+        }
       }
 
       // Idempotency Verification: If already approved or submitted, no-op immediately
@@ -12240,6 +12572,22 @@ class ApiService extends ChangeNotifier {
       }
       AppLogger.d('ApiService', '[APPROVE] Starting approval for $subName, hcpName=$effectiveHcpId, isNewDoctor=$isNewDoctor');
 
+      // Kick off territory resolution concurrently with Phase 1 so Phase 2 waits 0 extra RTTs
+      final submittingUser = (fullSub.userId != null && fullSub.userId!.trim().isNotEmpty)
+          ? fullSub.userId!.trim()
+          : ((fullSub.medrepEmail != null && fullSub.medrepEmail!.trim().isNotEmpty)
+              ? fullSub.medrepEmail!.trim()
+              : (fullSub.owner ?? loggedInEmail ?? ''));
+      final targetProg = (fullSub.accountOrProgram != null && fullSub.accountOrProgram!.trim().isNotEmpty)
+          ? fullSub.accountOrProgram!.trim()
+          : selectedProgram;
+      final territoryFuture = resolveUserTerritory(
+        userEmail: submittingUser,
+        program: targetProg,
+        currentTerritory: fullSub.territory,
+        currentSalesPerson: fullSub.salesPerson,
+      );
+
       // ─────────────────────────────────────────────────────────────
       // PHASE 1: DOCTOR MASTER PROVISIONING (HCP DOCTYPE)
       // ─────────────────────────────────────────────────────────────
@@ -12254,7 +12602,7 @@ class ApiService extends ChangeNotifier {
               final checkUrl = Uri.parse(
                 '$baseUrl/api/resource/HCP?filters=[["first_name","=","${Uri.encodeComponent(fName)}"],["last_name","=","${Uri.encodeComponent(lName)}"]]&fields=["name"]&limit=1',
               );
-              final checkResp = await http.get(checkUrl, headers: _headers);
+              final checkResp = await http.get(checkUrl, headers: _headers).timeout(const Duration(seconds: 10));
               if (checkResp.statusCode == 200) {
                 final checkBody = jsonDecode(checkResp.body);
                 final List<dynamic> checkData = checkBody['data'] ?? [];
@@ -12461,27 +12809,13 @@ class ApiService extends ChangeNotifier {
           ? fullSub.hcpFullName!
           : (docParts.isNotEmpty ? docParts.join(' ') : '${fullSub.firstName ?? ''} ${fullSub.lastName ?? ''}'.trim());
 
-      final submittingUser = (fullSub.userId != null && fullSub.userId!.trim().isNotEmpty)
-          ? fullSub.userId!.trim()
-          : ((fullSub.medrepEmail != null && fullSub.medrepEmail!.trim().isNotEmpty)
-              ? fullSub.medrepEmail!.trim()
-              : (fullSub.owner ?? loggedInEmail ?? ''));
-
-      final targetProg = (fullSub.accountOrProgram != null && fullSub.accountOrProgram!.trim().isNotEmpty)
-          ? fullSub.accountOrProgram!.trim()
-          : selectedProgram;
-
-      final resolvedTerritory = await resolveUserTerritory(
-        userEmail: submittingUser,
-        program: targetProg,
-        currentTerritory: fullSub.territory,
-        currentSalesPerson: fullSub.salesPerson,
-      );
+      final resolvedTerritory = await territoryFuture;
 
       // Keep HCP Profile Submission synchronized with accurate territory & manager
       if (fullSub.territory != resolvedTerritory.territoryCode ||
           fullSub.salesPerson != resolvedTerritory.territoryManager) {
         try {
+          await ensureCsrfToken();
           final patchUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(subName)}');
           await http.put(
             patchUrl,
@@ -12490,7 +12824,7 @@ class ApiService extends ChangeNotifier {
               'territory': resolvedTerritory.territoryCode,
               'sales_person': resolvedTerritory.territoryManager,
             }),
-          );
+          ).timeout(const Duration(seconds: 10));
         } catch (e) {
           AppLogger.d('ApiService', '[APPROVE] Non-blocking submission territory sync notice: $e');
         }
@@ -12566,7 +12900,7 @@ class ApiService extends ChangeNotifier {
       Map<String, dynamic> liveDoc = {};
       try {
         final getUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(subName)}');
-        final getResp = await http.get(getUrl, headers: _headers);
+        final getResp = await http.get(getUrl, headers: _headers).timeout(const Duration(seconds: 10));
         if (getResp.statusCode == 200) {
           liveDoc = jsonDecode(getResp.body)['data'] ?? {};
         }
@@ -12593,27 +12927,47 @@ class ApiService extends ChangeNotifier {
               : 'Existing HCP');
       liveDoc['profile_action'] = preservedProfileAction;
 
+      await ensureCsrfToken();
+
       bool workflowApplied = false;
+      Map<String, dynamic>? confirmedApprovedDoc;
       final possibleActions = ['Approve', 'Approved', 'Approve Submission'];
       for (var actionName in possibleActions) {
         if (workflowApplied) break;
         try {
           final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
-          final wfResp = await http.post(
+          final wfBodyPayload = jsonEncode({
+            'doc': liveDoc.isNotEmpty ? liveDoc : {
+              'doctype': 'HCP Profile Submission',
+              'name': subName,
+              'hcp_name': effectiveHcpId,
+              'profile_action': preservedProfileAction,
+            },
+            'action': actionName,
+          });
+          var wfResp = await http.post(
             wfUrl,
             headers: _headers,
-            body: jsonEncode({
-              'doc': liveDoc.isNotEmpty ? liveDoc : {
-                'doctype': 'HCP Profile Submission',
-                'name': subName,
-                'hcp_name': effectiveHcpId,
-                'profile_action': preservedProfileAction,
-              },
-              'action': actionName,
-            }),
-          );
+            body: wfBodyPayload,
+          ).timeout(const Duration(seconds: 12));
+          if (wfResp.statusCode == 400 && wfResp.body.contains('CSRFTokenError')) {
+            _csrfToken = null;
+            await ensureCsrfToken();
+            wfResp = await http.post(
+              wfUrl,
+              headers: _headers,
+              body: wfBodyPayload,
+            ).timeout(const Duration(seconds: 12));
+          }
           if (wfResp.statusCode == 200) {
             workflowApplied = true;
+            try {
+              final decoded = jsonDecode(wfResp.body);
+              final msg = decoded is Map ? (decoded['message'] ?? decoded['data']) : null;
+              if (msg is Map) {
+                confirmedApprovedDoc = Map<String, dynamic>.from(msg);
+              }
+            } catch (_) {}
           }
         } catch (e) {
           AppLogger.d('ApiService', '[APPROVE] apply_workflow action="$actionName" notice: $e');
@@ -12638,7 +12992,7 @@ class ApiService extends ChangeNotifier {
                 'application_status': 'Applied',
               },
             }),
-          );
+          ).timeout(const Duration(seconds: 12));
           if (svResp.statusCode == 200) workflowApplied = true;
         } catch (_) {}
       }
@@ -12658,29 +13012,33 @@ class ApiService extends ChangeNotifier {
               'application_status': 'Applied',
               'docstatus': 1,
             }),
-          );
+          ).timeout(const Duration(seconds: 12));
         } catch (_) {}
       }
 
       // ─────────────────────────────────────────────────────────────
       // PHASE 4: LOCAL CACHE SYNCHRONIZATION
       // ─────────────────────────────────────────────────────────────
-      try {
-        final cache = await _readFromCache('submissions_cache.json');
-        if (cache != null) {
-          final List<dynamic> list = jsonDecode(cache);
-          final idx = list.indexWhere((item) => item['name'] == subName);
-          if (idx != -1) {
-            list[idx]['workflow_state'] = 'Approved';
-            list[idx]['status'] = 'Approved';
-            list[idx]['application_status'] = 'Applied';
-            list[idx]['docstatus'] = 1;
-            list[idx]['hcp_name'] = effectiveHcpId;
-            list[idx]['profile_action'] = preservedProfileAction;
-            await _writeToCache('submissions_cache.json', jsonEncode(list));
-          }
-        }
-      } catch (_) {}
+      final approvedSnapshot = confirmedApprovedDoc != null
+          ? HcpProfileSubmission.fromJson({
+              ...confirmedApprovedDoc,
+              'workflow_state': 'Approved',
+              'application_status': 'Applied',
+              'docstatus': 1,
+              'hcp_name': effectiveHcpId,
+              'profile_action': preservedProfileAction,
+            })
+          : fullSub.copyWith(
+              hcpName: effectiveHcpId,
+              profileAction: preservedProfileAction,
+              workflowState: 'Approved',
+              status: 'Approved',
+              applicationStatus: 'Applied',
+              docstatus: 1,
+            );
+      _lastApprovedSubmissionResult = approvedSnapshot;
+      await _updateSubmissionInLocalCache(approvedSnapshot);
+      invalidateResourceCaches(submissions: true, doctors: true, accounts: true);
 
     } finally {
       if (lockedHcpId != null) {
@@ -12726,15 +13084,15 @@ class ApiService extends ChangeNotifier {
         return workflowHttpOverrideForTesting!(method, targetUri, bodyMap);
       }
       if (method == 'GET') {
-        return http.get(targetUri, headers: _headers).timeout(const Duration(seconds: 25));
+        return http.get(targetUri, headers: _headers).timeout(const Duration(seconds: 12));
       }
       await ensureCsrfToken();
       Future<http.Response> dispatch() {
         final encoded = jsonEncode(bodyMap ?? const <String, dynamic>{});
         if (method == 'PUT') {
-          return http.put(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+          return http.put(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 12));
         }
-        return http.post(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+        return http.post(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 12));
       }
 
       var resp = await dispatch();
@@ -12767,56 +13125,98 @@ class ApiService extends ChangeNotifier {
       return wf == 'rejected' || wf.contains('reject');
     }
 
-    // 0. Fetch authoritative server snapshot; short-circuit if already Rejected
-    Map<String, dynamic>? liveDoc = await fetchFreshDoc();
+    // 0. Fetch authoritative server snapshot (reuse immediately prefetched detail when coming from applyWorkflowAction)
+    Map<String, dynamic>? liveDoc;
+    if (workflowHttpOverrideForTesting == null &&
+        _prefetchedWorkflowDetail != null &&
+        _prefetchedWorkflowDetail!.name == submissionName) {
+      liveDoc = _prefetchedWorkflowDetail!.toJson();
+      liveDoc['name'] = submissionName;
+    } else {
+      liveDoc = await fetchFreshDoc();
+    }
     if (isDocRejected(liveDoc)) {
       workflowApplied = true;
     }
 
-    // 1. Pre-arm BEFORE apply_workflow('Reject'):
+    // 1. Pre-arm BEFORE apply_workflow('Reject') in a single batched set_value call (with safe single-field fallback):
     //    - Ensure profile_action == 'New HCP' when hcp_name is blank (matches WF condition)
     //    - Set application_status = 'Applied' (prevents ERPNext sync_submission() 417 "HCP None not found")
     //    - Save rejection_reason BEFORE entering Rejected (prevents ERPNext Rejected->Rejected 404 hook)
     if (!workflowApplied) {
       final liveHcpName = (liveDoc?['hcp_name'] ?? submission?.hcpName ?? '').toString().trim();
       final liveProfileAction = (liveDoc?['profile_action'] ?? submission?.profileAction ?? '').toString().trim();
-      if (liveHcpName.isEmpty && liveProfileAction != 'New HCP') {
-        try {
-          await sendHttp('POST', setValueUrl, {
-            'doctype': 'HCP Profile Submission',
-            'name': submissionName,
-            'fieldname': 'profile_action',
-            'value': 'New HCP',
-          });
-        } catch (e) {
-          AppLogger.d('ApiService', '[REJECT] Pre-arm profile_action notice: $e');
-        }
-      }
+      final bool needsNewHcpAction = liveHcpName.isEmpty && liveProfileAction != 'New HCP';
 
+      final preArmFields = <String, dynamic>{
+        'application_status': 'Applied',
+        if (trimmedRemarks.isNotEmpty) 'rejection_reason': trimmedRemarks,
+        if (needsNewHcpAction) 'profile_action': 'New HCP',
+      };
+
+      bool batchedPreArmOk = false;
       try {
         final armResp = await sendHttp('POST', setValueUrl, {
           'doctype': 'HCP Profile Submission',
           'name': submissionName,
-          'fieldname': 'application_status',
-          'value': 'Applied',
+          'fieldname': preArmFields,
         });
-        if (armResp.statusCode != 200) {
-          AppLogger.w('ApiService', '[REJECT] Pre-arm application_status returned HTTP ${armResp.statusCode}');
+        if (armResp.statusCode == 200) {
+          batchedPreArmOk = true;
+          try {
+            final armBody = jsonDecode(armResp.body);
+            final armMsg = armBody is Map ? armBody['message'] : null;
+            if (armMsg is Map && armMsg['modified'] != null) {
+              liveDoc = {
+                if (liveDoc != null) ...liveDoc,
+                ...Map<String, dynamic>.from(armMsg),
+              };
+            }
+          } catch (_) {}
         }
       } catch (e) {
-        AppLogger.w('ApiService', '[REJECT] Pre-arm application_status error: $e');
+        AppLogger.w('ApiService', '[REJECT] Batched pre-arm notice: $e');
       }
 
-      if (trimmedRemarks.isNotEmpty) {
+      if (!batchedPreArmOk) {
+        if (needsNewHcpAction) {
+          try {
+            await sendHttp('POST', setValueUrl, {
+              'doctype': 'HCP Profile Submission',
+              'name': submissionName,
+              'fieldname': 'profile_action',
+              'value': 'New HCP',
+            });
+          } catch (e) {
+            AppLogger.d('ApiService', '[REJECT] Pre-arm profile_action notice: $e');
+          }
+        }
+
         try {
-          await sendHttp('POST', setValueUrl, {
+          final armResp = await sendHttp('POST', setValueUrl, {
             'doctype': 'HCP Profile Submission',
             'name': submissionName,
-            'fieldname': 'rejection_reason',
-            'value': trimmedRemarks,
+            'fieldname': 'application_status',
+            'value': 'Applied',
           });
+          if (armResp.statusCode != 200) {
+            AppLogger.w('ApiService', '[REJECT] Pre-arm application_status returned HTTP ${armResp.statusCode}');
+          }
         } catch (e) {
-          AppLogger.d('ApiService', '[REJECT] Pre-save rejection_reason notice: $e');
+          AppLogger.w('ApiService', '[REJECT] Pre-arm application_status error: $e');
+        }
+
+        if (trimmedRemarks.isNotEmpty) {
+          try {
+            await sendHttp('POST', setValueUrl, {
+              'doctype': 'HCP Profile Submission',
+              'name': submissionName,
+              'fieldname': 'rejection_reason',
+              'value': trimmedRemarks,
+            });
+          } catch (e) {
+            AppLogger.d('ApiService', '[REJECT] Pre-save rejection_reason notice: $e');
+          }
         }
       }
 
@@ -12961,21 +13361,21 @@ class ApiService extends ChangeNotifier {
       throw Exception('Failed to reject submission: ${lastFailure ?? 'Server rejected the workflow request.'}');
     }
 
-    // 4. Post non-blocking Frappe timeline comment so remarks are always visible even if
-    //    the target ERPNext site does not have custom field 'rejection_reason'
+    // 4. Post non-blocking Frappe timeline comment in background so remarks are always visible
+    //    without blocking the rejection dialog from closing.
     if (trimmedRemarks.isNotEmpty && workflowHttpOverrideForTesting == null) {
-      try {
-        await addSubmissionComment(
+      unawaited(
+        addSubmissionComment(
           submissionName: submissionName,
           content: trimmedRemarks,
-        );
-      } catch (e) {
-        AppLogger.d('ApiService', '[REJECT] addSubmissionComment notice: $e');
-      }
+        ).catchError((_) => false),
+      );
     }
 
     // 5. Build authoritative final HcpProfileSubmission (docstatus=0, Rejected -> editable by MedRep)
-    liveDoc = await fetchFreshDoc() ?? liveDoc;
+    if (!isDocRejected(liveDoc)) {
+      liveDoc = await fetchFreshDoc() ?? liveDoc;
+    }
     HcpProfileSubmission freshSub;
     if (liveDoc != null) {
       final rawData = Map<String, dynamic>.from(liveDoc);
@@ -13000,8 +13400,9 @@ class ApiService extends ChangeNotifier {
           : (loggedInEmail ?? 'Manager'),
     );
 
-    // 6. Update local cache immediately
+    // 6. Update local cache & invalidate freshness timestamp immediately
     await _updateSubmissionInLocalCache(freshSub);
+    invalidateResourceCaches(submissions: true);
     return freshSub;
   }
 
@@ -13012,6 +13413,7 @@ class ApiService extends ChangeNotifier {
   }) async {
     if (_isOffline) return false;
     try {
+      await ensureCsrfToken();
       final url = Uri.parse('$baseUrl/api/method/frappe.desk.form.utils.add_comment');
       final authorName = (loggedInFullName != null && loggedInFullName!.trim().isNotEmpty)
           ? loggedInFullName!.trim()
@@ -13028,7 +13430,7 @@ class ApiService extends ChangeNotifier {
           'comment_email': authorEmail,
           'comment_by': authorName,
         }),
-      );
+      ).timeout(const Duration(seconds: 8));
       if (resp.statusCode == 200) {
         AppLogger.d('ApiService', '[COMMENT] Successfully added comment to $submissionName');
         return true;
@@ -13250,14 +13652,35 @@ class ApiService extends ChangeNotifier {
     return [];
   }
 
-  /// Retrieve list of Specializations with multi-tier cache & local fallback
+  /// Retrieve list of Specializations with multi-tier cache, single-flight coalescing & local fallback
   Future<List<Specialization>> fetchSpecializations() async {
     final bool isDental = AppConfig.isDentalApp;
+    final String cacheKey = 'specializations_$_variantCacheTag';
+    if (!_isOffline &&
+        _cachedSpecializations.isNotEmpty &&
+        _isCacheFresh(cacheKey, _specializationsCacheTtl)) {
+      return _cachedSpecializations;
+    }
+    if (!_isOffline) {
+      return _coalescedFetch<List<Specialization>>(
+        cacheKey,
+        () => _fetchSpecializationsInternal(isDental: isDental, cacheKey: cacheKey),
+      );
+    }
+    return _fetchSpecializationsInternal(isDental: isDental, cacheKey: cacheKey);
+  }
+
+  Future<List<Specialization>> _fetchSpecializationsInternal({
+    required bool isDental,
+    required String cacheKey,
+  }) async {
     final String specCacheFile = isDental ? 'dental_specializations_cache.json' : 'specializations_cache.json';
 
     List<Specialization> applyScope(List<Specialization> rawList) {
       LocationResolver.registerSpecializations(rawList);
-      return SpecializationFilter.applyVariantScope(rawList);
+      final scoped = SpecializationFilter.applyVariantScope(rawList);
+      _cachedSpecializations = scoped;
+      return scoped;
     }
 
     if (_isOffline) {
@@ -13300,6 +13723,7 @@ class ApiService extends ChangeNotifier {
         if (dataList.isNotEmpty || isDental) {
           final rawList = dataList.map((json) => Specialization.fromJson(json)).toList();
           final list = applyScope(rawList);
+          _markCacheFresh(cacheKey);
           await _writeToCache(
             specCacheFile,
             jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
@@ -13319,6 +13743,7 @@ class ApiService extends ChangeNotifier {
         if (dataList.isNotEmpty || isDental) {
           final rawList = dataList.map((json) => Specialization.fromJson(json)).toList();
           final list = applyScope(rawList);
+          _markCacheFresh(cacheKey);
           await _writeToCache(
             specCacheFile,
             jsonEncode(isDental ? list.map((e) => e.toJson()).toList() : dataList),
@@ -13356,14 +13781,30 @@ class ApiService extends ChangeNotifier {
     }
   }
 
-  /// Retrieve list of PSGC Locations
+  /// Retrieve list of PSGC Locations (single-flight coalesced & TTL cached)
   Future<List<PsgcLocation>> fetchPsgcLocations() async {
+    if (!_isOffline &&
+        _cachedPsgcLocations.isNotEmpty &&
+        _isCacheFresh('psgc_locations', _psgcLocationsCacheTtl)) {
+      return _cachedPsgcLocations;
+    }
+    if (!_isOffline) {
+      return _coalescedFetch<List<PsgcLocation>>(
+        'psgc_locations',
+        _fetchPsgcLocationsInternal,
+      );
+    }
+    return _fetchPsgcLocationsInternal();
+  }
+
+  Future<List<PsgcLocation>> _fetchPsgcLocationsInternal() async {
     if (_isOffline) {
       final cache = await _readFromCache('psgc_locations_cache.json');
       if (cache != null) {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
           final list = dataList.map((json) => PsgcLocation.fromJson(json)).toList();
+          _cachedPsgcLocations = list;
           LocationResolver.registerPsgcLocations(list);
           return list;
         } catch (_) {}
@@ -13372,21 +13813,24 @@ class ApiService extends ChangeNotifier {
         final localData = await rootBundle.loadString('assets/data/psgc_locations.json');
         final List<dynamic> dataList = jsonDecode(localData);
         final list = dataList.map((json) => PsgcLocation.fromJson(json)).toList();
+        _cachedPsgcLocations = list;
         LocationResolver.registerPsgcLocations(list);
         return list;
       } catch (_) {}
-      return [];
+      return _cachedPsgcLocations;
     }
     final url = Uri.parse(
       '$baseUrl/api/resource/PSGC%20Location?fields=["name","location_label","location_type","parent_psgc_location","psgc_code","is_group"]&filters=[["location_type","in",["Region","Province","City"]]]&limit_page_length=5000&limit=5000',
     );
     try {
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 12));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
         await _writeToCache('psgc_locations_cache.json', jsonEncode(dataList));
         final list = dataList.map((json) => PsgcLocation.fromJson(json)).toList();
+        _cachedPsgcLocations = list;
+        _markCacheFresh('psgc_locations');
         LocationResolver.registerPsgcLocations(list);
         return list;
       } else {
@@ -13399,6 +13843,7 @@ class ApiService extends ChangeNotifier {
         try {
           final List<dynamic> dataList = jsonDecode(cache);
           final list = dataList.map((json) => PsgcLocation.fromJson(json)).toList();
+          _cachedPsgcLocations = list;
           LocationResolver.registerPsgcLocations(list);
           return list;
         } catch (_) {}
@@ -13407,6 +13852,7 @@ class ApiService extends ChangeNotifier {
         final localData = await rootBundle.loadString('assets/data/psgc_locations.json');
         final List<dynamic> dataList = jsonDecode(localData);
         final list = dataList.map((json) => PsgcLocation.fromJson(json)).toList();
+        _cachedPsgcLocations = list;
         LocationResolver.registerPsgcLocations(list);
         return list;
       } catch (_) {}
@@ -13571,6 +14017,22 @@ class ApiService extends ChangeNotifier {
       return filtered;
     }
 
+    if (!_isOffline &&
+        _cachedSurveyTemplates.isNotEmpty &&
+        _isCacheFresh('survey_templates', _surveyTemplatesCacheTtl)) {
+      return _cachedSurveyTemplates;
+    }
+
+    if (!_isOffline) {
+      return _coalescedFetch<List<HcpSurveyTemplate>>(
+        'survey_templates',
+        _fetchSurveyTemplatesInternal,
+      );
+    }
+    return _fetchSurveyTemplatesInternal();
+  }
+
+  Future<List<HcpSurveyTemplate>> _fetchSurveyTemplatesInternal() async {
     Future<List<HcpSurveyTemplate>> readCachedTemplates() async {
       final cache = await _readFromCache('survey_templates_cache.json');
       if (cache != null) {
@@ -13629,56 +14091,58 @@ class ApiService extends ChangeNotifier {
     }
 
     if (rawHeaders.isNotEmpty) {
-      final List<HcpSurveyTemplate> templates = [];
-      for (final item in rawHeaders) {
-        if (item is! Map) continue;
-        final itemMap = Map<String, dynamic>.from(item);
-        final docName = (itemMap['name'] ?? '').toString().trim();
-        HcpSurveyTemplate parsed = HcpSurveyTemplate.fromJson(itemMap);
-        if (docName.isNotEmpty) {
-          bool detailLoaded = false;
-          try {
-            final detailUrl = Uri.parse(
-              '$baseUrl/api/resource/HCP%20Survey%20Template/${Uri.encodeComponent(docName)}',
-            );
-            final detailResp = await http.get(detailUrl, headers: _headers).timeout(const Duration(seconds: 15));
-            if (detailResp.statusCode == 200) {
-              final detailBody = jsonDecode(detailResp.body);
-              if (detailBody is Map && detailBody['data'] is Map) {
-                parsed = HcpSurveyTemplate.fromJson(
-                  Map<String, dynamic>.from(detailBody['data'] as Map),
-                );
-                detailLoaded = true;
-              }
-            }
-          } catch (e) {
-            AppLogger.d('ApiService', 'Fetch survey template detail ($docName) error: $e');
-          }
-          if (!detailLoaded) {
+      // Fetch all template details in parallel instead of a slow sequential loop
+      final resolvedTemplates = await Future.wait<HcpSurveyTemplate?>(
+        rawHeaders.whereType<Map>().map((rawItem) async {
+          final itemMap = Map<String, dynamic>.from(rawItem);
+          final docName = (itemMap['name'] ?? '').toString().trim();
+          HcpSurveyTemplate parsed = HcpSurveyTemplate.fromJson(itemMap);
+          if (docName.isNotEmpty) {
+            bool detailLoaded = false;
             try {
-              final rpcDetailUrl = Uri.parse(
-                '$baseUrl/api/method/frappe.client.get?doctype=HCP%20Survey%20Template&name=${Uri.encodeComponent(docName)}',
+              final detailUrl = Uri.parse(
+                '$baseUrl/api/resource/HCP%20Survey%20Template/${Uri.encodeComponent(docName)}',
               );
-              final rpcDetailResp = await http.get(rpcDetailUrl, headers: _headers).timeout(const Duration(seconds: 15));
-              if (rpcDetailResp.statusCode == 200) {
-                final detailBody = jsonDecode(rpcDetailResp.body);
-                final docData = detailBody is Map ? (detailBody['message'] ?? detailBody['data']) : null;
-                if (docData is Map) {
-                  parsed = HcpSurveyTemplate.fromJson(Map<String, dynamic>.from(docData));
+              final detailResp = await http.get(detailUrl, headers: _headers).timeout(const Duration(seconds: 10));
+              if (detailResp.statusCode == 200) {
+                final detailBody = jsonDecode(detailResp.body);
+                if (detailBody is Map && detailBody['data'] is Map) {
+                  parsed = HcpSurveyTemplate.fromJson(
+                    Map<String, dynamic>.from(detailBody['data'] as Map),
+                  );
+                  detailLoaded = true;
                 }
               }
             } catch (e) {
-              AppLogger.d('ApiService', 'Fetch survey template detail RPC ($docName) error: $e');
+              AppLogger.d('ApiService', 'Fetch survey template detail ($docName) error: $e');
+            }
+            if (!detailLoaded) {
+              try {
+                final rpcDetailUrl = Uri.parse(
+                  '$baseUrl/api/method/frappe.client.get?doctype=HCP%20Survey%20Template&name=${Uri.encodeComponent(docName)}',
+                );
+                final rpcDetailResp = await http.get(rpcDetailUrl, headers: _headers).timeout(const Duration(seconds: 10));
+                if (rpcDetailResp.statusCode == 200) {
+                  final detailBody = jsonDecode(rpcDetailResp.body);
+                  final docData = detailBody is Map ? (detailBody['message'] ?? detailBody['data']) : null;
+                  if (docData is Map) {
+                    parsed = HcpSurveyTemplate.fromJson(Map<String, dynamic>.from(docData));
+                  }
+                }
+              } catch (e) {
+                AppLogger.d('ApiService', 'Fetch survey template detail RPC ($docName) error: $e');
+              }
             }
           }
-        }
-        if (parsed.isActive && parsed.docstatus != 2) {
-          templates.add(parsed);
-        }
-      }
+          return (parsed.isActive && parsed.docstatus != 2) ? parsed : null;
+        }),
+      );
+      final List<HcpSurveyTemplate> templates =
+          resolvedTemplates.whereType<HcpSurveyTemplate>().toList();
       // Prefer submitted templates (docstatus=1) before draft templates (docstatus=0)
       templates.sort((a, b) => b.docstatus.compareTo(a.docstatus));
       _cachedSurveyTemplates = templates;
+      _markCacheFresh('survey_templates');
       await _writeToCache(
         'survey_templates_cache.json',
         jsonEncode(templates.map((t) => t.toJson()).toList()),
@@ -14080,8 +14544,20 @@ class ApiService extends ChangeNotifier {
     }
   }
 
-  /// Retrieve list of HCP Types (used as Link values for hcp_type field) with cache & local fallback
+  /// Retrieve list of HCP Types (used as Link values for hcp_type field) with TTL cache & local fallback
   Future<List<HcpType>> fetchHcpTypes() async {
+    if (!_isOffline &&
+        _cachedHcpTypes.isNotEmpty &&
+        _isCacheFresh('hcp_types', _hcpTypesCacheTtl)) {
+      return _cachedHcpTypes;
+    }
+    if (!_isOffline) {
+      return _coalescedFetch<List<HcpType>>('hcp_types', _fetchHcpTypesInternal);
+    }
+    return _fetchHcpTypesInternal();
+  }
+
+  Future<List<HcpType>> _fetchHcpTypesInternal() async {
     if (_isOffline) {
       final cache = await _readFromCache('hcp_types_cache.json');
       if (cache != null) {
@@ -14089,6 +14565,7 @@ class ApiService extends ChangeNotifier {
           final List<dynamic> dataList = jsonDecode(cache);
           if (dataList.isNotEmpty) {
             final list = dataList.map((json) => HcpType.fromJson(json)).toList();
+            _cachedHcpTypes = list;
             LocationResolver.registerHcpTypes(list);
             return list;
           }
@@ -14098,6 +14575,7 @@ class ApiService extends ChangeNotifier {
         final String localData = await rootBundle.loadString('assets/hcp_types.json');
         final List<dynamic> dataList = jsonDecode(localData);
         final list = dataList.map((json) => HcpType.fromJson(json)).toList();
+        _cachedHcpTypes = list;
         LocationResolver.registerHcpTypes(list);
         return list;
       } catch (err) {
@@ -14107,6 +14585,7 @@ class ApiService extends ChangeNotifier {
           HcpType(name: 'HCP-TYPE-02', typeName: 'Resident', description: 'About this type'),
           HcpType(name: 'HCP-TYPE-03', typeName: 'Fellow', description: 'About this type'),
         ];
+        _cachedHcpTypes = list;
         LocationResolver.registerHcpTypes(list);
         return list;
       }
@@ -14116,13 +14595,15 @@ class ApiService extends ChangeNotifier {
       '$baseUrl/api/resource/HCP%20Type?fields=["name","hcp_type","description"]&limit_page_length=100',
     );
     try {
-      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 15));
+      final response = await http.get(url, headers: _headers).timeout(const Duration(seconds: 12));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final List<dynamic> dataList = body['data'] ?? [];
         if (dataList.isNotEmpty) {
           await _writeToCache('hcp_types_cache.json', jsonEncode(dataList));
           final list = dataList.map((json) => HcpType.fromJson(json)).toList();
+          _cachedHcpTypes = list;
+          _markCacheFresh('hcp_types');
           LocationResolver.registerHcpTypes(list);
           return list;
         }
@@ -14132,13 +14613,15 @@ class ApiService extends ChangeNotifier {
       final rpcUrl = Uri.parse(
         '$baseUrl/api/method/frappe.client.get_list?doctype=HCP%20Type&fields=["name","hcp_type","description"]&limit_page_length=100',
       );
-      final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 15));
+      final rpcResp = await http.get(rpcUrl, headers: _headers).timeout(const Duration(seconds: 12));
       if (rpcResp.statusCode == 200) {
         final body = jsonDecode(rpcResp.body);
         final List<dynamic> dataList = (body['message'] is List) ? body['message'] : (body['data'] ?? []);
         if (dataList.isNotEmpty) {
           await _writeToCache('hcp_types_cache.json', jsonEncode(dataList));
           final list = dataList.map((json) => HcpType.fromJson(json)).toList();
+          _cachedHcpTypes = list;
+          _markCacheFresh('hcp_types');
           LocationResolver.registerHcpTypes(list);
           return list;
         }
@@ -14154,6 +14637,7 @@ class ApiService extends ChangeNotifier {
         final List<dynamic> dataList = jsonDecode(cache);
         if (dataList.isNotEmpty) {
           final list = dataList.map((json) => HcpType.fromJson(json)).toList();
+          _cachedHcpTypes = list;
           LocationResolver.registerHcpTypes(list);
           return list;
         }
@@ -14164,6 +14648,7 @@ class ApiService extends ChangeNotifier {
       final String localData = await rootBundle.loadString('assets/hcp_types.json');
       final List<dynamic> dataList = jsonDecode(localData);
       final list = dataList.map((json) => HcpType.fromJson(json)).toList();
+      _cachedHcpTypes = list;
       LocationResolver.registerHcpTypes(list);
       return list;
     } catch (err) {
@@ -14173,6 +14658,7 @@ class ApiService extends ChangeNotifier {
         HcpType(name: 'HCP-TYPE-02', typeName: 'Resident', description: 'About this type'),
         HcpType(name: 'HCP-TYPE-03', typeName: 'Fellow', description: 'About this type'),
       ];
+      _cachedHcpTypes = list;
       LocationResolver.registerHcpTypes(list);
       return list;
     }
@@ -14207,12 +14693,21 @@ class ApiService extends ChangeNotifier {
     return rows;
   }
 
-  /// Retrieve list of Sales Persons from ERPNext with progressive fallbacks & local caching
+  /// Retrieve list of Sales Persons from ERPNext with progressive fallbacks, coalescing & local caching
   Future<List<Map<String, dynamic>>> fetchSalesPersons({bool forceRefresh = false}) async {
     if (!forceRefresh && _salesPersonsLoadedFromServer && _salesPersons.isNotEmpty) {
       return _salesPersons;
     }
+    if (!forceRefresh && !_isOffline && _sessionCookie != null) {
+      return _coalescedFetch<List<Map<String, dynamic>>>(
+        'sales_persons',
+        () => _fetchSalesPersonsInternal(),
+      );
+    }
+    return _fetchSalesPersonsInternal();
+  }
 
+  Future<List<Map<String, dynamic>>> _fetchSalesPersonsInternal() async {
     if (!_isOffline && _sessionCookie != null) {
       const fieldsParam = '["name","sales_person_name","parent_sales_person","employee","is_group"]';
       List<Map<String, dynamic>> fetched = [];
@@ -14314,12 +14809,21 @@ class ApiService extends ChangeNotifier {
     return _salesPersons;
   }
 
-  /// Retrieve list of rich Territory Info with progressive field-stripping & RPC fallbacks
+  /// Retrieve list of rich Territory Info with progressive field-stripping, coalescing & RPC fallbacks
   Future<List<TerritoryInfo>> fetchTerritoryInfos({bool forceRefresh = false}) async {
     if (!forceRefresh && _territoryInfosLoadedFromServer && _territoryInfos.isNotEmpty) {
       return _territoryInfos;
     }
+    if (!forceRefresh && !_isOffline && _sessionCookie != null) {
+      return _coalescedFetch<List<TerritoryInfo>>(
+        'territory_infos',
+        () => _fetchTerritoryInfosInternal(),
+      );
+    }
+    return _fetchTerritoryInfosInternal();
+  }
 
+  Future<List<TerritoryInfo>> _fetchTerritoryInfosInternal() async {
     if (!_isOffline && _sessionCookie != null) {
       const fieldTiers = <List<String>>[
         ['name', 'territory_name', 'territory_manager', 'parent_territory', 'is_group', 'custom_user_id', 'custom_account_or_program'],
@@ -15500,8 +16004,20 @@ class ApiService extends ChangeNotifier {
     return leaves.isNotEmpty ? leaves.map((t) => t.name).toList() : infos.map((t) => t.name).toList();
   }
 
-  /// Retrieve list of Programs / Branches from ERPNext (with offline disk cache)
+  /// Retrieve list of Programs / Branches from ERPNext (with TTL cache, coalescing & offline disk cache)
   Future<List<String>> fetchPrograms() async {
+    if (!_isOffline &&
+        availablePrograms.isNotEmpty &&
+        _isCacheFresh('programs', _programsCacheTtl)) {
+      return availablePrograms;
+    }
+    if (!_isOffline) {
+      return _coalescedFetch<List<String>>('programs', _fetchProgramsInternal);
+    }
+    return _fetchProgramsInternal();
+  }
+
+  Future<List<String>> _fetchProgramsInternal() async {
     List<String> mergeCurrentBranch(List<String> base) {
       final list = List<String>.from(base);
       final empBranch = (employeeBranch ?? '').trim();
@@ -15562,6 +16078,7 @@ class ApiService extends ChangeNotifier {
       }
       if (list.isNotEmpty) {
         availablePrograms = mergeCurrentBranch(list);
+        _markCacheFresh('programs');
         await _writeToCache('programs_cache.json', jsonEncode(availablePrograms));
         return availablePrograms;
       }

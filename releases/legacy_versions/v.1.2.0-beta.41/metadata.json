@@ -1,0 +1,17 @@
+{
+  "version": "v.1.2.0-beta.41",
+  "versionName": "1.2.0",
+  "buildNumber": 77,
+  "releaseDate": "2026-12-14",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.41",
+  "binariesDeferred": true,
+  "highlights": [
+    "Faster profile submission via parallel photo uploads, warm cached lookups, and eliminating duplicate server round-trips",
+    "Faster manager approval and rejection with immediate UI response, clear progress feedback, and strict network timeouts",
+    "Near-instant switching between app screens using warm cached data with subtle non-blocking background refresh",
+    "Lighter and faster submission list loading by loading full signature images on-demand only when opening a record"
+  ]
+}
