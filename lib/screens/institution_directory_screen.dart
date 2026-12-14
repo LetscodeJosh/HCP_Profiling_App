@@ -45,6 +45,7 @@ class InstitutionDirectoryScreen extends StatefulWidget {
 
 class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen> {
   bool _isLoading = true;
+  bool _isRefreshing = false;
 
   // Filter & Sort State (matching HCP Profile Submission exactly)
   bool _showFilters = true;
@@ -100,9 +101,18 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
     }
   }
 
-  Future<void> _loadData() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadData({bool forceRefresh = false}) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
+    if (forceRefresh) {
+      apiService.invalidateResourceCaches(institutions: true);
+    }
+    final bool hasCached = apiService.cachedInstitutions.isNotEmpty;
+    if (mounted) {
+      setState(() {
+        _isLoading = !hasCached;
+        _isRefreshing = hasCached;
+      });
+    }
     try {
       await apiService.fetchInstitutions();
     } catch (_) {}
@@ -110,6 +120,7 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
       setState(() {
         _indexedSourceLen = -1; // force index refresh after reload
         _isLoading = false;
+        _isRefreshing = false;
       });
     }
   }
@@ -289,16 +300,22 @@ class _InstitutionDirectoryScreenState extends State<InstitutionDirectoryScreen>
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
             tooltip: 'Refresh Directory',
-            onPressed: _loadData,
+            onPressed: () => _loadData(forceRefresh: true),
           ),
 
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: _loadData,
+        onRefresh: () => _loadData(forceRefresh: true),
         color: const Color(0xFF0066FF),
         child: Column(
           children: [
+            if (_isRefreshing)
+              const LinearProgressIndicator(
+                minHeight: 2.5,
+                color: Color(0xFF38BDF8),
+                backgroundColor: Color(0xFF0B192C),
+              ),
             // 1. Search Filter & Sort Bar (Matching HCP Profile Submission UI & Behavior)
             _buildFilterAndSortBar(apiService),
 

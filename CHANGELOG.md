@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.40] - 2026-12-14 (staging-dental, Build 76)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 76`, `staging-dental`) — Fast & Secure Loading (<= 5s) Across Submissions, Approvals & Screen Navigation
+- **What's New (Summary)**: Made profile submission, manager approval/rejection, and switching between app pages dramatically faster (targeting under 5 seconds, with near-instant cached screen navigation) while keeping all security, Dental filtering, and workflow checks intact.
+- **Promoted `dev` (`v.1.7.4-alpha` / `v1.7.4-alpha.1` / `fix/app_loading`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental HCP/Specialization/Institution (`Clinic` + `Dental Clinic`) filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` + `KeyError(sub_specialty)` recovery, offline local draft recovery, duplicate draft resubmission block pop-up, clean incomplete-draft warning notifications, DSM rejection HTTP 417 fix, and full-parity Windows Laptop Desktop App (`HCP Nexus Dental`) 100% intact.
+  - Added slim `HCP Profile Submission` list projection (loading full base64 `consent_signature` on-demand via `fetchSubmissionDetail()`, skipping `Comment`/`getdoc` queries when no rejected records lack `rejection_reason`), single-flight request coalescing + mutation-invalidated short-TTL caching across all masterlist & lookup fetchers, parallel photo uploads & lookup warmups, non-redundant Existing HCP sync, faster CSRF/timeout-protected approvals & rejections (`<= 12s`) with immediate modal dismissal + background refresh, instant stale-while-revalidate navigation across all 7 app screens, and `test/app_loading_performance_test.dart` (6 tests).
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.40` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.38] - 2026-12-14 (staging-dental, Build 73)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 73`, `staging-dental`) — Fix DSM Rejection HTTP 417 Error & Rejected-to-Pending-Approval MedRep Resubmission Loop
 - **What's New (Summary)**: Fixed the HTTP 417 error when a DSM rejects a pending HCP Profile Submission so it cleanly transitions to `Rejected` (`docstatus = 0`) with remarks and returns to the MedRep for complete editing and resubmission back to `Pending Approval`.

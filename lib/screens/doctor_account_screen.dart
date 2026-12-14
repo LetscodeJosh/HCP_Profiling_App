@@ -46,6 +46,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
   List<Institution> _institutions = [];
   List<HcpProfileSubmission> _submissions = [];
   bool _isLoading = true;
+  bool _isRefreshing = false;
 
   // ERPNext Matching Filters (Unified with Doctor Listing)
   bool _showFilters = true;
@@ -113,15 +114,44 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
     }
   }
 
-  Future<void> _loadAccounts() async {
-    setState(() => _isLoading = true);
+  Future<void> _loadAccounts({bool forceRefresh = false}) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
+    if (forceRefresh) {
+      apiService.invalidateResourceCaches(
+        accounts: true,
+        doctors: true,
+        institutions: true,
+        submissions: true,
+      );
+    }
+
+    // Instant stale-while-revalidate hydration from warm memory caches (<50ms navigation)
+    if (_allAccounts.isEmpty && apiService.cachedHcpAccounts.isNotEmpty) {
+      _allAccounts = apiService.cachedHcpAccounts;
+      _doctorsById = {
+        for (final d in apiService.cachedDoctors)
+          if (d.name != null && d.name!.isNotEmpty) d.name!: d,
+      };
+      if (apiService.cachedHcpTypes.isNotEmpty) _hcpTypes = apiService.cachedHcpTypes;
+      if (apiService.cachedInstitutions.isNotEmpty) _institutions = apiService.cachedInstitutions;
+      if (apiService.cachedSubmissions.isNotEmpty) _submissions = apiService.cachedSubmissions;
+      _rebuildAccountSearchIndex();
+      _applyFilters();
+    }
+
+    final bool hasVisibleData = _allAccounts.isNotEmpty;
+    if (mounted) {
+      setState(() {
+        _isLoading = !hasVisibleData;
+        _isRefreshing = hasVisibleData;
+      });
+    }
     try {
       final results = await Future.wait([
-        apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
-        apiService.fetchDoctors().catchError((_) => <Hcp>[]),
-        apiService.fetchHcpTypes().catchError((_) => <HcpType>[]),
-        apiService.fetchInstitutions().catchError((_) => <Institution>[]),
+        apiService.fetchHcpAccounts().catchError((_) => apiService.cachedHcpAccounts),
+        apiService.fetchDoctors().catchError((_) => apiService.cachedDoctors),
+        apiService.fetchHcpTypes().catchError((_) => apiService.cachedHcpTypes),
+        apiService.fetchInstitutions().catchError((_) => apiService.cachedInstitutions),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
         apiService.fetchSubmissions().catchError((_) => apiService.cachedSubmissions),
@@ -149,10 +179,14 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
         _rebuildAccountSearchIndex();
         _applyFilters();
         _isLoading = false;
+        _isRefreshing = false;
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isLoading = false);
+      setState(() {
+        _isLoading = false;
+        _isRefreshing = false;
+      });
     }
   }
 
@@ -2149,7 +2183,7 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
-            onPressed: _loadAccounts,
+            onPressed: () => _loadAccounts(forceRefresh: true),
           ),
           const SizedBox(width: 4),
         ],
@@ -2159,6 +2193,12 @@ class _DoctorAccountScreenState extends State<DoctorAccountScreen> {
           ? const Center(child: CircularProgressIndicator(color: Color(0xFF0066FF)))
           : Column(
               children: [
+                if (_isRefreshing)
+                  const LinearProgressIndicator(
+                    minHeight: 2.5,
+                    color: Color(0xFF38BDF8),
+                    backgroundColor: Color(0xFF0B192C),
+                  ),
                 _buildFilterAndSortBar(),
 
                 if (apiService.isMedRep)

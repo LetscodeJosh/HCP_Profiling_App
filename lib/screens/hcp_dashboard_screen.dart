@@ -150,6 +150,7 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
   List<Institution> _institutions = [];
   List<HcpProfileSubmission> _submissions = [];
   List<HcpAccount> _hcpAccounts = [];
+  bool _isRefreshing = false;
 
   @override
   void initState() {
@@ -207,18 +208,47 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
     super.dispose();
   }
 
-  Future<void> _loadDashboardData({bool silent = false}) async {
+  Future<void> _loadDashboardData({bool silent = false, bool forceRefresh = false}) async {
     final apiService = Provider.of<ApiService>(context, listen: false);
-    if (!silent && !_initialLoadCompleted && mounted) {
-      setState(() => _isLoading = true);
+    if (forceRefresh) {
+      apiService.invalidateResourceCaches(
+        submissions: true,
+        institutions: true,
+        accounts: true,
+      );
+    }
+
+    // Instant warm-cache hydration so switching back to Dashboard renders in <50ms
+    if (!_initialLoadCompleted &&
+        _submissions.isEmpty &&
+        _institutions.isEmpty &&
+        _hcpAccounts.isEmpty &&
+        (apiService.cachedSubmissions.isNotEmpty ||
+            apiService.cachedInstitutions.isNotEmpty ||
+            apiService.cachedHcpAccounts.isNotEmpty)) {
+      _submissions = List<HcpProfileSubmission>.from(apiService.cachedSubmissions);
+      _institutions = List<Institution>.from(apiService.cachedInstitutions);
+      _hcpAccounts = List<HcpAccount>.from(apiService.cachedHcpAccounts);
+      _isLoading = false;
+      _initialLoadCompleted = true;
+    }
+
+    if (!silent && mounted) {
+      setState(() {
+        if (!_initialLoadCompleted) {
+          _isLoading = true;
+        } else {
+          _isRefreshing = true;
+        }
+      });
     }
 
     try {
       await apiService.refreshPendingOfflineQueueState().catchError((_) {});
       final results = await Future.wait([
-        apiService.fetchSubmissions().catchError((_) => <HcpProfileSubmission>[]),
-        apiService.fetchInstitutions().catchError((_) => <Institution>[]),
-        apiService.fetchHcpAccounts().catchError((_) => <HcpAccount>[]),
+        apiService.fetchSubmissions().catchError((_) => apiService.cachedSubmissions),
+        apiService.fetchInstitutions().catchError((_) => apiService.cachedInstitutions),
+        apiService.fetchHcpAccounts().catchError((_) => apiService.cachedHcpAccounts),
         apiService.fetchTerritoryInfos().catchError((_) => <TerritoryInfo>[]),
         apiService.fetchSalesPersons().catchError((_) => <Map<String, dynamic>>[]),
       ]);
@@ -233,6 +263,7 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
         _institutions = institutions;
         _hcpAccounts = hcpAccounts;
         _isLoading = false;
+        _isRefreshing = false;
         _initialLoadCompleted = true;
       });
 
@@ -242,6 +273,7 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
       if (!mounted) return;
       setState(() {
         _isLoading = false;
+        _isRefreshing = false;
         _initialLoadCompleted = true;
       });
     }
@@ -846,7 +878,7 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
           IconButton(
             icon: const Icon(Icons.refresh_rounded, color: Colors.white),
             tooltip: 'Refresh Dashboard',
-            onPressed: () => _loadDashboardData(),
+            onPressed: () => _loadDashboardData(forceRefresh: true),
           ),
           const SizedBox(width: 6),
         ],
@@ -856,23 +888,32 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
           ? const Center(
               child: CircularProgressIndicator(color: Color(0xFF0B192C)),
             )
-          : RefreshIndicator(
-              onRefresh: _loadDashboardData,
-              color: const Color(0xFF0B192C),
-              child: SingleChildScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.all(16.0),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // 1. Animated "Welcome, <Name>" Hero Header (matches dark navy/blue theme)
-                    FadeTransition(
-                      opacity: _welcomeFade,
-                      child: SlideTransition(
-                        position: _welcomeSlide,
-                        child: _buildAnimatedWelcomeHeader(apiService, scopedAccountsCount),
-                      ),
-                    ),
+          : Column(
+              children: [
+                if (_isRefreshing)
+                  const LinearProgressIndicator(
+                    minHeight: 2.5,
+                    color: Color(0xFF38BDF8),
+                    backgroundColor: Color(0xFF0B192C),
+                  ),
+                Expanded(
+                  child: RefreshIndicator(
+                    onRefresh: () => _loadDashboardData(forceRefresh: true),
+                    color: const Color(0xFF0B192C),
+                    child: SingleChildScrollView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.all(16.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          // 1. Animated "Welcome, <Name>" Hero Header (matches dark navy/blue theme)
+                          FadeTransition(
+                            opacity: _welcomeFade,
+                            child: SlideTransition(
+                              position: _welcomeSlide,
+                              child: _buildAnimatedWelcomeHeader(apiService, scopedAccountsCount),
+                            ),
+                          ),
 
                     const SizedBox(height: 14),
 
@@ -917,6 +958,9 @@ class _HcpDashboardScreenState extends State<HcpDashboardScreen> with SingleTick
                   ],
                 ),
               ),
+            ),
+                ),
+              ],
             ),
     );
   }
