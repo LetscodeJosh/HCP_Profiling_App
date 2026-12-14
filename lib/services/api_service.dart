@@ -10173,12 +10173,88 @@ class ApiService extends ChangeNotifier {
         final effectiveAction = (resubAction != null && resubAction.trim().isNotEmpty)
             ? resubAction.trim()
             : (isExistingDoctor ? 'Submit for Processing' : 'Submit for Approval');
-        final updatedDoc = await updateSubmission(existingSubmissionName, enrichedSubmission);
-        final transitioned = await applyWorkflowAction(
-          isExistingDoctor ? updatedDoc.copyWith(profileAction: 'Existing HCP') : updatedDoc,
-          effectiveAction,
-        );
-        return (submission: transitioned, queuedOffline: false);
+        final currentWfLower = (enrichedSubmission.workflowState ?? enrichedSubmission.status ?? '').trim().toLowerCase();
+        final bool isRejectedNewHcpResub = !isExistingDoctor &&
+            effectiveAction == 'Submit for Approval' &&
+            currentWfLower.contains('reject');
+
+        if (isRejectedNewHcpResub) {
+          // On ERPNext, PUT/save while workflow_state stays Rejected -> Rejected triggers
+          // sync_submission() -> generate_change_summary() -> 404 "HCP None not found" for New HCPs.
+          // Transition Rejected -> Pending Approval FIRST, then persist all edited fields cleanly!
+          final transitioned = await applyWorkflowAction(
+            enrichedSubmission.copyWith(
+              name: existingSubmissionName,
+              profileAction: 'New HCP',
+            ),
+            effectiveAction,
+          );
+          final updatedDoc = await updateSubmission(
+            existingSubmissionName,
+            enrichedSubmission.copyWith(
+              name: existingSubmissionName,
+              profileAction: 'New HCP',
+              workflowState: transitioned.workflowState ?? 'Pending Approval',
+              status: transitioned.workflowState ?? 'Pending Approval',
+              rejectionRemarks: '',
+            ),
+          );
+          return (
+            submission: updatedDoc.copyWith(
+              workflowState: transitioned.workflowState ?? 'Pending Approval',
+              status: transitioned.workflowState ?? 'Pending Approval',
+              docstatus: 0,
+              rejectionRemarks: '',
+            ),
+            queuedOffline: false,
+          );
+        }
+
+        try {
+          final updatedDoc = await updateSubmission(existingSubmissionName, enrichedSubmission);
+          final transitioned = await applyWorkflowAction(
+            isExistingDoctor ? updatedDoc.copyWith(profileAction: 'Existing HCP') : updatedDoc,
+            effectiveAction,
+          );
+          return (submission: transitioned, queuedOffline: false);
+        } catch (resubErr) {
+          final errLower = resubErr.toString().toLowerCase();
+          if (!isExistingDoctor &&
+              effectiveAction == 'Submit for Approval' &&
+              (errLower.contains('404') || errLower.contains('hcp none') || errLower.contains('doesnotexist'))) {
+            AppLogger.w(
+              'ApiService',
+              '[RESUBMIT] Detected ERPNext Rejected->Rejected 404 on $existingSubmissionName; transitioning to Pending Approval first then persisting edits.',
+            );
+            final transitioned = await applyWorkflowAction(
+              enrichedSubmission.copyWith(
+                name: existingSubmissionName,
+                profileAction: 'New HCP',
+              ),
+              effectiveAction,
+            );
+            final updatedDoc = await updateSubmission(
+              existingSubmissionName,
+              enrichedSubmission.copyWith(
+                name: existingSubmissionName,
+                profileAction: 'New HCP',
+                workflowState: transitioned.workflowState ?? 'Pending Approval',
+                status: transitioned.workflowState ?? 'Pending Approval',
+                rejectionRemarks: '',
+              ),
+            );
+            return (
+              submission: updatedDoc.copyWith(
+                workflowState: transitioned.workflowState ?? 'Pending Approval',
+                status: transitioned.workflowState ?? 'Pending Approval',
+                docstatus: 0,
+                rejectionRemarks: '',
+              ),
+              queuedOffline: false,
+            );
+          }
+          rethrow;
+        }
       }
 
       var created = await createSubmission(enrichedSubmission);
@@ -11160,8 +11236,8 @@ class ApiService extends ChangeNotifier {
         'survey_response',
         'submission_date',
         'workflow_state',
-        'status',
         'application_status',
+        'rejection_reason',
         'docstatus',
         'profile_action',
         'change_summary_html',
@@ -12596,101 +12672,278 @@ class ApiService extends ChangeNotifier {
     }
   }
 
-  /// Reject a pending HCP Profile Submission (Admin / Manager)
-  Future<HcpProfileSubmission> rejectSubmission(String submissionName, {String remarks = '', HcpProfileSubmission? submission}) async {
+  /// Reject a pending HCP Profile Submission (Admin / DSM / Manager).
+  ///
+  /// Strictly aligned with ERPNext `HCP Profile Submission WF`:
+  /// `Pending Approval` --[`Reject`]--> `Rejected` (`docstatus = 0`), returning
+  /// the submission to the MedRep for edit & resubmission (`Submit for Approval`).
+  ///
+  /// Pre-arms `application_status = 'Applied'` and saves `rejection_reason` BEFORE
+  /// `apply_workflow('Reject')` so ERPNext's `before_save` (`sync_submission()`)
+  /// does not crash with HTTP 417 (`ValidationError: HCP None not found`) on New HCPs
+  /// or HTTP 404 (`DoesNotExistError`) on post-rejection writes.
+  Future<HcpProfileSubmission> rejectSubmission(
+    String submissionName, {
+    String remarks = '',
+    HcpProfileSubmission? submission,
+  }) async {
     bool workflowApplied = false;
     String? lastFailure;
     final trimmedRemarks = remarks.trim();
 
-    // 1. Direct atomic transition via frappe.client.set_value:
-    // Sets workflow_state: 'Rejected', status: 'Rejected', application_status: 'Applied',
-    // and stores the rejection comment in the dedicated field 'rejection_reason'
-    try {
-      final setValueUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
-      final svResp = await http.post(
-        setValueUrl,
-        headers: _headers,
-        body: jsonEncode({
-          'doctype': 'HCP Profile Submission',
-          'name': submissionName,
-          'fieldname': {
-            'workflow_state': 'Rejected',
-            'status': 'Rejected',
-            'application_status': 'Applied',
-            'rejection_reason': trimmedRemarks,
-            'docstatus': 0,
-          },
-        }),
-      );
-      if (svResp.statusCode == 200) {
-        workflowApplied = true;
-        AppLogger.d('ApiService', '[REJECT] Successfully rejected and saved rejection_reason via frappe.client.set_value for $submissionName');
-      } else {
-        lastFailure = 'HTTP ${svResp.statusCode} - ${svResp.body}';
-        AppLogger.d('ApiService', '[REJECT] set_value response: ${svResp.statusCode} - ${svResp.body}');
+    final docUrl = Uri.parse(
+      '$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(submissionName)}',
+    );
+    final setValueUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
+    final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
+
+    Future<http.Response> sendHttp(
+      String method,
+      Uri targetUri, [
+      Map<String, dynamic>? bodyMap,
+    ]) async {
+      if (workflowHttpOverrideForTesting != null) {
+        return workflowHttpOverrideForTesting!(method, targetUri, bodyMap);
       }
-    } catch (e) {
-      lastFailure = e.toString();
-      AppLogger.d('ApiService', '[REJECT] set_value error: $e');
+      if (method == 'GET') {
+        return http.get(targetUri, headers: _headers).timeout(const Duration(seconds: 25));
+      }
+      await ensureCsrfToken();
+      Future<http.Response> dispatch() {
+        final encoded = jsonEncode(bodyMap ?? const <String, dynamic>{});
+        if (method == 'PUT') {
+          return http.put(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+        }
+        return http.post(targetUri, headers: _headers, body: encoded).timeout(const Duration(seconds: 25));
+      }
+
+      var resp = await dispatch();
+      if (resp.statusCode == 400 && resp.body.contains('CSRFTokenError')) {
+        _csrfToken = null;
+        await ensureCsrfToken();
+        resp = await dispatch();
+      }
+      return resp;
     }
 
-    // 2. Fallback: Official Frappe workflow engine transition with fresh document snapshot
-    if (!workflowApplied) {
+    Future<Map<String, dynamic>?> fetchFreshDoc() async {
       try {
-        Map<String, dynamic> freshDoc = {};
-        final getUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(submissionName)}');
-        final getResp = await http.get(getUrl, headers: _headers);
-        if (getResp.statusCode == 200) {
-          freshDoc = jsonDecode(getResp.body)['data'] ?? {};
+        final resp = await sendHttp('GET', docUrl);
+        if (resp.statusCode == 200) {
+          final decoded = jsonDecode(resp.body);
+          if (decoded is Map && decoded['data'] is Map) {
+            return Map<String, dynamic>.from(decoded['data'] as Map);
+          }
         }
+      } catch (e) {
+        AppLogger.d('ApiService', '[REJECT] Fresh GET notice ($submissionName): $e');
+      }
+      return null;
+    }
 
-        freshDoc['doctype'] = 'HCP Profile Submission';
-        freshDoc['name'] = submissionName;
-        freshDoc['application_status'] = 'Applied';
-        freshDoc['rejection_reason'] = trimmedRemarks;
-        if (freshDoc['profile_action'] == null || freshDoc['profile_action'].toString().trim().isEmpty) {
-          freshDoc['profile_action'] = (submission?.profileAction?.isNotEmpty == true)
-              ? submission!.profileAction
-              : (freshDoc['hcp_name'] != null && freshDoc['hcp_name'].toString().trim().isNotEmpty ? 'Existing HCP' : 'New HCP');
+    bool isDocRejected(Map<String, dynamic>? doc) {
+      if (doc == null) return false;
+      final wf = (doc['workflow_state'] ?? '').toString().trim().toLowerCase();
+      return wf == 'rejected' || wf.contains('reject');
+    }
+
+    // 0. Fetch authoritative server snapshot; short-circuit if already Rejected
+    Map<String, dynamic>? liveDoc = await fetchFreshDoc();
+    if (isDocRejected(liveDoc)) {
+      workflowApplied = true;
+    }
+
+    // 1. Pre-arm BEFORE apply_workflow('Reject'):
+    //    - Ensure profile_action == 'New HCP' when hcp_name is blank (matches WF condition)
+    //    - Set application_status = 'Applied' (prevents ERPNext sync_submission() 417 "HCP None not found")
+    //    - Save rejection_reason BEFORE entering Rejected (prevents ERPNext Rejected->Rejected 404 hook)
+    if (!workflowApplied) {
+      final liveHcpName = (liveDoc?['hcp_name'] ?? submission?.hcpName ?? '').toString().trim();
+      final liveProfileAction = (liveDoc?['profile_action'] ?? submission?.profileAction ?? '').toString().trim();
+      if (liveHcpName.isEmpty && liveProfileAction != 'New HCP') {
+        try {
+          await sendHttp('POST', setValueUrl, {
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'fieldname': 'profile_action',
+            'value': 'New HCP',
+          });
+        } catch (e) {
+          AppLogger.d('ApiService', '[REJECT] Pre-arm profile_action notice: $e');
         }
+      }
 
-        final wfUrl = Uri.parse('$baseUrl/api/method/frappe.model.workflow.apply_workflow');
-        final wfResp = await http.post(
-          wfUrl,
-          headers: _headers,
-          body: jsonEncode({
-            'doc': freshDoc,
-            'action': 'Reject',
-          }),
-        );
-        if (wfResp.statusCode == 200) {
+      try {
+        final armResp = await sendHttp('POST', setValueUrl, {
+          'doctype': 'HCP Profile Submission',
+          'name': submissionName,
+          'fieldname': 'application_status',
+          'value': 'Applied',
+        });
+        if (armResp.statusCode != 200) {
+          AppLogger.w('ApiService', '[REJECT] Pre-arm application_status returned HTTP ${armResp.statusCode}');
+        }
+      } catch (e) {
+        AppLogger.w('ApiService', '[REJECT] Pre-arm application_status error: $e');
+      }
+
+      if (trimmedRemarks.isNotEmpty) {
+        try {
+          await sendHttp('POST', setValueUrl, {
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'fieldname': 'rejection_reason',
+            'value': trimmedRemarks,
+          });
+        } catch (e) {
+          AppLogger.d('ApiService', '[REJECT] Pre-save rejection_reason notice: $e');
+        }
+      }
+
+      // 2. Stage 1 (Primary): Official Frappe workflow engine transition (Pending Approval -> Rejected)
+      for (int attempt = 0; attempt < 2; attempt++) {
+        liveDoc = await fetchFreshDoc() ?? liveDoc;
+        if (isDocRejected(liveDoc)) {
           workflowApplied = true;
-          AppLogger.d('ApiService', '[REJECT] Successfully applied workflow action "Reject" for $submissionName');
-          try {
-            final setValueUrl = Uri.parse('$baseUrl/api/method/frappe.client.set_value');
-            await http.post(
-              setValueUrl,
-              headers: _headers,
-              body: jsonEncode({
-                'doctype': 'HCP Profile Submission',
-                'name': submissionName,
-                'fieldname': 'rejection_reason',
-                'value': trimmedRemarks,
-              }),
+          break;
+        }
+        final docForWf = <String, dynamic>{
+          if (liveDoc != null) ...liveDoc,
+          'doctype': 'HCP Profile Submission',
+          'name': submissionName,
+          'application_status': 'Applied',
+          if (trimmedRemarks.isNotEmpty) 'rejection_reason': trimmedRemarks,
+        };
+        if ((docForWf['profile_action'] ?? '').toString().trim().isEmpty) {
+          docForWf['profile_action'] = (submission?.profileAction?.isNotEmpty == true)
+              ? submission!.profileAction
+              : (liveHcpName.isNotEmpty ? 'Existing HCP' : 'New HCP');
+        }
+        docForWf.remove('status');
+
+        try {
+          final wfResp = await sendHttp('POST', wfUrl, {
+            'doc': jsonEncode(docForWf),
+            'action': 'Reject',
+          });
+          if (wfResp.statusCode == 200) {
+            try {
+              final wfBody = jsonDecode(wfResp.body);
+              final wfMsg = wfBody is Map ? (wfBody['message'] ?? wfBody['data']) : null;
+              if (wfMsg is Map) {
+                final wfMap = Map<String, dynamic>.from(wfMsg);
+                if (isDocRejected(wfMap)) {
+                  liveDoc = wfMap;
+                  workflowApplied = true;
+                  break;
+                }
+              }
+            } catch (_) {}
+            final verified = await fetchFreshDoc();
+            if (verified != null) liveDoc = verified;
+            if (isDocRejected(liveDoc)) {
+              workflowApplied = true;
+              break;
+            }
+          } else {
+            lastFailure = 'HTTP ${wfResp.statusCode} - ${wfResp.body}';
+            AppLogger.w(
+              'ApiService',
+              '[REJECT] apply_workflow("Reject") attempt ${attempt + 1}/2 returned HTTP ${wfResp.statusCode}',
             );
-          } catch (_) {}
+            // Retry once only on 409 TimestampMismatchError; otherwise proceed to Stage 2 fallbacks
+            if (wfResp.statusCode != 409) break;
+          }
+        } catch (e) {
+          lastFailure = e.toString();
+          AppLogger.w('ApiService', '[REJECT] apply_workflow("Reject") error: $e');
+          break;
+        }
+      }
+    }
+
+    // 3. Stage 2 (Schema-Clean Fallbacks ONLY if apply_workflow did not confirm Rejected,
+    //    e.g., DSM account has write permission via Custom DocPerm but lacks Sales Manager role)
+    if (!workflowApplied) {
+      final cleanRejectFields = <String, dynamic>{
+        'workflow_state': 'Rejected',
+        'application_status': 'Applied',
+        if (trimmedRemarks.isNotEmpty) 'rejection_reason': trimmedRemarks,
+      };
+
+      // 3a. Multi-field frappe.client.set_value (strictly without invalid 'status' or 'docstatus')
+      try {
+        final svResp = await sendHttp('POST', setValueUrl, {
+          'doctype': 'HCP Profile Submission',
+          'name': submissionName,
+          'fieldname': cleanRejectFields,
+        });
+        if (svResp.statusCode == 200) {
+          final verified = await fetchFreshDoc();
+          if (verified != null) liveDoc = verified;
+          if (isDocRejected(liveDoc)) {
+            workflowApplied = true;
+          }
         } else {
-          lastFailure = 'HTTP ${wfResp.statusCode} - ${wfResp.body}';
-          AppLogger.d('ApiService', '[REJECT] apply_workflow fallback response: ${wfResp.statusCode} - ${wfResp.body}');
+          lastFailure = 'HTTP ${svResp.statusCode} - ${svResp.body}';
+          AppLogger.w('ApiService', '[REJECT] Stage 2a set_value returned HTTP ${svResp.statusCode}');
         }
       } catch (e) {
         lastFailure = e.toString();
-        AppLogger.d('ApiService', '[REJECT] apply_workflow fallback error: $e');
+        AppLogger.w('ApiService', '[REJECT] Stage 2a set_value error: $e');
+      }
+
+      // 3b. REST PUT fallback
+      if (!workflowApplied) {
+        try {
+          final putResp = await sendHttp('PUT', docUrl, cleanRejectFields);
+          if (putResp.statusCode == 200) {
+            final verified = await fetchFreshDoc();
+            if (verified != null) liveDoc = verified;
+            if (isDocRejected(liveDoc)) {
+              workflowApplied = true;
+            }
+          } else {
+            lastFailure = 'HTTP ${putResp.statusCode} - ${putResp.body}';
+            AppLogger.w('ApiService', '[REJECT] Stage 2b PUT returned HTTP ${putResp.statusCode}');
+          }
+        } catch (e) {
+          lastFailure = e.toString();
+          AppLogger.w('ApiService', '[REJECT] Stage 2b PUT error: $e');
+        }
+      }
+
+      // 3c. Scalar workflow_state set_value fallback
+      if (!workflowApplied) {
+        try {
+          final scResp = await sendHttp('POST', setValueUrl, {
+            'doctype': 'HCP Profile Submission',
+            'name': submissionName,
+            'fieldname': 'workflow_state',
+            'value': 'Rejected',
+          });
+          if (scResp.statusCode == 200) {
+            final verified = await fetchFreshDoc();
+            if (verified != null) liveDoc = verified;
+            if (isDocRejected(liveDoc)) {
+              workflowApplied = true;
+            }
+          } else {
+            lastFailure = 'HTTP ${scResp.statusCode} - ${scResp.body}';
+          }
+        } catch (e) {
+          lastFailure = e.toString();
+        }
       }
     }
 
-    // 3. Also post to Frappe timeline comment as non-blocking secondary record
-    if (trimmedRemarks.isNotEmpty) {
+    if (!workflowApplied) {
+      throw Exception('Failed to reject submission: ${lastFailure ?? 'Server rejected the workflow request.'}');
+    }
+
+    // 4. Post non-blocking Frappe timeline comment so remarks are always visible even if
+    //    the target ERPNext site does not have custom field 'rejection_reason'
+    if (trimmedRemarks.isNotEmpty && workflowHttpOverrideForTesting == null) {
       try {
         await addSubmissionComment(
           submissionName: submissionName,
@@ -12701,29 +12954,15 @@ class ApiService extends ChangeNotifier {
       }
     }
 
-    if (!workflowApplied) {
-      throw Exception('Failed to reject submission: ${lastFailure ?? 'Server rejected the workflow request.'}');
-    }
-
-    // 4. Re-fetch the final clean state from ERPNext to verify server state
-    final updateUrl = Uri.parse('$baseUrl/api/resource/HCP%20Profile%20Submission/${Uri.encodeComponent(submissionName)}');
+    // 5. Build authoritative final HcpProfileSubmission (docstatus=0, Rejected -> editable by MedRep)
+    liveDoc = await fetchFreshDoc() ?? liveDoc;
     HcpProfileSubmission freshSub;
-    try {
-      final freshResp = await http.get(updateUrl, headers: _headers);
-      if (freshResp.statusCode == 200) {
-        final freshBody = jsonDecode(freshResp.body);
-        final rawData = Map<String, dynamic>.from(freshBody['data']);
-        rawData['workflow_state'] = 'Rejected';
-        rawData['status'] = 'Rejected';
-        freshSub = HcpProfileSubmission.fromJson(rawData);
-      } else {
-        freshSub = (submission ?? HcpProfileSubmission(hcpName: submissionName)).copyWith(
-          workflowState: 'Rejected',
-          status: 'Rejected',
-          docstatus: 0,
-        );
-      }
-    } catch (_) {
+    if (liveDoc != null) {
+      final rawData = Map<String, dynamic>.from(liveDoc);
+      rawData['workflow_state'] = 'Rejected';
+      rawData['docstatus'] = 0;
+      freshSub = HcpProfileSubmission.fromJson(rawData);
+    } else {
       freshSub = (submission ?? HcpProfileSubmission(hcpName: submissionName)).copyWith(
         workflowState: 'Rejected',
         status: 'Rejected',
@@ -12735,13 +12974,13 @@ class ApiService extends ChangeNotifier {
       workflowState: 'Rejected',
       status: 'Rejected',
       docstatus: 0,
-      rejectionRemarks: remarks.trim().isNotEmpty ? remarks.trim() : freshSub.rejectionRemarks,
+      rejectionRemarks: trimmedRemarks.isNotEmpty ? trimmedRemarks : freshSub.rejectionRemarks,
       rejectedBy: (loggedInFullName != null && loggedInFullName!.trim().isNotEmpty)
           ? loggedInFullName!.trim()
           : (loggedInEmail ?? 'Manager'),
     );
 
-    // 5. Update local cache immediately
+    // 6. Update local cache immediately
     await _updateSubmissionInLocalCache(freshSub);
     return freshSub;
   }

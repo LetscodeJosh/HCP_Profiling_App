@@ -5,6 +5,19 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.7.3-alpha] - 2026-12-14
+### Shared `dev` Bug Fix (`versionName: 1.7.3`, `versionCode: 72`) — Fix DSM Rejection HTTP 417 Error & Rejected-to-Pending-Approval MedRep Resubmission Loop
+- **What's New (Summary)**: Fixed the HTTP 417 error when a DSM rejects a pending HCP Profile Submission so it cleanly transitions to `Rejected` (`docstatus = 0`) with remarks and returns to the MedRep for complete editing and resubmission back to `Pending Approval`.
+- **Merged `fix/reject_hcpsubmission` (`be38481`)**:
+  - Rebuilt `ApiService.rejectSubmission()` with CSRF-protected HTTP dispatch (`ensureCsrfToken` + `400 CSRFTokenError` retry + `workflowHttpOverrideForTesting`), pre-arming `application_status = 'Applied'`, `profile_action = 'New HCP'` (when `hcp_name` is blank), and `rejection_reason` **before** calling `apply_workflow('Reject')` — eliminating ERPNext's `HTTP 417 ValidationError ("HCP None not found")` on `Pending Approval -> Rejected` and `HTTP 404 DoesNotExistError` on post-rejection writes.
+  - Made official `frappe.model.workflow.apply_workflow(action: 'Reject')` the primary transition with schema-clean Stage 2 fallbacks (`workflow_state`, `application_status`, `rejection_reason` — strictly omitting non-existent `'status'` and `'docstatus'`) and live `GET` verification so `Rejected` is never falsely reported.
+  - Updated `ApiService.submitProfileOfflineAware()` (`isResubmission` path) and `updateSubmission()` (`allowedDoctypeFields`) so when a MedRep edits and resubmits a `Rejected` `New HCP`, the app transitions `Rejected -> Pending Approval` first and then saves all edited fields while clearing `rejection_reason`, avoiding ERPNext's `Rejected -> Rejected` `404` error.
+  - Verified live on `https://dev.pmii-marketing.com` across Reject Round 1 → MedRep Edit & Resubmit → Reject Round 2 and added automated regression suite `test/reject_hcp_submission_test.dart` (4 tests).
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.7.3-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.7.2-alpha] - 2026-12-11
 ### Shared `dev` Bug Fix (`versionName: 1.7.2`, `versionCode: 69`) — Fix Existing HCP Updates Stranded in `Draft` by ERPNext `KeyError: 'sub_specialty'`
 - **What's New (Summary)**: Fixed Existing HCP profile updates staying stuck in `Draft` status when adding or changing specializations without a sub-specialty, ensuring every Existing HCP update cleanly transitions to `Processed` while preserving all masterlist records and the human-readable Summary of Changes.
