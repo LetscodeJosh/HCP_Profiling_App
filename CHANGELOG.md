@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.38] - 2026-12-14 (staging-dental, Build 73)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 73`, `staging-dental`) — Fix DSM Rejection HTTP 417 Error & Rejected-to-Pending-Approval MedRep Resubmission Loop
+- **What's New (Summary)**: Fixed the HTTP 417 error when a DSM rejects a pending HCP Profile Submission so it cleanly transitions to `Rejected` (`docstatus = 0`) with remarks and returns to the MedRep for complete editing and resubmission back to `Pending Approval`.
+- **Promoted `dev` (`v.1.7.3-alpha` / `v1.7.3-alpha.1` / `fix/reject_hcpsubmission`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental`, `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`), Dental Privacy Consent, Dental HCP/Specialization/Institution (`Clinic` + `Dental Clinic`) filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Step 1 signature scroll lock, Review Tab Summary of Changes, `Employee.branch` mapping, PSGC Location alignment, HCP Account workplace hydration, Propose New Institution duplicate guard + Dental Step 1 auto-lock, Step 1 Consent Photo upload/preview, Existing HCP `Processed` + `KeyError(sub_specialty)` recovery, offline local draft recovery, duplicate draft resubmission block pop-up, clean incomplete-draft warning notifications, and full-parity Windows Laptop Desktop App (`HCP Nexus Dental`) 100% intact.
+  - Rebuilt `ApiService.rejectSubmission()` with CSRF-protected dispatch, pre-arming `application_status = 'Applied'` and `rejection_reason` before `apply_workflow('Reject')` (eliminating ERPNext HTTP 417 `HCP None not found` and post-reject 404), schema-clean Stage 2 fallbacks, and live server verification; updated `submitProfileOfflineAware()` + `updateSubmission()` so MedRep edits on `Rejected` submissions transition `Rejected -> Pending Approval` first before persisting edits and clearing `rejection_reason`, plus `test/reject_hcp_submission_test.dart`.
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.38` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.36] - 2026-12-11 (staging-dental, Build 70)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 70`, `staging-dental`) — Fix Existing HCP Updates Stranded in `Draft` by ERPNext `KeyError: 'sub_specialty'`
 - **What's New (Summary)**: Fixed Existing HCP profile updates staying stuck in `Draft` status when adding or changing dental specializations without a sub-specialty, ensuring every Existing HCP update cleanly transitions to `Processed` while preserving all masterlist records and the human-readable Summary of Changes.
