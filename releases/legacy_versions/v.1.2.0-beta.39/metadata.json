@@ -1,0 +1,16 @@
+{
+  "version": "v.1.2.0-beta.39",
+  "versionName": "1.2.0",
+  "buildNumber": 74,
+  "releaseDate": "2026-12-14",
+  "appVariant": "dental",
+  "environment": "production",
+  "branch": "prod-dental",
+  "tag": "prod-dental-v1.2.0-beta.39",
+  "binariesDeferred": true,
+  "highlights": [
+    "Fixed HTTP 417 error when DSM rejects a pending HCP Profile Submission so status reliably updates to Rejected with remarks",
+    "Fixed MedRep edit & resubmission of Rejected New HCP submissions so all updated fields save cleanly when returning to Pending Approval",
+    "Verified multi-round Reject -> MedRep Edit & Resubmit -> DSM Re-Review loop end-to-end"
+  ]
+}
