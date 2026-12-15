@@ -6,22 +6,17 @@ import '../../app_config.dart';
 import '../../models/lookup_models.dart';
 import '../../services/api_service.dart';
 
-/// Automatically capitalizes the initial letter of each word as the user types
+/// Automatically inserts missing spaces (`Dr.Juan` -> `Dr. Juan`, `joshdentalclinic` ->
+/// `Josh Dental Clinic`), collapses repeated spaces, and capitalizes the initial letter of
+/// each word as the user types, while preserving explicit ALL-CAPS input so the naming
+/// validator can catch and reject ALL-CAPS submissions.
 class TitleCaseTextInputFormatter extends TextInputFormatter {
-  @override
-  TextEditingValue formatEditUpdate(
-    TextEditingValue oldValue,
-    TextEditingValue newValue,
-  ) {
-    if (newValue.text.isEmpty) {
-      return newValue;
-    }
-
+  static String _capitalizeWordInitials(String text) {
     final StringBuffer sb = StringBuffer();
     bool capitalizeNext = true;
 
-    for (int i = 0; i < newValue.text.length; i++) {
-      final String char = newValue.text[i];
+    for (int i = 0; i < text.length; i++) {
+      final String char = text[i];
       if (RegExp(r'[\s\-_/.,&()]').hasMatch(char)) {
         capitalizeNext = true;
         sb.write(char);
@@ -32,11 +27,41 @@ class TitleCaseTextInputFormatter extends TextInputFormatter {
         sb.write(char);
       }
     }
+    return sb.toString();
+  }
 
-    final String capitalized = sb.toString();
+  static String formatInput(String text, {bool applySpacing = true}) {
+    if (text.isEmpty) return text;
+    final spaced = applySpacing
+        ? InstitutionNameValidator.applyAutoSpacing(text, preserveTrailingSpace: true)
+        : text;
+    return _capitalizeWordInitials(spaced);
+  }
+
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    if (newValue.text.isEmpty) {
+      return newValue;
+    }
+
+    // Do not re-insert auto-spaces while the user is actively deleting/backspacing
+    final bool isDeleting = newValue.text.length < oldValue.text.length;
+    final String formatted = formatInput(newValue.text, applySpacing: !isDeleting);
+
+    final int rawOffset = newValue.selection.end < 0
+        ? newValue.text.length
+        : newValue.selection.end.clamp(0, newValue.text.length);
+    final String rawPrefix = newValue.text.substring(0, rawOffset);
+    final String formattedPrefix = formatInput(rawPrefix, applySpacing: !isDeleting);
+    final int newOffset = formattedPrefix.length.clamp(0, formatted.length);
+
     return newValue.copyWith(
-      text: capitalized,
-      selection: newValue.selection,
+      text: formatted,
+      selection: TextSelection.collapsed(offset: newOffset),
+      composing: TextRange.empty,
     );
   }
 }
@@ -163,16 +188,28 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       _selectedCapability != null &&
       _selectedCapability!.isNotEmpty;
 
-  bool get _isWorkplaceNameValid => _workplaceCtrl.text.trim().length >= 3;
+  bool get _requireDentalClinic => _isDentalLocked || _selectedCapability == 'Dental Clinic';
+
+  InstitutionNameValidationResult get _nameValidation => InstitutionNameValidator.validate(
+        _workplaceCtrl.text,
+        requireDentalClinic: _requireDentalClinic,
+        selectedRegion: _selectedRegion,
+        selectedProvince: _selectedProvince,
+        selectedCity: _selectedCity,
+        selectedBarangay: _selectedBarangay,
+      );
+
+  bool get _isWorkplaceNameValid => _nameValidation.isValid;
 
   /// The certification checkbox ONLY displays below the search field if:
-  /// 1. Workplace name is encoded (>= 3 chars)
+  /// 1. Workplace name passes all naming hygiene rules (Title Case, not location-only,
+  ///    includes "Dental Clinic" when proposing a Dental Clinic)
   /// 2. Not currently selected from directory
   /// 3. Search debounce is complete
   /// 4. ZERO duplicate or similarity matches exist in the directory
   bool get _isCertifiedCheckboxVisible =>
       _selectedExistingInstitution == null &&
-      _workplaceCtrl.text.trim().length >= 3 &&
+      _isWorkplaceNameValid &&
       !_isSearching &&
       _detectedMatches.isEmpty;
 
@@ -333,11 +370,22 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
     });
   }
 
+  void _applySuggestedName(String suggested, List<Institution> directory) {
+    final clean = suggested.trim();
+    if (clean.isEmpty) return;
+    _workplaceCtrl.value = TextEditingValue(
+      text: clean,
+      selection: TextSelection.collapsed(offset: clean.length),
+    );
+    _onWorkplaceChanged(clean, directory);
+  }
+
   void _selectFromDirectory(Institution inst, InstitutionSearchResult item) {
+    final displayName = LocationResolver.resolveInstitutionDisplayName(inst);
     setState(() {
       _selectedExistingInstitution = inst;
       _isCertifiedNotInDirectory = true; // Pre-verified from directory
-      _workplaceCtrl.text = inst.institutionName.isNotEmpty ? inst.institutionName : inst.name;
+      _workplaceCtrl.text = displayName.isNotEmpty ? displayName : inst.name;
       if (inst.regionName != null && inst.regionName!.isNotEmpty) _selectedRegion = inst.regionName;
       if (inst.provinceName != null && inst.provinceName!.isNotEmpty) _selectedProvince = inst.provinceName;
       if (inst.cityMunicipality != null && inst.cityMunicipality!.isNotEmpty) _selectedCity = inst.cityMunicipality;
@@ -367,7 +415,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
 
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Selected "${inst.institutionName}" from directory. Tap below to use.'),
+        content: Text('Selected "$displayName" from directory. Tap below to use.'),
         backgroundColor: const Color(0xFF0066FF),
         duration: const Duration(seconds: 3),
       ),
@@ -395,6 +443,11 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       setState(() => _validationErr = 'Workplace name is required');
       return;
     }
+    final nameCheck = _nameValidation;
+    if (!nameCheck.isValid) {
+      setState(() => _validationErr = nameCheck.errorMessage ?? 'Please enter a valid complete facility name.');
+      return;
+    }
     if (_detectedMatches.isNotEmpty && _selectedExistingInstitution == null) {
       setState(() => _validationErr = 'Existing matching facilities detected in masterlist. Please select a facility from the suggestions above, or refine the name to propose a distinct facility.');
       return;
@@ -420,6 +473,8 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
       wp,
       combinedDirectory,
       includePending: true,
+      city: city,
+      province: prov,
     );
 
     setState(() {
@@ -430,12 +485,17 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
     // 2. Authoritative live server-wide duplicate verification across ALL institution_types & workflow states
     if (duplicateMatch == null) {
       try {
-        duplicateMatch = await api.findServerDuplicateInstitution(wp);
+        duplicateMatch = await api.findServerDuplicateInstitution(
+          wp,
+          city: city,
+          province: prov,
+        );
       } catch (_) {}
     }
 
     if (duplicateMatch != null && _selectedExistingInstitution == null) {
       final matched = duplicateMatch;
+      final matchedDisplay = LocationResolver.resolveInstitutionDisplayName(matched, combinedDirectory);
       final locStr = LocationResolver.formatLocation(
         streetAddress: matched.streetAddress,
         cityMunicipality: matched.cityMunicipality,
@@ -457,7 +517,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
           ];
           _showDropdown = true;
           _validationErr =
-              'Institution "${matched.institutionName}" (${matched.name}, ${matched.status}) already exists in the Institution masterlist. Tap it from the suggestions above to select it instead of submitting a duplicate.';
+              'Institution "$matchedDisplay" (${matched.name}, ${matched.status}) already exists in the Institution masterlist. Tap it from the suggestions above to select it instead of submitting a duplicate.';
         });
       }
       return;
@@ -817,6 +877,13 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                           ),
                       ],
                     ),
+                    if (_requireDentalClinic) ...[
+                      const SizedBox(height: 3),
+                      const Text(
+                        'Include "Dental Clinic" in Title Case (no ALL CAPS or location-only entries).',
+                        style: TextStyle(color: Color(0xFF475569), fontSize: 10.5),
+                      ),
+                    ],
                     const SizedBox(height: 5),
 
                     TextFormField(
@@ -830,7 +897,9 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                       onChanged: (val) => _onWorkplaceChanged(val, allDirectory),
                       decoration: InputDecoration(
                         hintText: _isClassificationFulfilled
-                            ? 'e.g. St. Luke\'s Medical Center - BGC'
+                            ? (_requireDentalClinic
+                                ? 'e.g. Maravilla Dental Clinic'
+                                : 'e.g. St. Luke\'s Medical Center - BGC')
                             : 'Select Ownership & Type first...',
                         hintStyle: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
                         prefixIcon: const Icon(Icons.search_rounded, color: Color(0xFF0B192C), size: 18),
@@ -877,6 +946,71 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                         ),
                       ),
                     ),
+
+                    // INLINE NAMING HYGIENE VALIDATION CARD (blocks ALL CAPS, location-only, missing "Dental Clinic")
+                    if (_workplaceCtrl.text.trim().isNotEmpty &&
+                        _selectedExistingInstitution == null &&
+                        !_nameValidation.isValid &&
+                        _nameValidation.errorCode != 'too_short') ...[
+                      const SizedBox(height: 8),
+                      Container(
+                        key: const Key('propose_inst_name_validation_card'),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFCA5A5)),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(Icons.rule_folder_outlined, color: Color(0xFFDC2626), size: 17),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    _nameValidation.errorMessage ?? 'Please enter a valid complete facility name.',
+                                    style: const TextStyle(
+                                      color: Color(0xFF991B1B),
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.3,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (_nameValidation.suggestedFix != null &&
+                                _nameValidation.suggestedFix!.trim().isNotEmpty) ...[
+                              const SizedBox(height: 7),
+                              Align(
+                                alignment: Alignment.centerLeft,
+                                child: TextButton.icon(
+                                  key: const Key('propose_inst_quick_fix_button'),
+                                  style: TextButton.styleFrom(
+                                    backgroundColor: Colors.white,
+                                    foregroundColor: const Color(0xFF0F172A),
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    side: const BorderSide(color: Color(0xFFFCA5A5)),
+                                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                                  ),
+                                  icon: const Icon(Icons.auto_fix_high_rounded, size: 14, color: Color(0xFF0066FF)),
+                                  label: Text(
+                                    'Use "${_nameValidation.suggestedFix!}"',
+                                    style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                                  ),
+                                  onPressed: () => _applySuggestedName(_nameValidation.suggestedFix!, allDirectory),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
 
                     // SMART SIMILARITY SUGGESTION BANNER
                     if (_detectedMatches.isNotEmpty && _selectedExistingInstitution == null) ...[
@@ -934,7 +1068,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(
-                                    'Existing Facility Selected: "${_selectedExistingInstitution!.institutionName}"',
+                                    'Existing Facility Selected: "${LocationResolver.resolveInstitutionDisplayName(_selectedExistingInstitution!)}"',
                                     style: const TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF1E40AF), fontSize: 12),
                                   ),
                                   const SizedBox(height: 2),
@@ -1024,7 +1158,7 @@ class _ProposeInstitutionDialogState extends State<ProposeInstitutionDialog> {
                                               crossAxisAlignment: CrossAxisAlignment.start,
                                               children: [
                                                 Text(
-                                                  inst.institutionName,
+                                                  LocationResolver.resolveInstitutionDisplayName(inst),
                                                   style: const TextStyle(color: Color(0xFF0F172A), fontSize: 12, fontWeight: FontWeight.w600),
                                                   overflow: TextOverflow.ellipsis,
                                                 ),

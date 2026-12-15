@@ -1278,10 +1278,16 @@ class _DoctorMasterlistScreenState extends State<DoctorMasterlistScreen> {
                       ),
                       child: Text(
                         selectedWorkplace != null
-                            ? (_institutions.firstWhere(
-                                (i) => i.name.toLowerCase() == selectedWorkplace!.toLowerCase() || i.institutionName.toLowerCase() == selectedWorkplace!.toLowerCase(),
-                                orElse: () => Institution(name: selectedWorkplace!, institutionName: selectedWorkplace!),
-                              ).institutionName)
+                            ? LocationResolver.resolveInstitutionDisplayName(
+                                _institutions.firstWhere(
+                                  (i) => i.name.toLowerCase() == selectedWorkplace!.toLowerCase() || i.institutionName.toLowerCase() == selectedWorkplace!.toLowerCase(),
+                                  orElse: () => Institution(
+                                    name: selectedWorkplace!,
+                                    institutionName: LocationResolver.resolveInstitutionName(selectedWorkplace, _institutions),
+                                  ),
+                                ),
+                                _institutions,
+                              )
                             : 'Tap to search workplace...',
                         style: TextStyle(
                           color: selectedWorkplace != null ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
@@ -2352,8 +2358,9 @@ class _SearchableInstitutionPickerState extends State<SearchableInstitutionPicke
                     itemCount: _filteredList.length,
                     itemBuilder: (context, idx) {
                       final item = _filteredList[idx];
+                      final displayName = LocationResolver.resolveInstitutionDisplayName(item, widget.institutions);
                       return ListTile(
-                        title: Text(item.institutionName, style: const TextStyle(color: Color(0xFF1C1C1E), fontWeight: FontWeight.w600)),
+                        title: Text(displayName, style: const TextStyle(color: Color(0xFF1C1C1E), fontWeight: FontWeight.w600)),
                         subtitle: Text(item.name, style: const TextStyle(color: Color(0xFF8E8E93), fontFamily: 'monospace')),
                         onTap: () {
                           widget.onSelected(item);

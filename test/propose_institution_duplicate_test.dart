@@ -48,17 +48,25 @@ class _DuplicateGuardTestApi extends ApiService {
   }
 
   @override
-  Future<Institution?> findServerDuplicateInstitution(String workplaceName) async {
+  Future<Institution?> findServerDuplicateInstitution(
+    String workplaceName, {
+    String? city,
+    String? province,
+  }) async {
     final localDup = LocationResolver.findExactDuplicateInstitution(
       workplaceName,
       localCached,
       includePending: true,
+      city: city,
+      province: province,
     );
     if (localDup != null) return localDup;
     return LocationResolver.findExactDuplicateInstitution(
       workplaceName,
       serverDirectory,
       includePending: true,
+      city: city,
+      province: province,
     );
   }
 
@@ -237,8 +245,8 @@ void main() {
       await tester.tap(find.text('Government').last);
       await tester.pumpAndSettle();
 
-      // Enter a brand-new unique clinic name, certify, pick NO REGION -> auto-fills NO PROVINCE/NO CITY/NO BARANGAY, and submit
-      await tester.enterText(find.byType(TextFormField).first, 'Brand New Oral Care Studio');
+      // Enter a brand-new unique dental clinic name, certify, pick NO REGION -> auto-fills NO PROVINCE/NO CITY/NO BARANGAY, and submit
+      await tester.enterText(find.byType(TextFormField).first, 'Brand New Oral Care Dental Clinic');
       await tester.pump(const Duration(milliseconds: 260));
       await tester.pumpAndSettle();
 

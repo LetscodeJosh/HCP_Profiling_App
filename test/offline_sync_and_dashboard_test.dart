@@ -68,7 +68,7 @@ void main() {
 
       // 2. Propose a new Step 2 institution offline
       final offlineInst = await api.createInstitutionRequest(
-        workplaceName: 'Offline General Clinic',
+        workplaceName: 'Offline Sunrise Dental Clinic',
         region: 'NCR',
         city: 'Quezon City',
         province: 'Metro Manila',
@@ -103,7 +103,7 @@ void main() {
           SubmissionWorkplace(
             preferred: true,
             hcpWorkplace: offlineInst.name,
-            workplaceName: 'Offline General Clinic',
+            workplaceName: 'Offline Sunrise Dental Clinic',
             cityMunicipality: 'Quezon City',
             provinceName: 'Metro Manila',
             regionName: 'NCR',
@@ -171,7 +171,7 @@ void main() {
 
       // Assert exact FIFO dependency order: Institution -> Photos -> Submission
       expect(executionOrder, [
-        'institution:Offline General Clinic',
+        'institution:Offline Sunrise Dental Clinic',
         'upload:HCP Profile Submission',
         'upload:HCP',
         'submission:Elena Cruz',
