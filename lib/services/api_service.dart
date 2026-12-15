@@ -3433,16 +3433,22 @@ class ApiService extends ChangeNotifier {
                   if (item is Map) {
                     final id = (item['value'] ?? '').toString().trim();
                     if (id.isEmpty) continue;
-                    final desc = (item['description'] ?? item['label'] ?? '').toString().trim();
-                    final parsedName = desc.isNotEmpty
-                        ? desc.split(',').first.trim()
-                        : id;
+                    final parsedName = LocationResolver.extractSearchLinkInstitutionName(
+                      item,
+                      fallbackId: id,
+                    );
                     final existingCached = _cachedInstitutions
                         .where((c) => c.name.toLowerCase() == id.toLowerCase())
                         .firstOrNull;
+                    final effectiveName = !LocationResolver.isInstitutionCodeLike(parsedName)
+                        ? parsedName
+                        : (existingCached != null &&
+                                !LocationResolver.isInstitutionCodeLike(existingCached.institutionName)
+                            ? existingCached.institutionName
+                            : parsedName);
                     uniqueByName[id.toLowerCase()] = {
                       'name': id,
-                      'institution_name': parsedName.isNotEmpty ? parsedName : id,
+                      'institution_name': effectiveName.isNotEmpty ? effectiveName : id,
                       if (isDental)
                         'institution_type': InstitutionFilter.dentalInstitutionType
                       else if (existingCached?.institutionType != null)
@@ -3910,8 +3916,14 @@ class ApiService extends ChangeNotifier {
           for (final item in rawResults) {
             if (item is Map) {
               final id = (item['value'] ?? '').toString().trim();
-              final desc = (item['description'] ?? item['label'] ?? '').toString().toLowerCase();
-              if (id.isNotEmpty && desc.contains(cleanQuery.toLowerCase())) {
+              final humanLabel = LocationResolver.extractSearchLinkInstitutionName(
+                item,
+                fallbackId: id,
+              ).toLowerCase();
+              final desc = (item['description'] ?? '').toString().toLowerCase();
+              if (id.isNotEmpty &&
+                  (humanLabel.contains(cleanQuery.toLowerCase()) ||
+                      desc.contains(cleanQuery.toLowerCase()))) {
                 return id;
               }
             }
@@ -3934,22 +3946,42 @@ class ApiService extends ChangeNotifier {
 
   /// Searches ALL Institution records across ERPNext (unfiltered by `institution_type` or
   /// Dental variant scope) so `ProposeInstitutionDialog` detects existing Hospitals, Clinics,
-  /// Dental Clinics, Approved, Pending Approval, and Draft records regardless of capitalization.
+  /// Dental Clinics, Approved, Pending Approval, and Draft records regardless of capitalization
+  /// or suffix omissions (`"Maravilla Dental"` vs `"Maravilla Dental Clinic"`).
   /// Never mutates Dental-filtered `_cachedInstitutions`.
   Future<List<Institution>> searchAllInstitutionsForDuplicateCheck(String query) async {
     final cleanQ = query.trim();
     if (cleanQ.length < 2) return const [];
     if (_isOffline) return _cachedInstitutions;
 
-    final normQ = LocationResolver.normalizeInstitutionKey(cleanQ);
-    final tokens = normQ
-        .split(' ')
+    // Prioritize distinctive non-location tokens (e.g., "Maravilla", "Cruz") instead of generic
+    // words ("dental", "clinic") so ERPNext's 100-row cap never hides real duplicates.
+    final nonLocTokens = InstitutionNameValidator.extractNonLocationCoreTokens(cleanQ)
         .where((t) => t.length >= 3)
         .toList()
       ..sort((a, b) => b.length.compareTo(a.length));
+    final distinctiveTokens = LocationResolver.extractDistinctiveInstitutionTokens(cleanQ)
+        .where((t) => t.length >= 3)
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+
+    final prioritizedTokens = <String>[
+      ...nonLocTokens,
+      for (final t in distinctiveTokens)
+        if (!nonLocTokens.contains(t)) t,
+    ];
+    if (prioritizedTokens.isEmpty) {
+      final fallbackTokens = LocationResolver.normalizeInstitutionKey(cleanQ)
+          .split(' ')
+          .where((t) => t.length >= 3)
+          .toList()
+        ..sort((a, b) => b.length.compareTo(a.length));
+      prioritizedTokens.addAll(fallbackTokens);
+    }
+
     final searchTerms = <String>{
       cleanQ,
-      if (tokens.isNotEmpty) tokens.first,
+      ...prioritizedTokens.take(2),
     };
 
     final Map<String, Institution> resultsById = {};
@@ -3968,7 +4000,7 @@ class ApiService extends ChangeNotifier {
     const fieldsJson =
         '["name","institution_name","institution_type","service_capability","ownership","region_name","province_name","city_municipality","barangay_name","street_address","workflow_state","docstatus"]';
 
-    for (final term in searchTerms) {
+    Future<void> queryTerm(String term) async {
       final likePattern = '%$term%';
       final encodedFilters = Uri.encodeQueryComponent(
         jsonEncode([
@@ -4094,8 +4126,10 @@ class ApiService extends ChangeNotifier {
               for (final item in list) {
                 if (item is Map) {
                   final id = (item['value'] ?? '').toString().trim();
-                  final desc = (item['description'] ?? '').toString().trim();
-                  final label = desc.isNotEmpty ? desc.split(',').first.trim() : id;
+                  final label = LocationResolver.extractSearchLinkInstitutionName(
+                    item,
+                    fallbackId: id,
+                  );
                   if (id.isNotEmpty) {
                     resultsById.putIfAbsent(
                       id,
@@ -4116,6 +4150,8 @@ class ApiService extends ChangeNotifier {
       }
     }
 
+    await Future.wait(searchTerms.map(queryTerm));
+
     if (resultsById.isNotEmpty) {
       LocationResolver.registerInstitutionNamesAdditive(resultsById.values);
     }
@@ -4123,8 +4159,12 @@ class ApiService extends ChangeNotifier {
   }
 
   /// Authoritative pre-submission duplicate check across local cache AND live ERPNext
-  /// (all `institution_type` values, all non-rejected workflow states, case/punctuation-insensitive).
-  Future<Institution?> findServerDuplicateInstitution(String workplaceName) async {
+  /// (all `institution_type` values, all non-rejected workflow states, case/punctuation/suffix-insensitive).
+  Future<Institution?> findServerDuplicateInstitution(
+    String workplaceName, {
+    String? city,
+    String? province,
+  }) async {
     final cleanWp = workplaceName.trim();
     if (cleanWp.isEmpty) return null;
 
@@ -4132,6 +4172,8 @@ class ApiService extends ChangeNotifier {
       cleanWp,
       _cachedInstitutions,
       includePending: true,
+      city: city,
+      province: province,
     );
     if (localDup != null) return localDup;
 
@@ -4142,6 +4184,8 @@ class ApiService extends ChangeNotifier {
       cleanWp,
       serverCandidates,
       includePending: true,
+      city: city,
+      province: province,
     );
   }
 
@@ -4162,13 +4206,20 @@ class ApiService extends ChangeNotifier {
     String? certificationNote,
     bool reuseExistingOnDuplicate = false,
   }) async {
-    final cleanWp = workplaceName.trim();
+    final cleanWp = InstitutionNameValidator.applyAutoSpacing(
+      workplaceName,
+      preserveTrailingSpace: false,
+    ).trim();
     // Enforce Dental App classification lock (Clinic + Dental Clinic; Ownership editable)
     final effectiveInstitutionType = AppConfig.isDentalApp ? 'Clinic' : institutionType;
     final effectiveServiceCapability = AppConfig.isDentalApp ? 'Dental Clinic' : serviceCapability;
 
-    // Server-wide case-insensitive duplicate guard before creating any new Institution record
-    final existingDuplicate = await findServerDuplicateInstitution(cleanWp);
+    // 1. Server-wide case/suffix-insensitive duplicate guard BEFORE creating any new Institution record
+    final existingDuplicate = await findServerDuplicateInstitution(
+      cleanWp,
+      city: city,
+      province: province,
+    );
     if (existingDuplicate != null) {
       if (reuseExistingOnDuplicate) {
         AppLogger.i(
@@ -4178,6 +4229,21 @@ class ApiService extends ChangeNotifier {
         return existingDuplicate;
       }
       throw DuplicateInstitutionException(existingDuplicate);
+    }
+
+    // 2. Enforce institution naming standards (no ALL CAPS, no location-only, require "Dental Clinic" for Dental)
+    if (!reuseExistingOnDuplicate) {
+      final nameCheck = InstitutionNameValidator.validate(
+        cleanWp,
+        requireDentalClinic: effectiveServiceCapability == 'Dental Clinic',
+        selectedRegion: region,
+        selectedProvince: province,
+        selectedCity: city,
+        selectedBarangay: barangay,
+      );
+      if (!nameCheck.isValid) {
+        throw Exception(nameCheck.errorMessage ?? 'Invalid institution name.');
+      }
     }
     final resolvedCity = LocationResolver.resolveCityName(city);
     final resolvedProv = LocationResolver.resolveProvinceName(province);

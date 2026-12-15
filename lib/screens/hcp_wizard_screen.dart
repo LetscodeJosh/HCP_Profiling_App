@@ -3493,7 +3493,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                     style: TextStyle(fontWeight: FontWeight.bold, color: Color(0xFF166534), fontSize: 11),
                                   ),
                                   TextSpan(
-                                    text: '"${filtered.first.institutionName}"',
+                                    text: '"${LocationResolver.resolveInstitutionDisplayName(filtered.first, _institutions)}"',
                                     style: const TextStyle(fontWeight: FontWeight.w600, color: Color(0xFF15803D), fontSize: 11),
                                   ),
                                 ],
@@ -3620,7 +3620,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                                   children: [
                                     Expanded(
                                       child: Text(
-                                        item.institutionName,
+                                        LocationResolver.resolveInstitutionDisplayName(item, _institutions),
                                         style: TextStyle(
                                           color: isSelected ? const Color(0xFF0066FF) : const Color(0xFF0F172A),
                                           fontWeight: isSelected ? FontWeight.bold : FontWeight.w500,
@@ -3893,7 +3893,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           final currentInstObj = selectedInst != null
               ? _institutions.firstWhere(
                   (i) => i.name == selectedInst,
-                  orElse: () => Institution(name: selectedInst!, institutionName: selectedInst!),
+                  orElse: () => Institution(
+                    name: selectedInst!,
+                    institutionName: LocationResolver.resolveInstitutionName(selectedInst, _institutions),
+                  ),
                 )
               : null;
 
@@ -3932,7 +3935,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              currentInstObj?.institutionName ?? 'Tap to search hospital / clinic...',
+                              currentInstObj != null
+                                  ? LocationResolver.resolveInstitutionDisplayName(currentInstObj, _institutions)
+                                  : 'Tap to search hospital / clinic...',
                               style: TextStyle(
                                 color: currentInstObj != null ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
                                 fontSize: 13,
@@ -4021,7 +4026,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       (i) => i.name.toLowerCase() == selectedInst!.toLowerCase() || i.institutionName.toLowerCase() == selectedInst!.toLowerCase(),
                       orElse: () => _institutions.firstWhere(
                         (i) => i.name.toLowerCase() == selectedInst!.toLowerCase() || i.institutionName.toLowerCase() == selectedInst!.toLowerCase(),
-                        orElse: () => Institution(name: selectedInst!, institutionName: selectedInst!),
+                        orElse: () => Institution(
+                          name: selectedInst!,
+                          institutionName: LocationResolver.resolveInstitutionName(selectedInst, _institutions),
+                        ),
                       ),
                     );
                     if (match.isRejected) {
@@ -4387,7 +4395,10 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
           final currentInstObj = selectedInst != null
               ? _institutions.firstWhere(
                   (i) => i.name == selectedInst,
-                  orElse: () => Institution(name: selectedInst ?? '', institutionName: selectedInst ?? ''),
+                  orElse: () => Institution(
+                    name: selectedInst ?? '',
+                    institutionName: LocationResolver.resolveInstitutionName(selectedInst, _institutions),
+                  ),
                 )
               : (_institutions.isNotEmpty ? _institutions.first : null);
 
@@ -4445,7 +4456,7 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                       if (picked != null) {
                         setDlgState(() {
                           selectedInst = picked.name;
-                          addrCtrl.text = picked.institutionName;
+                          addrCtrl.text = LocationResolver.resolveInstitutionDisplayName(picked, _institutions);
                         });
                       }
                     },
@@ -4463,7 +4474,9 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
                           const SizedBox(width: 10),
                           Expanded(
                             child: Text(
-                              currentInstObj?.institutionName ?? 'Tap to search hospital / clinic...',
+                              currentInstObj != null
+                                  ? LocationResolver.resolveInstitutionDisplayName(currentInstObj, _institutions)
+                                  : 'Tap to search hospital / clinic...',
                               style: TextStyle(
                                 color: currentInstObj != null ? const Color(0xFF0F172A) : const Color(0xFF94A3B8),
                                 fontSize: 13,
@@ -5023,33 +5036,6 @@ class _HcpWizardScreenState extends State<HcpWizardScreen> {
         backgroundColor: const Color(0xFF0B192C),
         foregroundColor: Colors.white,
         elevation: 0,
-        actions: [
-          if (_canShowSaveDraftButton)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-              child: TextButton.icon(
-                key: const Key('wizard_appbar_save_draft_button'),
-                style: TextButton.styleFrom(
-                  backgroundColor: const Color(0xFF0F766E),
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                ),
-                icon: _isSavingDraft
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                      )
-                    : const Icon(Icons.save_outlined, size: 16, color: Colors.white),
-                label: const Text(
-                  'Save',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5, color: Colors.white),
-                ),
-                onPressed: (_isSavingDraft || _isLoading) ? null : _saveDraftLocally,
-              ),
-            ),
-        ],
       ),
       body: _isLoading
           ? const Center(

@@ -399,7 +399,20 @@ class Institution {
     final rawCity = (json['city_municipality'] ?? json['city'] ?? json['city_title'])?.toString();
     final rawProv = (json['province_name'] ?? json['province'] ?? json['province_title'])?.toString();
     final rawReg = (json['region_name'] ?? json['region'] ?? json['region_title'])?.toString();
-    final rawInstName = json['institution_name'] ?? json['institution'] ?? json['name'] ?? '';
+    final docId = (json['name'] ?? '').toString().trim();
+    final candidateNames = [
+      json['institution_name']?.toString().trim() ?? '',
+      json['label']?.toString().trim() ?? '',
+      json['title']?.toString().trim() ?? '',
+      json['institution']?.toString().trim() ?? '',
+    ];
+    final firstHumanName = candidateNames.firstWhere(
+      (c) => c.isNotEmpty && !LocationResolver.isInstitutionCodeLike(c),
+      orElse: () => '',
+    );
+    final rawInstName = firstHumanName.isNotEmpty
+        ? firstHumanName
+        : (candidateNames.firstWhere((c) => c.isNotEmpty, orElse: () => docId));
     
     DateTime? parsedLastSubmitted;
     if (json['last_submitted_at'] != null) {
@@ -460,8 +473,8 @@ class Institution {
         isPropFlag;
 
     return Institution(
-      name: json['name'] ?? '',
-      institutionName: LocationResolver.resolveInstitutionName(rawInstName.toString()),
+      name: docId,
+      institutionName: LocationResolver.resolveInstitutionName(rawInstName),
       regionName: rawReg != null ? LocationResolver.resolveRegionName(rawReg) : null,
       provinceName: rawProv != null ? LocationResolver.resolveProvinceName(rawProv) : null,
       cityMunicipality: rawCity != null ? LocationResolver.resolveCityName(rawCity) : null,
@@ -1723,7 +1736,9 @@ class LocationResolver {
       _dynamicInstitutions.clear();
     }
     for (var i in list) {
-      if (i.name.isNotEmpty && i.institutionName.isNotEmpty) {
+      if (i.name.isNotEmpty &&
+          i.institutionName.isNotEmpty &&
+          !isInstitutionCodeLike(i.institutionName)) {
         _dynamicInstitutions[i.name] = i.institutionName;
         _dynamicInstitutions[i.name.toLowerCase()] = i.institutionName;
         _dynamicInstitutions[i.name.toUpperCase()] = i.institutionName;
@@ -1735,7 +1750,9 @@ class LocationResolver {
   /// existing entries (safe for resolving non-filtered IDs in Dental mode).
   static void registerInstitutionNamesAdditive(Iterable<Institution> list) {
     for (final i in list) {
-      if (i.name.isNotEmpty && i.institutionName.isNotEmpty) {
+      if (i.name.isNotEmpty &&
+          i.institutionName.isNotEmpty &&
+          !isInstitutionCodeLike(i.institutionName)) {
         _dynamicInstitutions[i.name] = i.institutionName;
         _dynamicInstitutions[i.name.toLowerCase()] = i.institutionName;
         _dynamicInstitutions[i.name.toUpperCase()] = i.institutionName;
@@ -2233,31 +2250,110 @@ class LocationResolver {
     return trimmed;
   }
 
+  /// True when [raw] is empty or looks like a raw ERPNext Institution primary key
+  /// (e.g. `INST-0003124`, `INST-08189`) rather than a human-readable facility name.
+  static bool isInstitutionCodeLike(String? raw) {
+    final trimmed = (raw ?? '').trim();
+    if (trimmed.isEmpty) return true;
+    return RegExp(r'^INST[-_\s]?\d+$', caseSensitive: false).hasMatch(trimmed);
+  }
+
+  /// Extracts the human-readable institution name from a Frappe `search_link` result row.
+  /// In Frappe v15, `label` holds the human-readable title (`institution_name`) while
+  /// `description` often repeats the raw docname (`INST-08189`), so `label` is prioritized
+  /// and raw `INST-*` codes are ignored whenever a real title is available.
+  static String extractSearchLinkInstitutionName(
+    Map<dynamic, dynamic> item, {
+    String fallbackId = '',
+  }) {
+    final id = (item['value'] ?? fallbackId).toString().trim();
+    final label = (item['label'] ?? '').toString().trim();
+    final title = (item['title'] ?? '').toString().trim();
+    final instName = (item['institution_name'] ?? '').toString().trim();
+    final desc = (item['description'] ?? '').toString().trim();
+
+    for (final cand in [instName, label, title]) {
+      if (cand.isNotEmpty && !isInstitutionCodeLike(cand) && cand.toLowerCase() != id.toLowerCase()) {
+        return cand;
+      }
+    }
+    if (desc.isNotEmpty) {
+      for (final seg in desc.split(',')) {
+        final s = seg.trim();
+        if (s.isNotEmpty && !isInstitutionCodeLike(s) && s.toLowerCase() != id.toLowerCase()) {
+          return s;
+        }
+      }
+    }
+    if (id.isNotEmpty) {
+      final resolved = resolveInstitutionName(id);
+      if (resolved.isNotEmpty && !isInstitutionCodeLike(resolved)) {
+        return resolved;
+      }
+    }
+    return label.isNotEmpty ? label : (desc.isNotEmpty ? desc : id);
+  }
+
+  /// Returns a guaranteed human-readable display label for an [Institution] in dropdowns
+  /// and search pickers so raw `INST-XXXXXXX` primary keys never leak into the UI when a
+  /// real facility name or address exists.
+  static String resolveInstitutionDisplayName(
+    Institution inst, [
+    List<Institution>? pool,
+  ]) {
+    final direct = inst.institutionName.trim();
+    if (direct.isNotEmpty && !isInstitutionCodeLike(direct)) {
+      return direct;
+    }
+    if (inst.name.trim().isNotEmpty) {
+      final resolved = resolveInstitutionName(inst.name, pool);
+      if (resolved.isNotEmpty && !isInstitutionCodeLike(resolved)) {
+        return resolved;
+      }
+    }
+    final street = (inst.streetAddress ?? '').trim();
+    if (street.isNotEmpty && !isInstitutionCodeLike(street)) {
+      return street;
+    }
+    final loc = formatLocation(
+      cityMunicipality: inst.cityMunicipality,
+      provinceName: inst.provinceName,
+      regionName: inst.regionName,
+    );
+    if (loc.isNotEmpty) {
+      return 'Unnamed Facility ($loc)';
+    }
+    return direct.isNotEmpty ? direct : inst.name;
+  }
+
   /// Resolve an Institution ID (e.g. INST-00006) or name to its human-readable title
   static String resolveInstitutionName(String? raw, [List<Institution>? dynamicInsts]) {
     if (raw == null || raw.trim().isEmpty || raw.trim() == '-') return '';
     final trimmed = raw.trim();
 
-    // 1. Check passed dynamic list
+    // 1. Check passed dynamic list (prefer non-code-like human names)
     if (dynamicInsts != null && dynamicInsts.isNotEmpty) {
       final found = dynamicInsts.firstWhere(
-        (i) => i.name == trimmed ||
-            i.name.toLowerCase() == trimmed.toLowerCase() ||
-            i.institutionName.toLowerCase() == trimmed.toLowerCase(),
+        (i) =>
+            !isInstitutionCodeLike(i.institutionName) &&
+            (i.name == trimmed ||
+                i.name.toLowerCase() == trimmed.toLowerCase() ||
+                i.institutionName.toLowerCase() == trimmed.toLowerCase()),
         orElse: () => Institution(name: '', institutionName: ''),
       );
       if (found.institutionName.isNotEmpty) return found.institutionName;
     }
 
     // 2. Check dynamic in-memory registry
-    if (_dynamicInstitutions.containsKey(trimmed)) {
+    if (_dynamicInstitutions.containsKey(trimmed) && !isInstitutionCodeLike(_dynamicInstitutions[trimmed])) {
       return _dynamicInstitutions[trimmed]!;
     }
-    if (_dynamicInstitutions.containsKey(trimmed.toLowerCase())) {
+    if (_dynamicInstitutions.containsKey(trimmed.toLowerCase()) &&
+        !isInstitutionCodeLike(_dynamicInstitutions[trimmed.toLowerCase()])) {
       return _dynamicInstitutions[trimmed.toLowerCase()]!;
     }
     final upperKey = trimmed.toUpperCase();
-    if (_dynamicInstitutions.containsKey(upperKey)) {
+    if (_dynamicInstitutions.containsKey(upperKey) && !isInstitutionCodeLike(_dynamicInstitutions[upperKey])) {
       return _dynamicInstitutions[upperKey]!;
     }
 
@@ -3067,7 +3163,7 @@ class LocationResolver {
             (cw.endsWith('s') && it == cw.substring(0, cw.length - 1)) ||
             (it.endsWith('s') && cw == it.substring(0, it.length - 1)) ||
             (it.length >= 4 && cw.length >= 4 && (it.startsWith(cw) || cw.startsWith(it))) ||
-            (cw.length >= 4 && isSoundAlikeMatch(cw, it)) ||
+            (cw.length >= 5 && it.length >= 5 && isSoundAlikeMatch(cw, it)) ||
             (_fuzzySynonyms[cw]?.contains(it) ?? false)));
 
     // Fast reject: eliminates unrelated entries (including short substring collisions like "industry" on "ust")
@@ -3130,7 +3226,7 @@ class LocationResolver {
               it == cwStem ||
               itStem == cwStem ||
               (it.length >= 4 && cw.length >= 4 && (it.startsWith(cw) || cw.startsWith(it))) ||
-              (cw.length >= 4 && isSoundAlikeMatch(cw, it)) ||
+              (cw.length >= 5 && it.length >= 5 && isSoundAlikeMatch(cw, it)) ||
               (_fuzzySynonyms[cw]?.contains(it) ?? false);
         })) {
           matchedCore++;
@@ -3170,10 +3266,29 @@ class LocationResolver {
     return score >= 65.0 ? (score, isHighConfidence) : (0.0, false);
   }
 
-  /// Canonical case- and punctuation-insensitive key for comparing Institution names
+  /// Replaces common Latin diacritics (e.g. `ñ` -> `n`, `á` -> `a`) so Philippine
+  /// place names like `Parañaque` and `Las Piñas` normalize reliably against PSGC names.
+  static String stripDiacritics(String raw) {
+    const replacements = <String, String>{
+      'ñ': 'n', 'Ñ': 'N',
+      'á': 'a', 'à': 'a', 'â': 'a', 'ä': 'a', 'ã': 'a', 'Á': 'A', 'À': 'A', 'Â': 'A', 'Ä': 'A', 'Ã': 'A',
+      'é': 'e', 'è': 'e', 'ê': 'e', 'ë': 'e', 'É': 'E', 'È': 'E', 'Ê': 'E', 'Ë': 'E',
+      'í': 'i', 'ì': 'i', 'î': 'i', 'ï': 'i', 'Í': 'I', 'Ì': 'I', 'Î': 'I', 'Ï': 'I',
+      'ó': 'o', 'ò': 'o', 'ô': 'o', 'ö': 'o', 'õ': 'o', 'Ó': 'O', 'Ò': 'O', 'Ô': 'O', 'Ö': 'O', 'Õ': 'O',
+      'ú': 'u', 'ù': 'u', 'û': 'u', 'ü': 'u', 'Ú': 'U', 'Ù': 'U', 'Û': 'U', 'Ü': 'U',
+    };
+    final sb = StringBuffer();
+    for (int i = 0; i < raw.length; i++) {
+      final ch = raw[i];
+      sb.write(replacements[ch] ?? ch);
+    }
+    return sb.toString();
+  }
+
+  /// Canonical case-, diacritic-, and punctuation-insensitive key for comparing Institution names
   /// across ERPNext and mobile inputs (catches lowercase/mixed-case and spacing variants).
   static String normalizeInstitutionKey(String raw) {
-    return raw
+    return stripDiacritics(raw)
         .replaceAll("'", "")
         .replaceAll("’", "")
         .toLowerCase()
@@ -3182,61 +3297,146 @@ class LocationResolver {
         .trim();
   }
 
-  /// Finds an exact normalized-name duplicate in [pool] regardless of capitalization,
-  /// punctuation, or institution_type. Excludes rejected institutions so MedReps can
-  /// re-propose rejected names if needed, while blocking Approved, Pending Approval,
-  /// and Draft records when [includePending] is true.
+  /// Generic facility descriptor words stripped when computing core identity for
+  /// duplicate detection & server search token extraction.
+  static const Set<String> genericInstitutionTokens = {
+    'dental', 'dentist', 'dentistry', 'clinic', 'clinics', 'orthodontic', 'orthodontics',
+    'oral', 'cosmetic', 'implant', 'implants', 'hospital', 'medical', 'center', 'centre',
+    'care', 'health', 'healthcare', 'wellness', 'studio', 'hub', 'practice', 'office',
+    'group', 'associates', 'specialist', 'specialists', 'specialty', 'diagnostic', 'lab',
+    'laboratory', 'lying', 'in', 'inc', 'incorporated', 'corp', 'corporation', 'co', 'ltd',
+    'phils', 'philippines', 'foundation', 'memorial', 'general', 'community', 'district',
+    'provincial', 'private', 'government', 'public', 'home', 'branch', 'main', 'unit',
+    'department', 'dr', 'doctor', 'dmd', 'dds', 'md', 'of', 'and', 'the', 'at', 'by', 'for',
+    'de', 'del', 'la', 'ng', 'sa', 'st', 'sta', 'san', 'saint', 'city', 'municipality',
+    'province', 'region', 'barangay', 'brgy', 'baranggay',
+  };
+
+  /// Returns the distinctive core identity tokens of an institution name (excluding generic
+  /// suffixes like `dental`, `clinic`, `hospital`, `center`, `dr`, etc.).
+  static List<String> extractDistinctiveInstitutionTokens(String raw) {
+    final norm = normalizeInstitutionKey(raw);
+    if (norm.isEmpty) return const [];
+    return norm
+        .split(' ')
+        .where((t) => t.length >= 2 && !genericInstitutionTokens.contains(t))
+        .toList();
+  }
+
+  /// Canonical core-name key with generic suffixes stripped so variants like
+  /// `"Maravilla Dental"` and `"Maravilla Dental Clinic"` map to the same core key (`"maravilla"`).
+  static String normalizeInstitutionCoreKey(String raw) {
+    final tokens = extractDistinctiveInstitutionTokens(raw);
+    if (tokens.isEmpty) return '';
+    return tokens.join(' ');
+  }
+
+  /// Finds an exact OR canonical core-name duplicate in [pool] regardless of capitalization,
+  /// punctuation, suffix omission (`"Maravilla Dental"` vs `"Maravilla Dental Clinic"`),
+  /// or `institution_type`. Excludes rejected institutions so MedReps can re-propose rejected
+  /// names if needed, while blocking Approved, Pending Approval, and Draft records when
+  /// [includePending] is true.
   static Institution? findExactDuplicateInstitution(
     String rawName,
     Iterable<Institution> pool, {
     bool includePending = true,
+    String? city,
+    String? province,
   }) {
     final targetKey = normalizeInstitutionKey(rawName);
     if (targetKey.isEmpty) return null;
-    Institution? pendingMatch;
+    final targetCoreKey = normalizeInstitutionCoreKey(rawName);
+    final targetNonLocTokens = InstitutionNameValidator.extractNonLocationCoreTokens(rawName);
+    final normCity = normalizeInstitutionKey(city ?? '');
+    final normProv = normalizeInstitutionKey(province ?? '');
+
+    bool locationsCompatible(Institution inst) {
+      if (normCity.isEmpty && normProv.isEmpty) return true;
+      final instCity = normalizeInstitutionKey(inst.cityMunicipality ?? '');
+      final instProv = normalizeInstitutionKey(inst.provinceName ?? '');
+      if (instCity.isEmpty && instProv.isEmpty) return true;
+      if (normCity.isNotEmpty && instCity.isNotEmpty) {
+        return instCity == normCity || instCity.contains(normCity) || normCity.contains(instCity);
+      }
+      if (normProv.isNotEmpty && instProv.isNotEmpty) {
+        return instProv == normProv || instProv.contains(normProv) || normProv.contains(instProv);
+      }
+      return true;
+    }
+
+    Institution? exactPendingMatch;
+    Institution? coreApprovedMatch;
+    Institution? corePendingMatch;
+
     for (final inst in pool) {
       if (inst.isRejected) continue;
       if (!includePending && !inst.isApproved) continue;
       final nameKey = normalizeInstitutionKey(inst.institutionName);
       final idKey = normalizeInstitutionKey(inst.name);
+
+      // 1. Exact normalized equality (highest priority)
       if ((nameKey.isNotEmpty && nameKey == targetKey) ||
           (idKey.isNotEmpty && idKey == targetKey)) {
         if (inst.isApproved) return inst;
-        pendingMatch ??= inst;
+        exactPendingMatch ??= inst;
+        continue;
+      }
+
+      // 2. Canonical core-name equality (e.g. "Maravilla Dental" == "Maravilla Dental Clinic")
+      if (targetCoreKey.length >= 3 && nameKey.isNotEmpty && !isInstitutionCodeLike(inst.institutionName)) {
+        final instCoreKey = normalizeInstitutionCoreKey(inst.institutionName);
+        final bool sameCore = instCoreKey.isNotEmpty && instCoreKey == targetCoreKey;
+
+        // Also catch location-prefixed duplicates like "BINANGONAN RIZAL - MARAVILLA DENTAL"
+        // vs "Maravilla Dental Clinic" when all non-location distinctive tokens match.
+        bool sameNonLocationCore = false;
+        if (!sameCore && targetNonLocTokens.isNotEmpty) {
+          final instNonLocTokens = InstitutionNameValidator.extractNonLocationCoreTokens(inst.institutionName);
+          if (instNonLocTokens.isNotEmpty &&
+              instNonLocTokens.length == targetNonLocTokens.length &&
+              instNonLocTokens.toSet().containsAll(targetNonLocTokens) &&
+              targetNonLocTokens.join(' ').length >= 4) {
+            sameNonLocationCore = true;
+          }
+        }
+
+        if ((sameCore || sameNonLocationCore) && locationsCompatible(inst)) {
+          if (inst.isApproved) {
+            coreApprovedMatch ??= inst;
+          } else {
+            corePendingMatch ??= inst;
+          }
+        }
       }
     }
-    return pendingMatch;
+    return exactPendingMatch ?? coreApprovedMatch ?? corePendingMatch;
   }
 
   /// Smart predictive directory search with duplicate detection and PSGC location embedding.
-  /// Detects if an institution is already present in the directory (exact match, token overlap, or acronym)
-  /// with Gemini 4 Argon Progressive Phrase Shrinking to eliminate unrelated facilities.
+  /// Detects if an institution is already present in the directory (exact match, core-name match,
+  /// token overlap, or acronym) with Gemini 4 Argon Progressive Phrase Shrinking.
   static List<InstitutionSearchResult> searchDirectoryWithDuplicateDetection(
     String rawQuery,
     Iterable<Institution> allInstitutions, {
     int limit = 50,
   }) {
-    final cleanQ = rawQuery
-        .replaceAll("'", "")
-        .replaceAll("’", "")
-        .toLowerCase()
-        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+    final cleanQ = normalizeInstitutionKey(rawQuery);
     if (cleanQ.length < 2) return [];
 
     final qTokens = cleanQ.split(' ').where((t) => t.isNotEmpty && t.length > 1).toList();
     if (qTokens.isEmpty) return [];
 
     const stopWords = {
+      'dental', 'dentist', 'dentistry', 'orthodontic', 'orthodontics', 'oral', 'dmd', 'dds',
       'hospital', 'medical', 'center', 'centre', 'clinic', 'clinics', 'inc',
       'corporation', 'corp', 'phils', 'philippines', 'dr', 'san', 'sta', 'saint',
       'of', 'and', 'the', 'care', 'health', 'foundation', 'memorial', 'general',
       'community', 'district', 'city', 'provincial', 'lying', 'in', 'diagnostic',
-      'baranggay', 'barangay', 'department', 'unit', 'co', 'ltd'
+      'baranggay', 'barangay', 'department', 'unit', 'co', 'ltd', 'private', 'government',
     };
 
     final coreWords = qTokens.where((t) => !stopWords.contains(t) && t.length >= 3).toList();
+    final qCoreKey = normalizeInstitutionCoreKey(rawQuery);
     final isAcronymCandidate = cleanQ.length >= 2 && cleanQ.length <= 5 && RegExp(r'^[a-z]+$').hasMatch(cleanQ);
 
     final List<InstitutionSearchResult> results = [];
@@ -3247,19 +3447,13 @@ class LocationResolver {
       final instId = inst.name;
       if (seenIds.contains(instId)) continue;
 
-      final instName = inst.institutionName.isNotEmpty ? inst.institutionName : inst.name;
-      final normInstName = instName
-          .replaceAll("'", "")
-          .replaceAll("’", "")
-          .toLowerCase()
-          .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
-          .replaceAll(RegExp(r'\s+'), ' ')
-          .trim();
+      final instName = resolveInstitutionDisplayName(inst);
+      final normInstName = normalizeInstitutionKey(instName);
 
       final instTokens = normInstName.split(' ').where((t) => t.isNotEmpty).toList();
       final instAcronyms = computeInstitutionAcronyms(instName);
 
-      final (score, isHighConfidence) = _scoreInstitutionCandidate(
+      var (score, isHighConfidence) = _scoreInstitutionCandidate(
         cleanQ: cleanQ,
         qTokens: qTokens,
         coreWords: coreWords,
@@ -3269,6 +3463,28 @@ class LocationResolver {
         instTokens: instTokens,
         instAcronyms: instAcronyms,
       );
+
+      // Boost core-name suffix variants (e.g. "Maravilla Dental" <-> "Maravilla Dental Clinic")
+      // and location-prefixed variants (e.g. "BINANGONAN RIZAL - MARAVILLA DENTAL" <-> "Maravilla Dental Clinic")
+      if (qCoreKey.length >= 3 && !isInstitutionCodeLike(instName)) {
+        final instCoreKey = normalizeInstitutionCoreKey(instName);
+        bool isCoreMatch = instCoreKey.isNotEmpty && instCoreKey == qCoreKey;
+        if (!isCoreMatch) {
+          final qNonLoc = InstitutionNameValidator.extractNonLocationCoreTokens(rawQuery);
+          if (qNonLoc.isNotEmpty && qNonLoc.join(' ').length >= 4) {
+            final instNonLoc = InstitutionNameValidator.extractNonLocationCoreTokens(instName);
+            if (instNonLoc.isNotEmpty &&
+                instNonLoc.length == qNonLoc.length &&
+                instNonLoc.toSet().containsAll(qNonLoc)) {
+              isCoreMatch = true;
+            }
+          }
+        }
+        if (isCoreMatch) {
+          if (score < 95.0) score = 95.0;
+          isHighConfidence = true;
+        }
+      }
 
       if (score >= 65.0) {
         seenIds.add(instId);
@@ -3634,7 +3850,7 @@ class LocationResolver {
     final List<_ScoredInstitutionItem> scoredList = [];
 
     for (final inst in allInstitutions) {
-      final instName = inst.institutionName.isNotEmpty ? inst.institutionName : inst.name;
+      final instName = resolveInstitutionDisplayName(inst);
       final instNameClean = instName
           .replaceAll("'", "")
           .replaceAll("’", "")
@@ -5113,5 +5329,683 @@ class LocationResolver {
       'shortName': combinedLabel,
       'privacyUrl': privacyUrl,
     };
+  }
+}
+
+/// Structured validation result for newly proposed Institution / Dental Clinic names.
+class InstitutionNameValidationResult {
+  final bool isValid;
+  final String? errorCode;
+  final String? errorMessage;
+  final String? suggestedFix;
+
+  const InstitutionNameValidationResult({
+    required this.isValid,
+    this.errorCode,
+    this.errorMessage,
+    this.suggestedFix,
+  });
+
+  const InstitutionNameValidationResult.valid()
+      : isValid = true,
+        errorCode = null,
+        errorMessage = null,
+        suggestedFix = null;
+
+  const InstitutionNameValidationResult.invalid({
+    required String this.errorCode,
+    required String this.errorMessage,
+    this.suggestedFix,
+  }) : isValid = false;
+}
+
+/// Centralized institution naming, auto-spacing, Title-Case formatting, ALL-CAPS blocking,
+/// location-only blocking, and Dental Clinic suffix enforcement used by both
+/// `ProposeInstitutionDialog` and `ApiService.createInstitutionRequest`.
+class InstitutionNameValidator {
+  static const Set<String> _knownAcronyms = {
+    'BGC', 'SM', 'UST', 'PGH', 'DMD', 'DDS', 'MD', 'ENT', 'OB', 'GYN',
+    'SLMC', 'MMC', 'MDH', 'TMC', 'CSMC', 'NKTI', 'VMMC', 'PCMC', 'EAMC',
+    'DLSU', 'DLSUMC', 'PHC', 'LCP', 'POC', 'NCR', 'CDO', 'UP', 'FEU',
+    'UE', 'CEU', 'MCU', 'LPU', 'NU', 'PLM', 'PUP', 'ADMU', 'USTH',
+    'CAR', 'NIR', 'BARMM', 'URT', 'PMI', 'PIMS', 'PMII', 'PH',
+    'II', 'III', 'IV', 'VI', 'VII', 'VIII', 'IX', 'X',
+  };
+
+  static const Set<String> _titleCaseConnectors = {
+    'of', 'and', 'the', 'in', 'at', 'by', 'for', 'to', 'on',
+    'de', 'del', 'dela', 'los', 'las', 'la', 'ng', 'sa',
+  };
+
+  /// Legitimate words ending in `dental` or `clinic` that must NOT be auto-split.
+  static const Set<String> _doNotSplitCompoundWords = {
+    'incidental', 'occidental', 'accidental', 'transcendental', 'coincidental',
+    'predental', 'interdental', 'subdental', 'nondental', 'postdental',
+    'extradental', 'intradental', 'periodontal', 'endodontal', 'orthodontal',
+    'polyclinic', 'subclinic', 'preclinic', 'multiclinic', 'miniclinic',
+    'superclinic', 'teleclinic', 'bioclinic',
+  };
+
+  /// Common Filipino surnames / given names that also appear inside multi-word PSGC
+  /// location names (e.g. `Santa Cruz`, `General Santos`, `San Juan`) and therefore must
+  /// NEVER be stripped as standalone location words unless matched as the full multi-word phrase.
+  static const Set<String> _surnameSafeWords = {
+    'cruz', 'santos', 'reyes', 'garcia', 'mendoza', 'torres', 'flores', 'ramos',
+    'bautista', 'aquino', 'castro', 'villanueva', 'perez', 'delgado', 'morales',
+    'rivera', 'gomez', 'fernandez', 'gonzales', 'lopez', 'martinez', 'rodriguez',
+    'hernandez', 'rosa', 'maria', 'jose', 'pedro', 'pablo', 'juan', 'miguel',
+    'antonio', 'vicente', 'rafael', 'isidro', 'fernando', 'carlos', 'nicolas',
+    'marcos', 'felipe', 'gabriel', 'mateo', 'andres', 'luis', 'manuel',
+    'francisco', 'leon', 'aurora', 'victoria', 'esperanza', 'mercedes', 'rosario',
+    'gloria', 'carmen', 'elena', 'teresa', 'isabel', 'clara', 'ana', 'rita',
+    'luz', 'paz', 'fe', 'sol', 'luna', 'silva', 'vega', 'maravilla', 'josh',
+    'pascual', 'roque', 'diego', 'lorenzo', 'clemente', 'emilio', 'enrique',
+    'ramon', 'ricardo', 'roberto', 'eduardo', 'alberto', 'arturo', 'alfredo',
+    'benito', 'bonifacio', 'caesar', 'cesar', 'daniel', 'david', 'domingo',
+    'esteban', 'felix', 'gregorio', 'ignacio', 'jaime', 'jesus', 'joaquin',
+    'jorge', 'julian', 'lorenza', 'lucas', 'marcelo', 'mariano', 'martin',
+    'nestor', 'oscar', 'patricio', 'paulo', 'raul', 'renato', 'rodolfo',
+    'rodrigo', 'rolando', 'ruben', 'salvador', 'samuel', 'santiago', 'sergio',
+    'simon', 'teodoro', 'tomas', 'valentin', 'victor', 'virgilio',
+  };
+
+  static const Set<String> _placeholderWords = {
+    'na', 'n/a', 'none', 'null', 'nil', 'tbd', 'test', 'testing', 'sample',
+    'asdf', 'qwerty', 'xxx', 'unknown', 'pending', 'temp', 'temporary', 'draft',
+  };
+
+  static const Set<String> _geographicDescriptors = {
+    'city', 'municipality', 'province', 'region', 'barangay', 'brgy', 'baranggay',
+    'poblacion', 'district', 'subdivision', 'village', 'phase', 'zone', 'street',
+    'st', 'ave', 'avenue', 'rd', 'road', 'blvd', 'boulevard', 'highway', 'hwy',
+    'philippines', 'ph', 'phils', 'pilipinas', 'luzon', 'visayas', 'mindanao',
+    'metro', 'capital', 'national', 'island', 'islands', 'north', 'south', 'east',
+    'west', 'northern', 'southern', 'eastern', 'western', 'central', 'del', 'norte',
+    'sur', 'oriental', 'occidental', 'of', 'the', 'in', 'at', 'near',
+  };
+
+  /// Curated PH cities, municipalities, provinces, regions, and common abbreviations
+  /// (diacritic-free lowercase) so location-only detection works identically offline & online.
+  static const Set<String> _curatedLocationPhrases = {
+    // Regions & aliases
+    'ncr', 'national capital region', 'metro manila', 'calabarzon', 'mimaropa',
+    'bicol', 'bicol region', 'ilocos', 'ilocos region', 'cagayan valley',
+    'central luzon', 'western visayas', 'central visayas', 'eastern visayas',
+    'zamboanga peninsula', 'northern mindanao', 'davao region', 'soccsksargen',
+    'caraga', 'cordillera', 'cordillera administrative region', 'car', 'nir',
+    'negros island', 'negros island region', 'barmm', 'armm', 'bangsamoro',
+    'region i', 'region ii', 'region iii', 'region iv', 'region iv a', 'region iv b',
+    'region v', 'region vi', 'region vii', 'region viii', 'region ix', 'region x',
+    'region xi', 'region xii', 'region xiii', 'region 1', 'region 2', 'region 3',
+    'region 4', 'region 4a', 'region 4b', 'region 5', 'region 6', 'region 7',
+    'region 8', 'region 9', 'region 10', 'region 11', 'region 12', 'region 13',
+    // NCR cities & major hubs
+    'manila', 'city of manila', 'quezon city', 'qc', 'makati', 'makati city',
+    'taguig', 'taguig city', 'bgc', 'bonifacio global city', 'pasig', 'pasig city',
+    'pasay', 'pasay city', 'paranaque', 'paranaque city', 'las pinas', 'las pinas city',
+    'mandaluyong', 'mandaluyong city', 'marikina', 'marikina city', 'caloocan',
+    'caloocan city', 'malabon', 'malabon city', 'navotas', 'navotas city',
+    'valenzuela', 'valenzuela city', 'muntinlupa', 'muntinlupa city', 'alabang',
+    'san juan', 'san juan city', 'pateros', 'ortigas', 'cubao', 'diliman',
+    'ermita', 'malate', 'tondo', 'binondo', 'quiapo', 'sampaloc', 'intramuros',
+    'sucat', 'bicutan', 'bf homes', 'novaliches', 'fairview', 'commonwealth',
+    // Rizal, Cavite, Laguna, Batangas, Bulacan, Pampanga & major provinces/cities
+    'rizal', 'antipolo', 'cainta', 'taytay', 'binangonan', 'angono', 'morong',
+    'tanay', 'baras', 'pililla', 'jalajala', 'cardona', 'montalban', 'rodriguez',
+    'san mateo', 'teresa',
+    'cavite', 'bacoor', 'imus', 'dasmarinas', 'general trias', 'gen trias',
+    'cavite city', 'tagaytay', 'tanza', 'kawit', 'silang', 'carmona', 'trece martires',
+    'naic', 'noveleta', 'amadeo', 'alfonso', 'indang', 'maragondon', 'mendez',
+    'laguna', 'calamba', 'santa rosa', 'sta rosa', 'binan', 'san pedro', 'cabuyao',
+    'san pablo', 'los banos', 'santa cruz', 'sta cruz', 'pagsanjan', 'siniloan',
+    'batangas', 'lipa', 'tanauan', 'santo tomas', 'sto tomas', 'nasugbu', 'balayan',
+    'lemery', 'bauan', 'taal', 'calaca', 'malvar', 'ibaan',
+    'bulacan', 'malolos', 'meycauayan', 'san jose del monte', 'sjdm', 'marilao',
+    'bocaue', 'balagtas', 'guiguinto', 'plaridel', 'baliuag', 'baliwag', 'pulilan',
+    'hagonoy', 'calumpit', 'obando', 'santa maria', 'sta maria', 'norzagaray', 'pandi',
+    'pampanga', 'angeles', 'san fernando', 'mabalacat', 'guagua', 'lubao', 'apalit',
+    'arayat', 'mexico', 'porac', 'floridablanca', 'magalang', 'candaba', 'macabebe',
+    'tarlac', 'nueva ecija', 'cabanatuan', 'zambales', 'olongapo', 'subic', 'bataan',
+    'balanga', 'pangasinan', 'dagupan', 'urdaneta', 'alaminos', 'lingayen',
+    'la union', 'ilocos norte', 'laoag', 'ilocos sur', 'vigan', 'benguet', 'baguio',
+    'cagayan', 'tuguegarao', 'isabela', 'cauayan', 'ilagan', 'nueva vizcaya',
+    'quezon', 'lucena', 'tayabas', 'sariaya', 'candelaria', 'gumaca',
+    'camarines sur', 'camarines norte', 'naga', 'iriga', 'albay', 'legazpi', 'tabaco',
+    'sorsogon', 'catanduanes', 'masbate', 'mindoro', 'oriental mindoro',
+    'occidental mindoro', 'calapan', 'marinduque', 'romblon', 'palawan', 'puerto princesa',
+    'cebu', 'cebu city', 'mandaue', 'lapu lapu', 'talisay', 'danao', 'toledo', 'carcar',
+    'bohol', 'tagbilaran', 'negros occidental', 'bacolod', 'silay', 'bago', 'kabankalan',
+    'negros oriental', 'dumaguete', 'siquijor', 'iloilo', 'iloilo city', 'aklan', 'kalibo',
+    'boracay', 'capiz', 'roxas', 'antique', 'guimaras', 'leyte', 'tacloban', 'ormoc',
+    'samar', 'catbalogan', 'calbayog', 'biliran',
+    'davao', 'davao city', 'davao del sur', 'davao del norte', 'tagum', 'panabo', 'digos',
+    'mati', 'cagayan de oro', 'misamis oriental', 'misamis occidental', 'ozamiz', 'iligan',
+    'lanao del norte', 'lanao del sur', 'marawi', 'bukidnon', 'malaybalay', 'valencia',
+    'zamboanga', 'zamboanga city', 'pagadian', 'dipolog', 'general santos', 'gensan',
+    'south cotabato', 'koronadal', 'cotabato', 'kidapawan', 'sultan kudarat', 'sarangani',
+    'butuan', 'agusan del norte', 'agusan del sur', 'surigao', 'surigao city',
+    'maguindanao', 'sulu', 'tawi tawi', 'basilan',
+  };
+
+  static Set<String>? _cachedLocationPhrases;
+  static int _cachedPsgcCount = -1;
+
+  static Set<String> _getKnownLocationPhrases({
+    String? selectedRegion,
+    String? selectedProvince,
+    String? selectedCity,
+    String? selectedBarangay,
+  }) {
+    final psgcLen = LocationResolver.getRegions().length;
+    if (_cachedLocationPhrases == null || _cachedPsgcCount != psgcLen) {
+      final phrases = <String>{..._curatedLocationPhrases};
+      void addNormalizedLocation(String rawLoc) {
+        final norm = LocationResolver.normalizeInstitutionKey(rawLoc);
+        if (norm.length < 2) return;
+        phrases.add(norm);
+        // Strip leading "city of " / "municipality of " so "City of Parañaque" also registers "paranaque"
+        final strippedPrefix = norm
+            .replaceFirst(RegExp(r'^(city|municipality|province|region|barangay|brgy)\s+of\s+'), '')
+            .replaceFirst(RegExp(r'\s+(city|municipality|province|region)$'), '')
+            .trim();
+        if (strippedPrefix.length >= 2) {
+          // Only add single-word stripped form if it's NOT a common Filipino surname
+          if (strippedPrefix.contains(' ') || !_surnameSafeWords.contains(strippedPrefix)) {
+            phrases.add(strippedPrefix);
+          }
+        }
+      }
+
+      for (final r in LocationResolver.getRegions()) {
+        addNormalizedLocation(r);
+      }
+      for (final p in LocationResolver.getProvincesForRegion(null)) {
+        addNormalizedLocation(p);
+      }
+      for (final c in LocationResolver.getCitiesForProvince(null)) {
+        addNormalizedLocation(c);
+      }
+      _cachedLocationPhrases = phrases;
+      _cachedPsgcCount = psgcLen;
+    }
+
+    final extraLocs = [selectedRegion, selectedProvince, selectedCity, selectedBarangay]
+        .where((s) => s != null && s.trim().isNotEmpty)
+        .cast<String>()
+        .toList();
+    if (extraLocs.isEmpty) return _cachedLocationPhrases!;
+
+    final merged = <String>{..._cachedLocationPhrases!};
+    for (final raw in extraLocs) {
+      final norm = LocationResolver.normalizeInstitutionKey(raw);
+      if (norm.length >= 2) {
+        merged.add(norm);
+        final stripped = norm
+            .replaceFirst(RegExp(r'^(city|municipality|province|region|barangay|brgy)\s+of\s+'), '')
+            .replaceFirst(RegExp(r'\s+(city|municipality|province|region)$'), '')
+            .trim();
+        if (stripped.length >= 2 && (stripped.contains(' ') || !_surnameSafeWords.contains(stripped))) {
+          merged.add(stripped);
+        }
+      }
+    }
+    return merged;
+  }
+
+  /// Automatically inserts missing spaces around punctuation (`Dr.Juan` -> `Dr. Juan`),
+  /// camelCase boundaries (`JoshDentalClinic` -> `Josh Dental Clinic`), and smashed
+  /// `dentalclinic` / `<name>dental` / `<name>clinic` words, while collapsing repeated spaces.
+  static String applyAutoSpacing(String raw, {bool preserveTrailingSpace = true}) {
+    if (raw.isEmpty) return '';
+    final bool hasTrailingSpace = preserveTrailingSpace && RegExp(r'\s$').hasMatch(raw);
+
+    String s = raw;
+    // 1. Space after abbreviations/punctuation like "Dr.Juan", "St.Luke", "Clinic,Manila"
+    s = s.replaceAllMapped(
+      RegExp(r'([A-Za-zÀ-ÿ]{2,}\.)([A-Za-zÀ-ÿ])'),
+      (m) => '${m.group(1)} ${m.group(2)}',
+    );
+    s = s.replaceAllMapped(
+      RegExp(r'([,;:])([A-Za-zÀ-ÿ0-9])'),
+      (m) => '${m.group(1)} ${m.group(2)}',
+    );
+
+    // 2. Split camelCase boundaries (e.g. "JoshDentalClinic" -> "Josh Dental Clinic")
+    // while keeping names like "McDonald" intact.
+    s = s.replaceAllMapped(
+      RegExp(r'([a-zà-ÿ])([A-ZÀ-Ý])'),
+      (m) {
+        final idx = m.start;
+        if (idx >= 1 &&
+            s[idx].toLowerCase() == 'c' &&
+            s[idx - 1].toLowerCase() == 'm') {
+          return m.group(0)!;
+        }
+        return '${m.group(1)} ${m.group(2)}';
+      },
+    );
+
+    // 3. Split smashed "dentalclinic", "<name>dental", and "<name>clinic" tokens
+    s = s.replaceAllMapped(RegExp(r'[A-Za-zÀ-ÿ]{6,}'), (m) {
+      final token = m.group(0)!;
+      final lower = token.toLowerCase();
+      if (_doNotSplitCompoundWords.contains(lower)) return token;
+
+      // e.g. "dentalclinic" or "joshdentalclinic"
+      final dcIdx = lower.indexOf('dentalclinic');
+      if (dcIdx >= 0) {
+        final prefix = token.substring(0, dcIdx);
+        final dentalPart = token.substring(dcIdx, dcIdx + 6);
+        final clinicPart = token.substring(dcIdx + 6, dcIdx + 12);
+        final suffix = token.substring(dcIdx + 12);
+        final parts = <String>[
+          if (prefix.isNotEmpty) prefix,
+          dentalPart,
+          clinicPart,
+          if (suffix.isNotEmpty) suffix,
+        ];
+        return parts.join(' ');
+      }
+
+      // e.g. "joshdental" -> "josh dental"
+      if (lower.endsWith('dental') && lower.length >= 8) {
+        final prefix = token.substring(0, token.length - 6);
+        final dentalPart = token.substring(token.length - 6);
+        return '$prefix $dentalPart';
+      }
+
+      // e.g. "maravillaclinic" -> "maravilla clinic"
+      if (lower.endsWith('clinic') && lower.length >= 8) {
+        final prefix = token.substring(0, token.length - 6);
+        final clinicPart = token.substring(token.length - 6);
+        return '$prefix $clinicPart';
+      }
+
+      return token;
+    });
+
+    // 4. Collapse consecutive spaces and strip leading spaces
+    s = s.replaceAll(RegExp(r'[ \t]{2,}'), ' ').replaceFirst(RegExp(r'^[ \t]+'), '');
+    if (!hasTrailingSpace) {
+      s = s.trimRight();
+    } else if (s.isNotEmpty && !s.endsWith(' ')) {
+      s = '$s ';
+    }
+    return s;
+  }
+
+  /// True when [raw] is written in ALL CAPS (e.g. `JOSH DENTAL CLINIC`, `MARAVILLA DENTAL`)
+  /// rather than clean Title Case. Short whitelisted acronyms inside a Title-Case name
+  /// (e.g. `Smile Dental Clinic - BGC`, `JRM Dental Clinic`) are allowed.
+  static bool isAllCapsName(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return false;
+
+    final lettersOnly = trimmed.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ]'), '');
+    if (lettersOnly.length < 4) return false;
+
+    // 1. Entire name is all uppercase (e.g. "JOSH DENTAL CLINIC", "SMILE")
+    if (lettersOnly == lettersOnly.toUpperCase() && lettersOnly != lettersOnly.toLowerCase()) {
+      // Allow a single standalone known acronym only if < 5 chars; never allow full ALL-CAPS clinic names
+      if (!_knownAcronyms.contains(trimmed.toUpperCase())) {
+        return true;
+      }
+    }
+
+    // 2. Inspect individual alphabetic words
+    final words = trimmed
+        .split(RegExp(r'[\s\-_/.,&()]+'))
+        .where((w) => RegExp(r'[A-Za-zÀ-ÿ]').hasMatch(w))
+        .toList();
+
+    int allCapsNonAcronymWords = 0;
+    for (final w in words) {
+      final alpha = w.replaceAll(RegExp(r'[^A-Za-zÀ-ÿ]'), '');
+      if (alpha.length < 3) continue;
+      final isUpper = alpha == alpha.toUpperCase() && alpha != alpha.toLowerCase();
+      if (!isUpper) continue;
+      if (_knownAcronyms.contains(alpha.toUpperCase())) continue;
+
+      // Any single 5+ letter shouting word (e.g. "MARAVILLA Dental Clinic") is rejected
+      if (alpha.length >= 5) return true;
+      allCapsNonAcronymWords++;
+    }
+
+    // Two or more 3-4 letter ALL-CAPS words (e.g. "JOSH CARE Dental Clinic") are rejected
+    return allCapsNonAcronymWords >= 2;
+  }
+
+  /// Converts any messy, unspaced, or ALL-CAPS institution name into clean Title Case
+  /// (e.g. `JOSH DENTAL CLINIC` -> `Josh Dental Clinic`, `dr.juan dentalclinic` -> `Dr. Juan Dental Clinic`).
+  static String toCleanTitleCase(String raw) {
+    final spaced = applyAutoSpacing(raw, preserveTrailingSpace: false).trim();
+    if (spaced.isEmpty) return '';
+
+    final words = spaced.split(' ');
+    final formatted = <String>[];
+
+    for (int i = 0; i < words.length; i++) {
+      final word = words[i];
+      if (word.isEmpty) continue;
+
+      // Preserve punctuation-only separators (e.g. "-", "&", "/")
+      if (!RegExp(r'[A-Za-zÀ-ÿ0-9]').hasMatch(word)) {
+        formatted.add(word);
+        continue;
+      }
+
+      final prevWasSeparator = i == 0 ||
+          (formatted.isNotEmpty && RegExp(r'^[-–—/:(]$').hasMatch(formatted.last));
+
+      // Format hyphenated / slashed sub-segments independently
+      final converted = word.replaceAllMapped(RegExp(r"[A-Za-zÀ-ÿ0-9']+"), (m) {
+        final seg = m.group(0)!;
+        final upper = seg.toUpperCase();
+        final lower = seg.toLowerCase();
+
+        // Keep explicit known acronyms uppercase (e.g., BGC, DMD, UST, II, III)
+        if (_knownAcronyms.contains(upper)) {
+          return upper;
+        }
+        // Keep short connectors lowercase when not at start of title or after separator
+        if (!prevWasSeparator && m.start == 0 && _titleCaseConnectors.contains(lower)) {
+          return lower;
+        }
+        // Handle possessives like "Luke's" -> keep "'s" lowercase
+        if (lower.isEmpty) return lower;
+        return lower[0].toUpperCase() + lower.substring(1);
+      });
+      formatted.add(converted);
+    }
+
+    return formatted.join(' ');
+  }
+
+  /// Removes matched PH geographic location phrases/tokens and generic facility tokens
+  /// from [raw], returning ONLY the distinctive clinic/doctor identity tokens.
+  ///
+  /// Example:
+  /// - `"Parañaque"` -> `[]`
+  /// - `"Parañaque Dental Clinic"` -> `[]`
+  /// - `"BINANGONAN RIZAL - MARAVILLA DENTAL"` -> `['maravilla']`
+  /// - `"Dr. Cruz Dental Clinic"` -> `['cruz']`
+  static List<String> extractNonLocationCoreTokens(
+    String raw, {
+    String? selectedRegion,
+    String? selectedProvince,
+    String? selectedCity,
+    String? selectedBarangay,
+  }) {
+    final norm = LocationResolver.normalizeInstitutionKey(raw);
+    if (norm.isEmpty) return const [];
+
+    final locationPhrases = _getKnownLocationPhrases(
+      selectedRegion: selectedRegion,
+      selectedProvince: selectedProvince,
+      selectedCity: selectedCity,
+      selectedBarangay: selectedBarangay,
+    );
+
+    final tokens = norm.split(' ').where((t) => t.isNotEmpty).toList();
+    final List<String> remaining = [];
+
+    int i = 0;
+    while (i < tokens.length) {
+      // Greedily match multi-word location phrases (4, 3, then 2 tokens) first
+      int matchedSpan = 0;
+      for (int span = 4; span >= 2; span--) {
+        if (i + span <= tokens.length) {
+          final phrase = tokens.sublist(i, i + span).join(' ');
+          if (locationPhrases.contains(phrase)) {
+            matchedSpan = span;
+            break;
+          }
+        }
+      }
+      if (matchedSpan > 0) {
+        i += matchedSpan;
+        continue;
+      }
+
+      final tok = tokens[i];
+      i++;
+
+      if (tok.length < 2) continue;
+      if (_geographicDescriptors.contains(tok)) continue;
+      if (LocationResolver.genericInstitutionTokens.contains(tok)) continue;
+      if (!_surnameSafeWords.contains(tok) && locationPhrases.contains(tok)) continue;
+
+      remaining.add(tok);
+    }
+
+    return remaining;
+  }
+
+  /// True when [raw] consists strictly of geographic location names / descriptors
+  /// (e.g. `"Parañaque"`, `"Parañaque City"`, `"Binangonan, Rizal"`, `"Metro Manila"`, `"NCR"`),
+  /// with ZERO facility words or distinctive clinic/doctor identifiers.
+  static bool isLocationOnlyPhrase(
+    String raw, {
+    String? selectedRegion,
+    String? selectedProvince,
+    String? selectedCity,
+    String? selectedBarangay,
+  }) {
+    final norm = LocationResolver.normalizeInstitutionKey(raw);
+    if (norm.isEmpty) return false;
+
+    final locationPhrases = _getKnownLocationPhrases(
+      selectedRegion: selectedRegion,
+      selectedProvince: selectedProvince,
+      selectedCity: selectedCity,
+      selectedBarangay: selectedBarangay,
+    );
+
+    // Direct exact match against known location phrase
+    if (locationPhrases.contains(norm)) return true;
+
+    final tokens = norm.split(' ').where((t) => t.isNotEmpty).toList();
+    if (tokens.isEmpty) return false;
+
+    bool sawLocation = false;
+    int i = 0;
+    while (i < tokens.length) {
+      int matchedSpan = 0;
+      for (int span = 4; span >= 2; span--) {
+        if (i + span <= tokens.length) {
+          final phrase = tokens.sublist(i, i + span).join(' ');
+          if (locationPhrases.contains(phrase)) {
+            matchedSpan = span;
+            break;
+          }
+        }
+      }
+      if (matchedSpan > 0) {
+        sawLocation = true;
+        i += matchedSpan;
+        continue;
+      }
+
+      final tok = tokens[i];
+      i++;
+
+      if (_geographicDescriptors.contains(tok)) continue;
+      if (!_surnameSafeWords.contains(tok) && locationPhrases.contains(tok)) {
+        sawLocation = true;
+        continue;
+      }
+      // Encountered a non-location word (e.g. "Maravilla", "Dental", "Hospital")
+      return false;
+    }
+
+    return sawLocation;
+  }
+
+  /// Builds a clean suggested name that ends with `"Dental Clinic"` for quick 1-tap fixing.
+  static String suggestDentalClinicName(String raw) {
+    final clean = toCleanTitleCase(raw).trim();
+    if (clean.isEmpty) return '';
+
+    final lower = clean.toLowerCase();
+    if (RegExp(r'\bdental\s+clinic\b').hasMatch(lower)) {
+      return clean;
+    }
+    if (RegExp(r'\bdental$').hasMatch(lower)) {
+      return '$clean Clinic';
+    }
+    if (RegExp(r'\bclinic$').hasMatch(lower)) {
+      final replaced = clean.replaceFirst(RegExp(r'\bclinic$', caseSensitive: false), 'Dental Clinic');
+      return replaced.replaceAll(RegExp(r'\s{2,}'), ' ').trim();
+    }
+    return '$clean Dental Clinic';
+  }
+
+  /// Validates a proposed institution name against all data-hygiene & naming rules:
+  /// 1. Minimum length & non-placeholder text
+  /// 2. No ALL-CAPS names (e.g., `JOSH DENTAL CLINIC` is rejected with a Title-Case suggestion)
+  /// 3. No location-only names (e.g., `Parañaque`, `Binangonan, Rizal`, `Parañaque Dental Clinic`)
+  /// 4. No generic-only names (e.g., `Dental Clinic`, `Private Clinic`)
+  /// 5. When [requireDentalClinic] is true, requires `"Dental Clinic"` in the facility name.
+  static InstitutionNameValidationResult validate(
+    String raw, {
+    required bool requireDentalClinic,
+    String? selectedRegion,
+    String? selectedProvince,
+    String? selectedCity,
+    String? selectedBarangay,
+  }) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) {
+      return const InstitutionNameValidationResult.invalid(
+        errorCode: 'empty',
+        errorMessage: 'Workplace / Institution name is required.',
+      );
+    }
+    if (trimmed.length < 3) {
+      return const InstitutionNameValidationResult.invalid(
+        errorCode: 'too_short',
+        errorMessage: 'Please enter the complete clinic or facility name (at least 3 characters).',
+      );
+    }
+
+    final norm = LocationResolver.normalizeInstitutionKey(trimmed);
+    if (norm.isEmpty || _placeholderWords.contains(norm) || RegExp(r'^\d+$').hasMatch(norm)) {
+      return const InstitutionNameValidationResult.invalid(
+        errorCode: 'generic_only',
+        errorMessage: 'Please enter a valid, real facility name (placeholders or numbers only are not allowed).',
+      );
+    }
+
+    // 1. Reject ALL CAPS (e.g., "JOSH DENTAL CLINIC")
+    if (isAllCapsName(trimmed)) {
+      final fixedBase = toCleanTitleCase(trimmed);
+      final fixed = requireDentalClinic ? suggestDentalClinicName(fixedBase) : fixedBase;
+      return InstitutionNameValidationResult.invalid(
+        errorCode: 'all_caps',
+        errorMessage:
+            'ALL CAPS names (e.g. "$trimmed") are not accepted. Please use clean Title Case like "$fixed".',
+        suggestedFix: fixed,
+      );
+    }
+
+    // 2. Reject pure location names (e.g. "Parañaque", "Parañaque City", "Binangonan, Rizal", "NCR")
+    if (isLocationOnlyPhrase(
+      trimmed,
+      selectedRegion: selectedRegion,
+      selectedProvince: selectedProvince,
+      selectedCity: selectedCity,
+      selectedBarangay: selectedBarangay,
+    )) {
+      return InstitutionNameValidationResult.invalid(
+        errorCode: 'location_only',
+        errorMessage:
+            'Location-only names like "$trimmed" are not allowed. Enter the exact clinic or doctor name (e.g. "Smile Dental Clinic - $trimmed").',
+      );
+    }
+
+    // 3. Check distinctive non-location core tokens
+    final nonLocationCore = extractNonLocationCoreTokens(
+      trimmed,
+      selectedRegion: selectedRegion,
+      selectedProvince: selectedProvince,
+      selectedCity: selectedCity,
+      selectedBarangay: selectedBarangay,
+    );
+
+    if (requireDentalClinic) {
+      final hasDentalClinic = RegExp(r'\bdental\s+clinic\b').hasMatch(norm);
+
+      // Block location + "Dental Clinic" with no clinic/doctor identifier (e.g. "Parañaque Dental Clinic")
+      if (nonLocationCore.isEmpty) {
+        final hasLocationToken = _containsAnyLocationToken(
+          norm,
+          selectedRegion: selectedRegion,
+          selectedProvince: selectedProvince,
+          selectedCity: selectedCity,
+          selectedBarangay: selectedBarangay,
+        );
+        if (hasLocationToken) {
+          return InstitutionNameValidationResult.invalid(
+            errorCode: 'location_only',
+            errorMessage:
+                'Please include the specific clinic or doctor\'s name — a location alone (e.g. "$trimmed") is not enough for SFE verification.',
+          );
+        }
+        return const InstitutionNameValidationResult.invalid(
+          errorCode: 'generic_only',
+          errorMessage:
+              'Please enter the complete clinic or doctor\'s name (e.g. "Maravilla Dental Clinic"), not just generic words.',
+        );
+      }
+
+      // 4. Require "Dental Clinic" in the name for Dental facilities
+      if (!hasDentalClinic) {
+        final suggested = suggestDentalClinicName(trimmed);
+        return InstitutionNameValidationResult.invalid(
+          errorCode: 'missing_dental_clinic',
+          errorMessage:
+              'Dental facilities must include "Dental Clinic" in the name (e.g. "$suggested").',
+          suggestedFix: suggested,
+        );
+      }
+    } else {
+      // General mode: block generic-only names (e.g. "Clinic", "Hospital", "Private Clinic")
+      final distinctive = LocationResolver.extractDistinctiveInstitutionTokens(trimmed);
+      if (distinctive.isEmpty) {
+        return const InstitutionNameValidationResult.invalid(
+          errorCode: 'generic_only',
+          errorMessage:
+              'Please enter the complete institution name (generic words alone are not allowed).',
+        );
+      }
+    }
+
+    return const InstitutionNameValidationResult.valid();
+  }
+
+  static bool _containsAnyLocationToken(
+    String norm, {
+    String? selectedRegion,
+    String? selectedProvince,
+    String? selectedCity,
+    String? selectedBarangay,
+  }) {
+    final locationPhrases = _getKnownLocationPhrases(
+      selectedRegion: selectedRegion,
+      selectedProvince: selectedProvince,
+      selectedCity: selectedCity,
+      selectedBarangay: selectedBarangay,
+    );
+    final tokens = norm.split(' ').where((t) => t.isNotEmpty).toList();
+    for (int i = 0; i < tokens.length; i++) {
+      for (int span = 3; span >= 1; span--) {
+        if (i + span <= tokens.length) {
+          final phrase = tokens.sublist(i, i + span).join(' ');
+          if (span == 1 && _surnameSafeWords.contains(phrase)) continue;
+          if (locationPhrases.contains(phrase)) return true;
+        }
+      }
+    }
+    return false;
   }
 }

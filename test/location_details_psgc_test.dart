@@ -155,7 +155,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Unlock Step 3: enter a unique facility name and check mandatory certification box
-      await tester.enterText(find.byType(TextFormField).first, 'Unique Dental Specialty Hub');
+      await tester.enterText(find.byType(TextFormField).first, 'Unique Specialty Dental Clinic');
       await tester.pump(const Duration(milliseconds: 260));
       await tester.pumpAndSettle();
 
