@@ -536,7 +536,7 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
                                       visualDensity: VisualDensity.compact,
                                       leading: const Icon(Icons.apartment_rounded, color: Color(0xFF0066FF), size: 18),
                                       title: Text(
-                                        m.institution.institutionName,
+                                        LocationResolver.resolveInstitutionDisplayName(m.institution),
                                         style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5, color: Color(0xFF0F172A)),
                                       ),
                                       subtitle: Text(
@@ -551,7 +551,7 @@ class _InstitutionApprovalsScreenState extends State<InstitutionApprovalsScreen>
                                           : const Icon(Icons.arrow_forward_ios_rounded, size: 12, color: Color(0xFF94A3B8)),
                                       onTap: () {
                                         setDlgState(() {
-                                          workplaceCtrl.text = m.institution.institutionName;
+                                          workplaceCtrl.text = LocationResolver.resolveInstitutionDisplayName(m.institution);
                                           selectedExistingInstitution = m.institution;
                                           isCertifiedNotInDirectory = true;
                                           selectedRegion = LocationResolver.resolveRegionName(m.institution.regionName ?? m.institution.rawRegionName);

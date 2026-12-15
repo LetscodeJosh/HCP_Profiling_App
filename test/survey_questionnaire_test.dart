@@ -431,7 +431,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Save as Local Draft directly from Step 3 and verify exact ERPNext Question IDs & JSON array persisted
-      await tester.tap(find.byKey(const Key('wizard_appbar_save_draft_button')));
+      await tester.tap(find.byKey(const Key('wizard_bottom_save_draft_button')));
       await tester.pumpAndSettle();
 
       final savedDrafts = await api.fetchLocalSubmissionDrafts();

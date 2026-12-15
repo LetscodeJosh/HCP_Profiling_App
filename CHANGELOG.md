@@ -5,6 +5,16 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.2.0-beta.42] - 2026-12-15 (staging-dental, Build 79)
+### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 79`, `staging-dental`) — Institution Naming Guard, Smart Duplicate Detection, Readable Dropdowns & Single Save Button
+- **What's New (Summary)**: Enforced clean, complete Dental Clinic names with automatic spacing and capitalization, blocked ALL-CAPS and location-only submissions, strengthened duplicate detection, replaced raw `INST-XXXXXXX` codes in dropdowns with real clinic names, and removed the redundant top-right Save button.
+- **Promoted `dev` (`v.1.7.5-alpha` / `v1.7.5-alpha.1` / `fix/propose_institution_naming_and_duplicates`) Preserving Dental Staging Defaults**:
+  - Strictly preserved `AppConfig.defaultVariant = AppVariant.dental` and `AppConfig.defaultEnvironment = Environment.staging` (`https://staging.pmii-marketing.com`) alongside all active Dental Privacy Consent, Dental HCP/Specialization/Institution filters, Step 2 PRC Number, Local-First Save as Draft, Step 3 Survey Questionnaire, Review Tab Summary of Changes, PSGC Location alignment, Consent Photo upload/preview, Existing HCP `Processed` recovery, DSM rejection loop, fast loading optimizations, and Windows Laptop Desktop App parity.
+  - Enforced `"Dental Clinic"` naming validation + 1-tap fix, auto-space & Title Case input formatting (blocking ALL-CAPS like `JOSH DENTAL CLINIC`), location-only blocking (e.g., `Parañaque`, `Binangonan, Rizal`, `NCR`), enhanced suffix/location-stripped duplicate detection (`Maravilla Dental` vs `Maravilla Dental Clinic`), Frappe v15 `search_link` human-readable label extraction (zero `INST-XXXXXXX` dropdown leaks), and removal of the redundant top-right Save button (`HcpWizardScreen`).
+- **Tagged Release**: Published annotated Git tag `dental-v1.2.0-beta.42` on `staging-dental` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.2.0-beta.40] - 2026-12-14 (staging-dental, Build 76)
 ### Dental Staging Promotion (`versionName: 1.2.0`, `versionCode: 76`, `staging-dental`) — Fast & Secure Loading (<= 5s) Across Submissions, Approvals & Screen Navigation
 - **What's New (Summary)**: Made profile submission, manager approval/rejection, and switching between app pages dramatically faster (targeting under 5 seconds, with near-instant cached screen navigation) while keeping all security, Dental filtering, and workflow checks intact.

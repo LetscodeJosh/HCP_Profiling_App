@@ -1,0 +1,19 @@
+{
+  "version": "v.1.2.0-beta.42",
+  "versionName": "1.2.0",
+  "buildNumber": 79,
+  "releaseDate": "2026-12-15",
+  "appVariant": "dental",
+  "environment": "staging",
+  "branch": "staging-dental",
+  "tag": "dental-v1.2.0-beta.42",
+  "binariesDeferred": true,
+  "highlights": [
+    "Required \"Dental Clinic\" in newly proposed dental facility names with instant 1-tap fix",
+    "Auto-spacing and clean Title Case formatting while rejecting ALL-CAPS clinic names",
+    "Blocked location-only submissions like city or province names without an actual clinic name",
+    "Stronger duplicate detection catching suffix and location variants of existing clinics",
+    "Replaced raw INST-XXXXXXX codes in institution dropdowns with real human-readable names",
+    "Removed the duplicate top-right Save button for a cleaner profiling screen"
+  ]
+}

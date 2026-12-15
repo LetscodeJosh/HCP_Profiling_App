@@ -272,8 +272,8 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. STEP 1: Save button is immediately accessible in BOTH AppBar and bottom bar (even with partial form!)
-        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsOneWidget);
+        // 1. STEP 1: Redundant top-right Save button removed; single bottom Save button is accessible everywhere
+        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsNothing);
         expect(find.byKey(const Key('wizard_bottom_save_draft_button')), findsOneWidget);
 
         // Save directly on Step 1 via bottom Save button
@@ -287,33 +287,33 @@ void main() {
         final savedDraftId = draftStore.rawDrafts.keys.first;
         expect(draftStore.rawDrafts[savedDraftId]!.lastStep, 0);
 
-        // 2. STEP 2: Save button remains accessible in AppBar & bottom bar; saving updates the SAME draft
+        // 2. STEP 2: Single bottom Save button remains accessible; saving updates the SAME draft
         await tester.tap(find.text('Step 2'));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsOneWidget);
+        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsNothing);
         expect(find.byKey(const Key('wizard_bottom_save_draft_button')), findsOneWidget);
 
-        await tester.tap(find.byKey(const Key('wizard_appbar_save_draft_button')));
+        await tester.tap(find.byKey(const Key('wizard_bottom_save_draft_button')));
         await tester.pumpAndSettle();
         expect(draftStore.rawDrafts.length, 1);
         expect(draftStore.rawDrafts[savedDraftId]!.lastStep, 1);
 
-        // 3. STEP 3: Save button remains accessible in AppBar & bottom bar
+        // 3. STEP 3: Bottom Save button remains accessible without AppBar duplication
         await tester.tap(find.text('Step 3'));
         await tester.pumpAndSettle();
-        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsOneWidget);
+        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsNothing);
         expect(find.byKey(const Key('wizard_bottom_save_draft_button')), findsOneWidget);
 
         await tester.tap(find.byKey(const Key('wizard_bottom_save_draft_button')));
         await tester.pumpAndSettle();
         expect(draftStore.rawDrafts[savedDraftId]!.lastStep, 2);
 
-        // 4. REVIEW TAB: Save button remains accessible in AppBar & spaced cleanly beside Submit for Approval
+        // 4. REVIEW TAB: Bottom Save button remains accessible & spaced cleanly beside Submit for Approval
         await tester.tap(find.text('Review'));
         await tester.pumpAndSettle();
         final bottomSave = find.byKey(const Key('wizard_bottom_save_draft_button'));
         final submitApproval = find.byKey(const Key('wizard_review_submit_approval_button'));
-        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsOneWidget);
+        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsNothing);
         expect(bottomSave, findsOneWidget);
         expect(submitApproval, findsOneWidget);
         expect(
@@ -481,7 +481,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Draft HCP Profile Submission'), findsOneWidget);
-        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsOneWidget);
+        expect(find.byKey(const Key('wizard_appbar_save_draft_button')), findsNothing);
         expect(find.byKey(const Key('wizard_bottom_save_draft_button')), findsOneWidget);
         expect(find.text('Carlos'), findsOneWidget);
         expect(find.text('Mendoza'), findsOneWidget);
