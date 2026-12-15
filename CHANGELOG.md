@@ -5,6 +5,22 @@ The project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html
 
 ---
 
+## [v.1.7.5-alpha] - 2026-12-15
+### Shared `dev` Data Hygiene & UI Release (`versionName: 1.7.5`, `versionCode: 78`) — Institution Naming Guard, Smart Duplicate Detection, Readable Dropdowns & Single Save Button
+- **What's New (Summary)**: Enforced clean, complete Dental Clinic names with automatic spacing and capitalization, blocked ALL-CAPS and location-only submissions, strengthened duplicate detection, replaced raw `INST-XXXXXXX` codes in dropdowns with real clinic names, and removed the redundant top-right Save button.
+- **Merged `fix/propose_institution_naming_and_duplicates` (`f16751c`)**:
+  - **Require `"Dental Clinic"` & Clean Naming (`InstitutionNameValidator`)**: Blocked proposing incomplete Dental facility names (e.g., `"Maravilla Dental"`, `"Private Clinic"`) unless `"Dental Clinic"` and a distinctive clinic/doctor name are included, with 1-tap quick-fix suggestions inside `ProposeInstitutionDialog` and server-side guard in `ApiService.createInstitutionRequest()`.
+  - **Auto-Space, Auto-Capitalization & Strict ALL-CAPS Rejection**: Upgraded `TitleCaseTextInputFormatter` with auto-spacing (`Dr.Juan` -> `Dr. Juan`, `joshdentalclinic` -> `Josh Dental Clinic`, collapsed extra spaces) and word-initial capitalization while rejecting ALL-CAPS submissions (e.g., `JOSH DENTAL CLINIC`) with a 1-tap **"Use Title Case"** fix button.
+  - **Block Location-Only Entries**: Normalized diacritics (`ñ` -> `n`) and validated against PSGC regions/provinces/cities/barangays so location-only inputs like `"Parañaque"`, `"Binangonan, Rizal"`, `"NCR"`, or `"Parañaque Dental Clinic"` cannot be submitted without an actual clinic/doctor name.
+  - **Enhanced Duplicate Detection**: Stripped generic terms (`dental`, `clinic`, `hospital`, `center`, `dr`) when querying ERPNext in `ApiService.searchAllInstitutionsForDuplicateCheck()` (in parallel across top distinctive tokens), upgraded `LocationResolver.findExactDuplicateInstitution()` to catch suffix and location-prefixed variants (`"Maravilla Dental"` vs `"Maravilla Dental Clinic"` / `"BINANGONAN RIZAL - MARAVILLA DENTAL"`), and prevented 4-letter Soundex false positives (`Josh` vs `Jose`).
+  - **Human-Readable Institution Dropdowns (Zero `INST-XXXXXXX` Leaks)**: Fixed all 3 Frappe v15 `search_link` parsers in `ApiService` to read `label` before `description` via `LocationResolver.extractSearchLinkInstitutionName()`, hardened `Institution.fromJson` & `LocationResolver.registerInstitutions`, and updated all workplace pickers (`ProposeInstitutionDialog`, `HcpWizardScreen`, `DoctorMasterlistScreen`, `InstitutionApprovalsScreen`) to use `LocationResolver.resolveInstitutionDisplayName()`.
+  - **UI Enhancement**: Removed the redundant top-right Save button (`wizard_appbar_save_draft_button`) from `HcpWizardScreen`, keeping the single sticky bottom Save button accessible across all steps.
+  - **Automated Verification**: Added `test/propose_institution_naming_and_duplicates_test.dart` (9 tests) — 257/257 tests passing, 0 analyzer errors/warnings, Grade A+ tech-debt audit.
+- **Environment Preserved**: Kept `AppConfig.defaultVariant = AppVariant.general` and `AppConfig.defaultEnvironment = Environment.development` (`https://dev.pmii-marketing.com`).
+- **Tagged Release**: Published annotated Git tag `v1.7.5-alpha.1` on `dev` (`binariesDeferred: true`).
+
+---
+
 ## [v.1.7.4-alpha] - 2026-12-14
 ### Shared `dev` Performance & UX Release (`versionName: 1.7.4`, `versionCode: 75`) — Fast & Secure Loading (<= 5s) Across Submissions, Approvals & Screen Navigation
 - **What's New (Summary)**: Made profile submission, manager approval/rejection, and switching between app pages dramatically faster (targeting under 5 seconds, with near-instant cached screen navigation) while keeping all security and workflow checks intact.
