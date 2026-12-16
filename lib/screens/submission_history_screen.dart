@@ -725,6 +725,124 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
     await _loadSubmissions();
   }
 
+  Future<void> _handleSyncSingleOfflineItem(
+    HcpProfileSubmission item, {
+    BuildContext? modalContextToClose,
+  }) async {
+    final queueId = (item.localQueueId ?? item.name ?? '').trim();
+    if (queueId.isEmpty) return;
+
+    final apiService = Provider.of<ApiService>(context, listen: false);
+    if (apiService.isSyncingOfflineQueue) return;
+
+    final rawName = (item.hcpFullName ?? '').trim().isNotEmpty
+        ? item.hcpFullName!.trim()
+        : (item.hcpName.trim().isNotEmpty ? item.hcpName.trim() : queueId);
+
+    final res = await apiService.syncSingleOfflineItem(queueId);
+    if (!mounted) return;
+    await _loadSubmissions();
+    if (!mounted) return;
+
+    if (res.syncedCount > 0 &&
+        res.failedCount == 0 &&
+        modalContextToClose != null &&
+        modalContextToClose.mounted) {
+      Navigator.of(modalContextToClose).pop();
+    }
+
+    String msg;
+    Color bgColor;
+    if (res.skippedOffline) {
+      msg = 'Still offline — "$rawName" remains safely queued until internet returns.';
+      bgColor = const Color(0xFF334155);
+    } else if (res.requiresReauth) {
+      msg = 'Session expired — log out and sign in again online to sync "$rawName". Your queued records stay safe.';
+      bgColor = const Color(0xFF9A3412);
+    } else if (res.syncedCount > 0 && res.failedCount == 0) {
+      msg = 'Synced "$rawName" to ERPNext successfully!${res.remainingCount > 0 ? ' (${res.remainingCount} queued remaining)' : ''}';
+      bgColor = const Color(0xFF059669);
+    } else if (res.errors.isNotEmpty) {
+      msg = 'Could not sync "$rawName": ${res.errors.first}';
+      bgColor = const Color(0xFFD97706);
+    } else {
+      msg = '"$rawName" is already synced.';
+      bgColor = const Color(0xFF059669);
+    }
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: bgColor,
+        content: Text(msg),
+      ),
+    );
+  }
+
+  Widget _buildPerRowOfflineSyncButton({
+    required HcpProfileSubmission item,
+    required ApiService apiService,
+    required Key buttonKey,
+    bool compact = false,
+  }) {
+    final queueId = (item.localQueueId ?? item.name ?? '').trim();
+    final isThisSyncing = apiService.isSyncingOfflineItem(queueId);
+    final isDisabled = apiService.isSyncingOfflineQueue;
+    final hasErr = (item.syncError ?? '').trim().isNotEmpty;
+
+    final Color accent = hasErr ? const Color(0xFFD97706) : const Color(0xFF4F46E5);
+    final Color bg = hasErr ? const Color(0xFFFFFBEB) : const Color(0xFFEEF2FF);
+    final String label = isThisSyncing ? 'Syncing' : (hasErr ? 'Retry' : 'Sync');
+
+    return Opacity(
+      opacity: (isDisabled && !isThisSyncing) ? 0.45 : 1.0,
+      child: InkWell(
+        key: buttonKey,
+        borderRadius: BorderRadius.circular(6),
+        onTap: isDisabled ? null : () => _handleSyncSingleOfflineItem(item),
+        child: Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 7 : 9,
+            vertical: compact ? 4 : 5,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: accent),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (isThisSyncing)
+                SizedBox(
+                  width: compact ? 10 : 11,
+                  height: compact ? 10 : 11,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 1.8,
+                    color: accent,
+                  ),
+                )
+              else
+                Icon(
+                  hasErr ? Icons.refresh_rounded : Icons.cloud_upload_outlined,
+                  size: compact ? 11.5 : 13,
+                  color: accent,
+                ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: compact ? 10.5 : 11,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _showSubmissionDetail(HcpProfileSubmission submission) {
     if (submission.isSavedLocalDraft) {
       _openLocalDraft(submission);
@@ -895,24 +1013,66 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                   builder: (footerCtx) {
                     final apiService = Provider.of<ApiService>(context, listen: false);
                     if (currentSub.isOfflinePendingSync) {
+                      final liveApi = Provider.of<ApiService>(footerCtx);
+                      final detailQueueId = (currentSub.localQueueId ?? currentSub.name ?? '').trim();
+                      final isThisSyncing = liveApi.isSyncingOfflineItem(detailQueueId);
+                      final hasErr = currentSub.syncError != null && currentSub.syncError!.isNotEmpty;
                       return Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                         decoration: const BoxDecoration(
                           color: Color(0xFF18181B),
                           border: Border(top: BorderSide(color: Color(0xFF27272A))),
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.cloud_upload_rounded, color: Color(0xFF818CF8), size: 18),
+                            Icon(
+                              hasErr ? Icons.sync_problem_rounded : Icons.cloud_upload_rounded,
+                              color: hasErr ? const Color(0xFFFBBF24) : const Color(0xFF818CF8),
+                              size: 18,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                currentSub.syncError != null && currentSub.syncError!.isNotEmpty
+                                hasErr
                                     ? 'Queued Offline (Retry scheduled): ${currentSub.syncError}'
-                                    : 'Status: Pending Offline Sync — Will automatically transmit to ERPNext once online.',
-                                style: const TextStyle(color: Color(0xFFA5B4FC), fontWeight: FontWeight.w600, fontSize: 12.5),
+                                    : 'Status: Pending Offline Sync — Tap Sync to upload just this record now.',
+                                style: TextStyle(
+                                  color: hasErr ? const Color(0xFFFDE68A) : const Color(0xFFA5B4FC),
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                ),
                               ),
                             ),
+                            if (detailQueueId.isNotEmpty) ...[
+                              const SizedBox(width: 10),
+                              ElevatedButton.icon(
+                                key: Key('submission_detail_sync_offline_$detailQueueId'),
+                                style: ElevatedButton.styleFrom(
+                                  backgroundColor: hasErr ? const Color(0xFFD97706) : const Color(0xFF4F46E5),
+                                  foregroundColor: Colors.white,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                                  minimumSize: const Size(0, 34),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                                ),
+                                icon: isThisSyncing
+                                    ? const SizedBox(
+                                        width: 13,
+                                        height: 13,
+                                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                      )
+                                    : Icon(hasErr ? Icons.refresh_rounded : Icons.sync_rounded, size: 15),
+                                label: Text(
+                                  isThisSyncing ? 'Syncing...' : (hasErr ? 'Retry Sync' : 'Sync'),
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                                ),
+                                onPressed: liveApi.isSyncingOfflineQueue
+                                    ? null
+                                    : () => _handleSyncSingleOfflineItem(
+                                          currentSub,
+                                          modalContextToClose: ctx,
+                                        ),
+                              ),
+                            ],
                           ],
                         ),
                       );
@@ -3203,9 +3363,13 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
               size: 12,
             ),
             const SizedBox(width: 4),
-            Text(
-              hasErr ? 'Sync Retry' : 'Pending Sync',
-              style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+            Flexible(
+              child: Text(
+                hasErr ? 'Sync Retry' : 'Pending Sync',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.bold),
+              ),
             ),
           ],
         ),
@@ -4058,6 +4222,32 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                       ),
                                                     ),
                                                   ],
+                                                  if (item.isOfflinePendingSync && item.syncError != null && item.syncError!.trim().isNotEmpty) ...[
+                                                    const SizedBox(height: 6),
+                                                    Container(
+                                                      width: double.infinity,
+                                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                                      decoration: BoxDecoration(
+                                                        color: const Color(0xFFFFFBEB),
+                                                        borderRadius: BorderRadius.circular(6),
+                                                        border: Border.all(color: const Color(0xFFFDE68A)),
+                                                      ),
+                                                      child: Row(
+                                                        children: [
+                                                          const Icon(Icons.sync_problem_rounded, size: 13, color: Color(0xFFD97706)),
+                                                          const SizedBox(width: 4),
+                                                          Expanded(
+                                                            child: Text(
+                                                              item.syncError!,
+                                                              style: const TextStyle(color: Color(0xFF92400E), fontSize: 11, fontWeight: FontWeight.w500),
+                                                              maxLines: 1,
+                                                              overflow: TextOverflow.ellipsis,
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                    ),
+                                                  ],
                                                   const SizedBox(height: 8),
                                                   Wrap(
                                                     spacing: 6,
@@ -4126,6 +4316,13 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                             padding: EdgeInsets.all(4),
                                                             child: Icon(Icons.delete_outline_rounded, size: 16, color: Color(0xFFDC2626)),
                                                           ),
+                                                        ),
+                                                      ] else if (item.isOfflinePendingSync) ...[
+                                                        const SizedBox(width: 6),
+                                                        _buildPerRowOfflineSyncButton(
+                                                          item: item,
+                                                          apiService: apiService,
+                                                          buttonKey: Key('submission_card_sync_offline_${item.localQueueId ?? item.name ?? idx}'),
                                                         ),
                                                       ] else ...[
                                                         Text(
@@ -4199,6 +4396,22 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                               child: Text(
                                                                 'Reason: ${item.rejectionRemarks}',
                                                                 style: const TextStyle(color: Color(0xFFDC2626), fontSize: 10.5, fontStyle: FontStyle.italic),
+                                                                overflow: TextOverflow.ellipsis,
+                                                              ),
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ],
+                                                      if (item.isOfflinePendingSync && item.syncError != null && item.syncError!.trim().isNotEmpty) ...[
+                                                        const SizedBox(height: 2),
+                                                        Row(
+                                                          children: [
+                                                            const Icon(Icons.sync_problem_rounded, size: 11, color: Color(0xFFD97706)),
+                                                            const SizedBox(width: 3),
+                                                            Expanded(
+                                                              child: Text(
+                                                                item.syncError!,
+                                                                style: const TextStyle(color: Color(0xFFB45309), fontSize: 10.5, fontStyle: FontStyle.italic),
                                                                 overflow: TextOverflow.ellipsis,
                                                               ),
                                                             ),
@@ -4306,7 +4519,18 @@ class _SubmissionHistoryScreenState extends State<SubmissionHistoryScreen> {
                                                             ],
                                                           ),
                                                         )
-                                                      : const SizedBox.shrink(),
+                                                      : item.isOfflinePendingSync
+                                                          ? FittedBox(
+                                                              fit: BoxFit.scaleDown,
+                                                              alignment: Alignment.centerRight,
+                                                              child: _buildPerRowOfflineSyncButton(
+                                                                item: item,
+                                                                apiService: apiService,
+                                                                buttonKey: Key('submission_row_sync_offline_${item.localQueueId ?? item.name ?? idx}'),
+                                                                compact: true,
+                                                              ),
+                                                            )
+                                                          : const SizedBox.shrink(),
                                                 ),
                                               ],
                                             ),

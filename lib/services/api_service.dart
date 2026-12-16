@@ -550,6 +550,13 @@ class ApiService extends ChangeNotifier {
   int get pendingOfflineSyncCount => _pendingOfflineSyncCount;
   bool _isSyncingOfflineQueue = false;
   bool get isSyncingOfflineQueue => _isSyncingOfflineQueue;
+  String? _syncingOfflineItemId;
+  String? get syncingOfflineItemId => _syncingOfflineItemId;
+  bool isSyncingOfflineItem(String? localId) =>
+      localId != null &&
+      localId.trim().isNotEmpty &&
+      _syncingOfflineItemId != null &&
+      _syncingOfflineItemId == localId.trim();
   bool _syncRequiresReauth = false;
   bool get syncRequiresReauth => _syncRequiresReauth;
   String? _lastSyncError;
@@ -1653,6 +1660,7 @@ class ApiService extends ChangeNotifier {
     _pendingOfflineSubmissions = [];
     _pendingOfflineInstitutions = [];
     _localDrafts = [];
+    _syncingOfflineItemId = null;
     _syncRequiresReauth = false;
     _hasShownPendingApprovalPopup = false;
     _lastSyncError = null;
@@ -2884,6 +2892,7 @@ class ApiService extends ChangeNotifier {
     _pendingOfflineSubmissions = [];
     _pendingOfflineInstitutions = [];
     _localDrafts = [];
+    _syncingOfflineItemId = null;
     _syncRequiresReauth = false;
     _hasShownPendingApprovalPopup = false;
     _lastSyncError = null;
@@ -10844,6 +10853,39 @@ class ApiService extends ChangeNotifier {
     return patched;
   }
 
+  /// Extracts any temporary offline institution IDs (`OFFLINE-INST-...`) or workplace names
+  /// referenced by a queued submission so single-record sync can push prerequisite offline
+  /// institutions first without touching unrelated queued records.
+  Set<String> _extractReferencedOfflineInstitutionKeys(Map<String, dynamic> itemPayload) {
+    final keys = <String>{};
+    final subMap = itemPayload['submission'] is Map
+        ? Map<String, dynamic>.from(itemPayload['submission'] as Map)
+        : itemPayload;
+
+    void addIfPresent(dynamic raw) {
+      final s = (raw ?? '').toString().trim();
+      if (s.isNotEmpty) {
+        keys.add(s);
+        keys.add(s.toLowerCase());
+      }
+    }
+
+    addIfPresent(subMap['institution']);
+    for (final listKey in ['table_workplaces', 'workplaces']) {
+      final rows = subMap[listKey];
+      if (rows is List) {
+        for (final row in rows) {
+          if (row is Map) {
+            addIfPresent(row['hcp_workplace']);
+            addIfPresent(row['workplace']);
+            addIfPresent(row['workplace_name']);
+          }
+        }
+      }
+    }
+    return keys;
+  }
+
   /// Flushes all queued offline institutions and doctor profile submissions in strict dependency order
   /// (Institutions -> ID Remap -> Photo Uploads -> Profile Submissions) with concurrency mutex and
   /// guaranteed zero-leftover cleanup on completion.
@@ -10861,7 +10903,32 @@ class ApiService extends ChangeNotifier {
     return fut;
   }
 
-  Future<OfflineSyncResult> _executeSyncOfflineQueue({bool manual = false}) async {
+  /// Syncs a SINGLE queued offline record identified by [localId] without pushing unrelated
+  /// queued records. If the target submission references an unsynced offline institution
+  /// (`OFFLINE-INST-...`), that prerequisite institution is synced first so the submission
+  /// receives a valid live ERPNext `INST-xxxxx` link ID.
+  Future<OfflineSyncResult> syncSingleOfflineItem(String localId) {
+    final cleanId = localId.trim();
+    if (cleanId.isEmpty) {
+      return Future.value(const OfflineSyncResult());
+    }
+    if (_activeSyncFuture != null) {
+      return _activeSyncFuture!;
+    }
+    final fut = _executeSyncOfflineQueue(manual: true, targetLocalId: cleanId);
+    _activeSyncFuture = fut;
+    fut.whenComplete(() {
+      if (identical(_activeSyncFuture, fut)) {
+        _activeSyncFuture = null;
+      }
+    });
+    return fut;
+  }
+
+  Future<OfflineSyncResult> _executeSyncOfflineQueue({
+    bool manual = false,
+    String? targetLocalId,
+  }) async {
     final owner = _effectiveOfflineOwner;
     if (owner.isEmpty) {
       return const OfflineSyncResult(skippedOffline: true);
@@ -10879,14 +10946,52 @@ class ApiService extends ChangeNotifier {
       }
     }
 
-    final items = await _offlineStore.getPendingItems(ownerUser: owner);
-    if (items.isEmpty) {
+    final allItems = await _offlineStore.getPendingItems(ownerUser: owner);
+    if (allItems.isEmpty) {
       await _offlineStore.pruneIdMappingsIfQueueEmpty(owner);
       await refreshPendingOfflineQueueState();
       return const OfflineSyncResult();
     }
 
+    // Load any persisted offline institution -> live server INST-xxxxx ID mappings
+    final Map<String, String> idMap = await _offlineStore.getIdMappings(ownerUser: owner);
+
+    // Narrow execution strictly to the selected record (+ any prerequisite offline institution)
+    // when syncing individually, leaving all other queued records untouched on-device.
+    final List<OfflineQueueItem> items;
+    if (targetLocalId != null && targetLocalId.trim().isNotEmpty) {
+      final cleanTarget = targetLocalId.trim();
+      final targetIdx = allItems.indexWhere((i) => i.localId == cleanTarget);
+      if (targetIdx < 0) {
+        await refreshPendingOfflineQueueState();
+        return OfflineSyncResult(remainingCount: allItems.length);
+      }
+      final targetItem = allItems[targetIdx];
+      final List<OfflineQueueItem> scoped = [];
+      if (targetItem.actionType == OfflineActionType.createSubmission ||
+          targetItem.actionType == OfflineActionType.resubmitSubmission) {
+        final referencedKeys = _extractReferencedOfflineInstitutionKeys(targetItem.payload);
+        for (final candidate in allItems) {
+          if (candidate.localId == targetItem.localId) continue;
+          if (candidate.actionType != OfflineActionType.createInstitution) continue;
+          final wpName = (candidate.payload['workplaceName'] ?? '').toString().trim();
+          final matchesRef = referencedKeys.contains(candidate.localId) ||
+              referencedKeys.contains(candidate.localId.toLowerCase()) ||
+              (wpName.isNotEmpty && referencedKeys.contains(wpName.toLowerCase()));
+          final alreadyMapped = idMap.containsKey(candidate.localId);
+          if (matchesRef && !alreadyMapped) {
+            scoped.add(candidate);
+          }
+        }
+      }
+      scoped.add(targetItem);
+      items = scoped;
+    } else {
+      items = allItems;
+    }
+
     _isSyncingOfflineQueue = true;
+    _syncingOfflineItemId = targetLocalId?.trim();
     _lastSyncError = null;
     notifyListeners();
 
@@ -10901,7 +11006,7 @@ class ApiService extends ChangeNotifier {
         requiresReauth = true;
         _syncRequiresReauth = true;
         _lastSyncError = 'Session expired while offline. Please log in again to sync pending records.';
-        for (final item in items) {
+        for (final item in allItems) {
           await _offlineStore.updateItemStatus(
             item.localId,
             status: 'awaiting_reauth',
@@ -10910,18 +11015,34 @@ class ApiService extends ChangeNotifier {
         }
         await refreshPendingOfflineQueueState();
         return OfflineSyncResult(
-          remainingCount: items.length,
+          remainingCount: allItems.length,
           requiresReauth: true,
           errors: [_lastSyncError!],
         );
       }
       _syncRequiresReauth = false;
 
-      // Load any persisted offline institution -> live server INST-xxxxx ID mappings
-      final Map<String, String> idMap = await _offlineStore.getIdMappings(ownerUser: owner);
-
+      bool prerequisiteInstitutionFailed = false;
       for (final item in items) {
         if (_isOffline) break;
+
+        if (targetLocalId != null &&
+            prerequisiteInstitutionFailed &&
+            item.localId == targetLocalId.trim() &&
+            (item.actionType == OfflineActionType.createSubmission ||
+                item.actionType == OfflineActionType.resubmitSubmission)) {
+          const depErr = 'Prerequisite offline institution could not be synced yet; retry once institution syncs.';
+          failedCount++;
+          errors.add(depErr);
+          _lastSyncError = depErr;
+          await _offlineStore.updateItemStatus(
+            item.localId,
+            status: 'failed',
+            retryCount: item.retryCount + 1,
+            lastError: depErr,
+          );
+          break;
+        }
 
         await _offlineStore.updateItemStatus(item.localId, status: 'syncing', clearLastError: true);
 
@@ -11212,6 +11333,9 @@ class ApiService extends ChangeNotifier {
             break;
           }
           final friendly = formatUserFriendlyError(e, actionLabel: 'sync offline record');
+          if (item.actionType == OfflineActionType.createInstitution) {
+            prerequisiteInstitutionFailed = true;
+          }
           failedCount++;
           errors.add(friendly);
           _lastSyncError = friendly;
@@ -11270,6 +11394,7 @@ class ApiService extends ChangeNotifier {
       );
     } finally {
       _isSyncingOfflineQueue = false;
+      _syncingOfflineItemId = null;
       notifyListeners();
     }
   }
